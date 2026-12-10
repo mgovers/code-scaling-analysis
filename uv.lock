@@ -241,12 +241,12 @@ lint = [
 
 [package.metadata.requires-dev]
 build = [
-    { name = "cmake" },
+    { name = "cmake", specifier = ">=4.5" },
     { name = "ninja" },
 ]
 dev = [
     { name = "clang-format", specifier = "==23.*" },
-    { name = "cmake" },
+    { name = "cmake", specifier = ">=4.5" },
     { name = "gersemi" },
     { name = "ninja" },
     { name = "pre-commit" },
