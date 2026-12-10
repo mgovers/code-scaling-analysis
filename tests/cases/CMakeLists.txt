@@ -16,6 +16,7 @@ set(CSA_TEST_CASES
     hinted
     unhinted
     iterations
+    virtual_dispatch
 )
 set(CSA_ANALYSIS_TARGETS "")
 

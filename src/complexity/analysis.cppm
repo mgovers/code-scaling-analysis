@@ -75,10 +75,36 @@ const std::set<std::string> linearCalls = {
 };
 const std::set<std::string> nlognCalls = {"sort", "stable_sort", "partial_sort", "nth_element"};
 
+// all overriders (with a body) of every virtual method in the translation unit, found through every base they override
+class OverriderCollector : public RecursiveASTVisitor<OverriderCollector> {
+  public:
+    std::map<CXXMethodDecl const *, std::vector<CXXMethodDecl const *>> overriders;
+
+    bool shouldVisitTemplateInstantiations() const { return true; }
+
+    bool VisitCXXMethodDecl(CXXMethodDecl *method) {
+        if (!method->isThisDeclarationADefinition() || !method->isVirtual())
+            return true;
+        std::set<CXXMethodDecl const *> seen;
+        auto addBases = [&](this auto &&self, CXXMethodDecl const *m) -> void {
+            for (auto const *base : m->overridden_methods())
+                if (seen.insert(base->getCanonicalDecl()).second) {
+                    overriders[base->getCanonicalDecl()].push_back(method);
+                    self(base);
+                }
+        };
+        addBases(method);
+        return true;
+    }
+};
+
 class Analyzer {
   public:
     Analyzer(ASTContext &ctx, Options const &opts) : ctx_(ctx), opts_(opts), pp_(ctx.getPrintingPolicy()) {
         pp_.SuppressScope = false;
+        OverriderCollector collector;
+        collector.TraverseDecl(ctx.getTranslationUnitDecl());
+        overriders_ = std::move(collector.overriders);
     }
 
     Poly functionCost(FunctionDecl const *fd, bool &recursive) {
@@ -103,6 +129,7 @@ class Analyzer {
     PrintingPolicy pp_;
     std::map<FunctionDecl const *, Poly> memo_;
     std::set<FunctionDecl const *> inProgress_;
+    std::map<CXXMethodDecl const *, std::vector<CXXMethodDecl const *>> overriders_;
     std::string pipeLhs_; // range on the left of the operator| currently being evaluated
 
     // The enclosing loops: their loop variable and, for a range-for, the text of the range. A loop whose bound depends
@@ -527,8 +554,14 @@ class Analyzer {
 
         Poly c = Poly::constant(1) + argCost;
         FunctionDecl const *fd = resolveCallee(call);
-        if (fd && !ctx_.getSourceManager().isInSystemHeader(fd->getLocation()))
+        if (fd && !ctx_.getSourceManager().isInSystemHeader(fd->getLocation())) {
             c += substituteArguments(functionCost(fd, rec), fd, cast<CallExpr>(call));
+            // a virtual call may reach any overrider: add them all (an upper bound; usually there is one)
+            if (auto const *method = dyn_cast<CXXMethodDecl>(fd); method && method->isVirtual())
+                if (auto it = overriders_.find(method->getCanonicalDecl()); it != overriders_.end())
+                    for (auto const *overrider : it->second)
+                        c += substituteArguments(functionCost(overrider, rec), overrider, cast<CallExpr>(call));
+        }
         return c;
     }
 
