@@ -39,4 +39,12 @@ TEST_CASE("Polynomial") {
         CHECK(complexityClass(n * n * n * n) == "polynomial");
         CHECK(complexityClass(n * log_n) == "linearithmic");
     }
+
+    SUBCASE("Substitution") {
+        auto const k = Poly::symbol("k");
+        CHECK(toString((n * n + n).substitute({{"n", k}})) == "k^2 + k");
+        CHECK(toString((n * m).substitute({{"n", Poly::constant(3)}})) == "3*m");
+        CHECK(toString((n + one).substitute({{"n", n + one}})) == "n + 2"); // simultaneous, not recursive
+        CHECK(toString(n.substitute({})) == "n");
+    }
 }

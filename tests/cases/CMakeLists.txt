@@ -11,6 +11,7 @@ set(CSA_TEST_CASES
     recursion
     extensive
     broken
+    composition
 )
 set(CSA_ANALYSIS_TARGETS "")
 

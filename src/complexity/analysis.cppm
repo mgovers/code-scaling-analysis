@@ -35,6 +35,7 @@ module;
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -107,19 +108,49 @@ class Analyzer {
         return nullptr;
     }
 
+    // A readable symbol name: `std::` and `this->` noise removed, `v.size()` / `v.begin()` spelled as the range `v`,
+    // and the contents of brackets/parentheses/braces collapsed (`indptr[i + 1]` -> `indptr[...]`).
+    static std::string normalizeSymbol(std::string text) {
+        auto replaceAll = [&](std::string_view from, std::string_view to) {
+            for (std::size_t pos = 0; (pos = text.find(from, pos)) != std::string::npos; pos += to.size())
+                text.replace(pos, from.size(), to);
+        };
+        replaceAll("std::", "");
+        replaceAll("this->", "");
+        for (std::string_view suffix : {".begin()", ".end()", ".cbegin()", ".cend()"})
+            if (text.size() > suffix.size() && text.ends_with(suffix))
+                text.resize(text.size() - suffix.size());
+        for (std::string_view suffix : {".size()", ".length()"})
+            if (text.size() > suffix.size() && text.ends_with(suffix))
+                return "count(" + normalizeSymbol(text.substr(0, text.size() - suffix.size())) + ")";
+        for (std::string_view prefix : {"size(", "ssize("})
+            if (text.starts_with(prefix) && text.ends_with(")"))
+                return "count(" + normalizeSymbol(text.substr(prefix.size(), text.size() - prefix.size() - 1)) + ")";
+
+        std::string out;
+        int depth = 0;
+        for (char c : text) {
+            if (c == '(' || c == '[' || c == '{') {
+                if (depth++ == 0) {
+                    out += c;
+                    out += "...";
+                }
+            } else if (c == ')' || c == ']' || c == '}') {
+                if (--depth == 0)
+                    out += c;
+            } else if (depth == 0) {
+                out += c;
+            }
+        }
+        return out;
+    }
+
     std::string print(Stmt const *s) {
         std::string out;
         llvm::raw_string_ostream os(out);
         if (s)
             s->printPretty(os, nullptr, pp_);
-        // member access through `this` is noise in a symbol name
-        for (std::size_t pos; (pos = out.find("this->")) != std::string::npos;)
-            out.erase(pos, 6);
-        // `v.begin()` / `v.end()` bound the same range as `v`
-        for (std::string suffix : {".begin()", ".end()", ".cbegin()", ".cend()"})
-            if (out.size() > suffix.size() && out.compare(out.size() - suffix.size(), suffix.size(), suffix) == 0)
-                out.resize(out.size() - suffix.size());
-        return out;
+        return normalizeSymbol(std::move(out));
     }
 
     std::string loopSymbol(Stmt const *s, char const *what) {
@@ -148,7 +179,97 @@ class Analyzer {
             return d->getDeclName().getAsString();
         if (auto const *m = dyn_cast<MemberExpr>(callee))
             return m->getMemberNameInfo().getAsString();
+        if (auto const *m = dyn_cast<CXXDependentScopeMemberExpr>(callee))
+            return m->getMember().getAsString();
+        if (auto const *m = dyn_cast<UnresolvedMemberExpr>(callee))
+            return m->getMemberName().getAsString();
         return {};
+    }
+
+    static bool arityFits(FunctionDecl const *fd, std::size_t nargs) {
+        return nargs <= fd->getNumParams() && nargs >= fd->getMinRequiredArguments();
+    }
+
+    // the candidate with a body that accepts `nargs` arguments, if there is exactly one: without overload resolution
+    // an ambiguous pick could be a different function (and even look like recursion)
+    static FunctionDecl const *pickOverload(auto const &candidates, std::size_t nargs) {
+        FunctionDecl const *picked = nullptr;
+        for (NamedDecl const *nd : candidates) {
+            if (auto const *ftd = dyn_cast<FunctionTemplateDecl>(nd))
+                nd = ftd->getTemplatedDecl();
+            auto const *fd = dyn_cast<FunctionDecl>(nd);
+            if (!fd || !arityFits(fd, nargs) || !definitionBody(fd))
+                continue;
+            if (picked && picked->getCanonicalDecl() != fd->getCanonicalDecl())
+                return nullptr;
+            picked = fd;
+        }
+        return picked;
+    }
+
+    static CXXRecordDecl const *recordOf(QualType type) {
+        type = type.getCanonicalType();
+        if (type->isPointerType())
+            type = type->getPointeeType().getCanonicalType();
+        if (auto const *tst = type->getAs<TemplateSpecializationType>())
+            if (auto const *td = tst->getTemplateName().getAsTemplateDecl())
+                if (auto const *ctd = dyn_cast<ClassTemplateDecl>(td))
+                    return ctd->getTemplatedDecl();
+        return type->getAsCXXRecordDecl();
+    }
+
+    // The function being called, also when the call is dependent (inside a template): members of a dependent object
+    // whose type is a known class template, and unqualified calls with unresolved overloads.
+    static FunctionDecl const *resolveCallee(Expr const *call) {
+        auto const *ce = dyn_cast<CallExpr>(call);
+        if (!ce)
+            return nullptr;
+        if (auto const *fd = ce->getDirectCallee())
+            return fd;
+        std::size_t nargs = ce->getNumArgs();
+        Expr const *callee = ce->getCallee()->IgnoreParenImpCasts();
+        if (auto const *u = dyn_cast<UnresolvedLookupExpr>(callee))
+            return pickOverload(u->decls(), nargs);
+        CXXRecordDecl const *record = nullptr;
+        DeclarationName member;
+        if (auto const *m = dyn_cast<CXXDependentScopeMemberExpr>(callee)) {
+            if (!m->isImplicitAccess())
+                record = recordOf(m->getBaseType());
+            member = m->getMember();
+        } else if (auto const *m = dyn_cast<UnresolvedMemberExpr>(callee)) {
+            if (!m->isImplicitAccess())
+                record = recordOf(m->getBaseType());
+            member = m->getMemberName();
+        }
+        if (!record || !record->hasDefinition())
+            return nullptr;
+        return pickOverload(record->lookup(member), nargs);
+    }
+
+    // express the cost of `callee` in terms of the arguments of this call
+    Poly substituteArguments(Poly const &calleeCost, FunctionDecl const *callee, CallExpr const *call) {
+        FunctionDecl const *def = nullptr;
+        callee->hasBody(def) ||
+            (callee->getTemplateInstantiationPattern() && callee->getTemplateInstantiationPattern()->hasBody(def));
+        if (!def)
+            return calleeCost;
+        std::map<std::string, Poly> mapping;
+        // member calls through CXXMemberCallExpr/operators have no implicit object argument in arguments()
+        unsigned n = std::min<unsigned>(def->getNumParams(), call->getNumArgs());
+        for (unsigned i = 0; i < n; ++i) {
+            std::string param = def->getParamDecl(i)->getNameAsString();
+            if (param.empty())
+                continue;
+            Expr const *arg = call->getArg(i)->IgnoreParenImpCasts();
+            if (arg->isValueDependent() || !arg->getIntegerConstantExpr(ctx_)) {
+                std::string text = print(arg);
+                mapping[param] = Poly::symbol(text);
+                mapping["count(" + param + ")"] = Poly::symbol("count(" + text + ")");
+            } else {
+                mapping[param] = Poly::constant(std::max<long>(arg->getIntegerConstantExpr(ctx_)->getSExtValue(), 1));
+            }
+        }
+        return calleeCost.substitute(mapping);
     }
 
     Poly callCost(Expr const *call, bool &rec) {
@@ -200,11 +321,9 @@ class Analyzer {
         }
 
         Poly c = Poly::constant(1) + argCost;
-        FunctionDecl const *fd = nullptr;
-        if (auto const *ce = dyn_cast<CallExpr>(call))
-            fd = ce->getDirectCallee();
+        FunctionDecl const *fd = resolveCallee(call);
         if (fd && !ctx_.getSourceManager().isInSystemHeader(fd->getLocation()))
-            c += functionCost(fd, rec);
+            c += substituteArguments(functionCost(fd, rec), fd, cast<CallExpr>(call));
         return c;
     }
 

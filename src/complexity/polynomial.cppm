@@ -38,6 +38,21 @@ export struct Poly {
         return *this;
     }
     friend Poly operator+(Poly a, Poly const &b) { return a += b; }
+    // replace symbols by polynomials (simultaneously); symbols without a replacement are kept
+    Poly substitute(std::map<std::string, Poly> const &replacements) const {
+        Poly result;
+        for (auto const &[m, c] : terms) {
+            Poly term = constant(c);
+            for (auto const &[sym, e] : m) {
+                auto it = replacements.find(sym);
+                Poly factor = it != replacements.end() ? it->second : symbol(sym);
+                for (int k = 0; k < e; ++k)
+                    term = term * factor;
+            }
+            result += term;
+        }
+        return result;
+    }
     friend Poly operator*(Poly const &a, Poly const &b) {
         Poly r;
         for (auto const &[ma, ca] : a.terms)
