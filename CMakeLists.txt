@@ -10,12 +10,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-option(
-    CSA_BUILD_EXAMPLES
-    "Build the examples and the analysis targets for them"
-    ON
-)
-
 find_package(LLVM REQUIRED CONFIG)
 find_package(Clang REQUIRED CONFIG)
 message(
@@ -23,14 +17,10 @@ message(
     "Using LLVM ${LLVM_PACKAGE_VERSION} (${LLVM_DIR}), Clang (${Clang_DIR})"
 )
 
-add_subdirectory(tools/complexity)
+add_subdirectory(src/complexity)
 
 option(CSA_BUILD_TESTING "Enable the tests" ON)
 if(CSA_BUILD_TESTING)
     enable_testing()
     add_subdirectory(tests)
-endif()
-
-if(CSA_BUILD_EXAMPLES)
-    add_subdirectory(examples)
 endif()

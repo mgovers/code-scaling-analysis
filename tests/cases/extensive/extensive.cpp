@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// A larger example with classes, templates, lambdas, while loops, nested calls and recursion.
+// A larger test case with classes, templates, lambdas, while loops, nested calls and recursion.
 // CHECK: ex::Matrix::at O(1)
 // CHECK: ex::Matrix::fill O(cols_*rows_)
 // CHECK: ex::Matrix::trace O(rows_)

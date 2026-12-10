@@ -7,7 +7,7 @@ A tool to analyze the scaling of compiled code sections
 
 ## Complexity analysis (prototype)
 
-`csa-complexity` (`tools/complexity`) is a Clang LibTooling tool that estimates the pre-optimization complexity of
+`csa-complexity` (`src/complexity`) is a Clang LibTooling tool that estimates the pre-optimization complexity of
 functions from the AST, as a symbolic polynomial in loop/range sizes. Input that does not fully compile is analyzed as
 far as Clang's error recovery allows.
 
@@ -23,7 +23,17 @@ Building needs an LLVM/Clang installation with development files:
 
 ```bash
 uv run cmake -S . -B tmp/build -G Ninja -DLLVM_DIR=$(llvm-config --cmakedir) -DClang_DIR=$(llvm-config --libdir)/cmake/clang
-uv run cmake --build tmp/build --target analyze_examples
+uv run cmake --build tmp/build --target analyze_cases
 # or directly, with `--path-filter` to include functions from headers:
-tmp/build/tools/complexity/csa-complexity --json file.cpp -- -std=c++23 -Iinclude
+tmp/build/src/complexity/csa-complexity --json file.cpp -- -std=c++23 -Iinclude
+```
+
+## Tests
+
+Test cases live in `tests/cases/<name>/<name>.cpp`. Each carries `// CHECK: <function> O(...)` expectations that are
+verified by `ctest` (`tests/check_case.py`); cases may deliberately not compile. `tests/test_polynomial.cpp` unit tests
+the polynomial module.
+
+```bash
+uv run ctest --test-dir tmp/build --output-on-failure
 ```
