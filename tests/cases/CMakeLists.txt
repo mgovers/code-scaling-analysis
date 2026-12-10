@@ -15,6 +15,7 @@ set(CSA_TEST_CASES
     partitioned
     hinted
     unhinted
+    iterations
 )
 set(CSA_ANALYSIS_TARGETS "")
 

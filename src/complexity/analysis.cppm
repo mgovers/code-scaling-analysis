@@ -246,6 +246,69 @@ class Analyzer {
         return normalizeSymbol(std::move(out));
     }
 
+    // The cap of a while/do loop that counts its iterations: a comparison between a counter that is incremented in the
+    // loop (`num_iter++ == max_iter`, `i < n` with `++i`) and an expression that is not (`max_iter`, `n`).
+    Expr const *iterationCap(Stmt const *cond, Stmt const *body) const {
+        std::set<ValueDecl const *> counters;
+        auto collect = [&](this auto &&self, Stmt const *st) -> void {
+            if (!st)
+                return;
+            if (auto const *u = dyn_cast<UnaryOperator>(st); u && u->isIncrementOp())
+                if (auto const *ref = dyn_cast<DeclRefExpr>(u->getSubExpr()->IgnoreParenImpCasts()))
+                    counters.insert(ref->getDecl());
+            if (auto const *c = dyn_cast<CompoundAssignOperator>(st); c && c->getOpcode() == BO_AddAssign)
+                if (auto const *ref = dyn_cast<DeclRefExpr>(c->getLHS()->IgnoreParenImpCasts()))
+                    counters.insert(ref->getDecl());
+            for (auto const *child : st->children())
+                self(child);
+        };
+        collect(cond);
+        collect(body);
+        auto mentionsCounter = [&](Stmt const *st) {
+            return std::ranges::any_of(counters, [&](ValueDecl const *v) { return references(st, v, nullptr); });
+        };
+        Expr const *cap = nullptr;
+        auto search = [&](this auto &&self, Stmt const *st) -> void {
+            if (!st || cap)
+                return;
+            if (auto const *b = dyn_cast<BinaryOperator>(st); b && b->isComparisonOp()) {
+                bool lhs = mentionsCounter(b->getLHS());
+                bool rhs = mentionsCounter(b->getRHS());
+                if (lhs != rhs)
+                    cap = lhs ? b->getRHS() : b->getLHS();
+            }
+            for (auto const *child : st->children())
+                self(child);
+        };
+        if (!counters.empty()) {
+            search(cond);
+            search(body);
+        }
+        return cap;
+    }
+
+    // the iteration count symbol of a while/do loop: its cap if it has one, else a placeholder named after the line
+    Poly whileIterations(Stmt const *loop, Stmt const *cond, Stmt const *body) {
+        if (Expr const *cap = iterationCap(cond, body)) {
+            cap = cap->IgnoreParenImpCasts();
+            if (!cap->isValueDependent())
+                if (auto v = cap->getIntegerConstantExpr(ctx_))
+                    return Poly::constant(std::max<long>(v->getSExtValue(), 1));
+            return Poly::symbol(print(cap));
+        }
+        return Poly::symbol(loopSymbol(loop, "iter"));
+    }
+
+    static bool isCompileTimeConstant(Expr const *e) {
+        auto const *ref = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts());
+        if (!ref)
+            return false;
+        if (isa<NonTypeTemplateParmDecl>(ref->getDecl()))
+            return true;
+        auto const *var = dyn_cast<VarDecl>(ref->getDecl());
+        return var && var->isConstexpr();
+    }
+
     std::string loopSymbol(Stmt const *s, char const *what) {
         return std::string(what) + "@" +
                std::to_string(ctx_.getSourceManager().getPresumedLineNumber(s->getBeginLoc()));
@@ -486,6 +549,10 @@ class Analyzer {
                 if (!bound->isValueDependent())
                     if (auto v = bound->getIntegerConstantExpr(ctx_))
                         constantBound = std::max<long>(v->getSExtValue(), 1);
+                // a compile-time constant that cannot be evaluated yet (template parameter, constexpr member of a
+                // template) does not scale with the input
+                if (!constantBound && isCompileTimeConstant(bound))
+                    constantBound = 1;
                 if (!constantBound)
                     size = loopSize(bound, print(bound), false);
             }
@@ -506,12 +573,12 @@ class Analyzer {
         }
         case Stmt::WhileStmtClass: {
             auto const *w = cast<WhileStmt>(s);
-            return scaleLoop(Poly::symbol(loopSymbol(s, "iter")),
+            return scaleLoop(whileIterations(s, w->getCond(), w->getBody()),
                              Poly::constant(1) + cost(w->getCond(), rec) + cost(w->getBody(), rec));
         }
         case Stmt::DoStmtClass: {
             auto const *w = cast<DoStmt>(s);
-            return scaleLoop(Poly::symbol(loopSymbol(s, "iter")),
+            return scaleLoop(whileIterations(s, w->getCond(), w->getBody()),
                              Poly::constant(1) + cost(w->getCond(), rec) + cost(w->getBody(), rec));
         }
         case Stmt::LambdaExprClass: // body is accounted for where it is called

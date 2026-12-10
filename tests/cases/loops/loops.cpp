@@ -8,6 +8,8 @@
 // CHECK: (anonymous namespace)::mixed O(count(a)^2)
 // CHECK: (anonymous namespace)::sort_values O(count(values)*log(count(values)))
 // CHECK: (anonymous namespace)::contains_after_first O(count(v))
+// CHECK: (anonymous namespace)::Block::scale_all O(1)
+// CHECK: (anonymous namespace)::scale_fixed O(1)
 // CHECK: (anonymous namespace)::matmul O(n^3)
 //
 #include <algorithm>
@@ -51,6 +53,22 @@ bool contains_after_first(std::vector<int> const &v, int x) {
     auto const first = v.begin() + 1;
     auto const last = v.end();
     return std::find(first, last, x) != last;
+}
+
+// compile-time constants (template parameters, constexpr members) do not scale with the input
+template <int N> struct Block {
+    static constexpr int size = N;
+    void scale_all(double *v) {
+        for (int i = 0; i < size; ++i) {
+            v[i] *= 2.0;
+        }
+    }
+};
+
+template <int N> void scale_fixed(double *v) {
+    for (int i = 0; i < N; ++i) {
+        v[i] *= 2.0;
+    }
 }
 
 // classic index loop: cubic
