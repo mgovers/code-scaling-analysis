@@ -130,20 +130,29 @@ class Analyzer {
         return n * scaled + kept;
     }
 
-    // the innermost enclosing loop whose variable occurs in `e`, if any
-    int dependsOnEnclosing(Stmt const *e) const {
+    // the innermost enclosing loop whose variable occurs in `e`, if any. A structured binding (`auto [a, b] : range`)
+    // refers to its loop variable too; `via` then receives that binding.
+    int dependsOnEnclosing(Stmt const *e, ValueDecl const **via = nullptr) const {
         for (int i = static_cast<int>(enclosing_.size()) - 1; i >= 0; --i)
-            if (references(e, enclosing_[i].variable))
+            if (references(e, enclosing_[i].variable, via))
                 return i;
         return -1;
     }
 
-    static bool references(Stmt const *e, ValueDecl const *variable) {
+    static bool references(Stmt const *e, ValueDecl const *variable, ValueDecl const **via) {
         if (!e || !variable)
             return false;
-        if (auto const *ref = dyn_cast<DeclRefExpr>(e); ref && ref->getDecl() == variable)
-            return true;
-        return std::ranges::any_of(e->children(), [&](Stmt const *child) { return references(child, variable); });
+        if (auto const *ref = dyn_cast<DeclRefExpr>(e)) {
+            if (ref->getDecl() == variable)
+                return true;
+            if (auto const *binding = dyn_cast<BindingDecl>(ref->getDecl());
+                binding && binding->getDecomposedDecl() == variable) {
+                if (via)
+                    *via = binding;
+                return true;
+            }
+        }
+        return std::ranges::any_of(e->children(), [&](Stmt const *child) { return references(child, variable, via); });
     }
 
     struct LoopSize {
@@ -159,10 +168,19 @@ class Analyzer {
     //  - count(X) / X: a size of its own
     LoopSize loopSize(Stmt const *what, std::string const &plain, bool isRange) {
         std::string const own = isRange ? "count(" + plain + ")" : plain;
-        int outer = dependsOnEnclosing(what);
+        ValueDecl const *via = nullptr;
+        int outer = dependsOnEnclosing(what, &via);
         if (outer >= 0) {
             auto const &loop = enclosing_[outer];
-            std::string const base = loop.rangeText.empty() ? plain : loop.rangeText;
+            // named after the structured binding if there is one (`load_gens` in `auto [bus, load_gens]`)
+            // A loop directly over the enclosing loop variable (`for (x : group)`) is named after the enclosing range;
+            // a loop over something derived from it (`indptr[g + 1]`, `regulators.get_element_range(i)`) walks a
+            // partition of that container, which names it.
+            auto const *whatExpr = dyn_cast<Expr>(what);
+            auto const *direct = whatExpr ? dyn_cast<DeclRefExpr>(whatExpr->IgnoreParenImpCasts()) : nullptr;
+            std::string const base = via                                 ? via->getNameAsString()
+                                     : direct && !loop.rangeText.empty() ? loop.rangeText
+                                                                         : plain;
             for (std::size_t i = outer + 1; i < enclosing_.size(); ++i)
                 if (enclosing_[i].partitionOf == loop.variable)
                     return {"max(" + base + ")", nullptr};
@@ -336,6 +354,19 @@ class Analyzer {
             if (param.empty())
                 continue;
             Expr const *arg = call->getArg(i)->IgnoreParenImpCasts();
+            // Passing an element of a partition (a structured binding or the variable of a range-for) to a function
+            // that loops over it: summed over the enclosing loop that is the total, not a product.
+            ValueDecl const *via = nullptr;
+            if (int outer = dependsOnEnclosing(arg, &via);
+                outer >= 0 && (via || !enclosing_[outer].rangeText.empty())) {
+                std::string base = via                     ? via->getNameAsString()
+                                   : isa<DeclRefExpr>(arg) ? enclosing_[outer].rangeText
+                                                           : print(arg);
+                if (base.starts_with("count(") && base.ends_with(")"))
+                    base = base.substr(6, base.size() - 7);
+                mapping[param] = mapping["count(" + param + ")"] = Poly::symbol("total(" + base + ")");
+                continue;
+            }
             if (arg->isValueDependent() || !arg->getIntegerConstantExpr(ctx_)) {
                 std::string text = print(arg);
                 mapping[param] = Poly::symbol(text);
@@ -427,7 +458,7 @@ class Analyzer {
             Poly body = Poly::constant(1) + cost(f->getCond(), rec) + cost(f->getInc(), rec) + cost(f->getBody(), rec);
             enclosing_.pop_back();
             Poly n = constantBound ? Poly::constant(constantBound) : Poly::symbol(size.symbol);
-            return cost(f->getInit(), rec) + (size.symbol.starts_with("total(") ? n * body : scaleLoop(n, body));
+            return cost(f->getInit(), rec) + scaleLoop(n, body);
         }
         case Stmt::CXXForRangeStmtClass: {
             auto const *f = cast<CXXForRangeStmt>(s);
@@ -436,9 +467,7 @@ class Analyzer {
             enclosing_.push_back({f->getLoopVariable(), range, size.partitionOf});
             Poly body = Poly::constant(1) + cost(f->getBody(), rec);
             enclosing_.pop_back();
-            return cost(f->getRangeInit(), rec) + (size.symbol.starts_with("total(")
-                                                       ? Poly::symbol(size.symbol) * body
-                                                       : scaleLoop(Poly::symbol(size.symbol), body));
+            return cost(f->getRangeInit(), rec) + scaleLoop(Poly::symbol(size.symbol), body);
         }
         case Stmt::WhileStmtClass: {
             auto const *w = cast<WhileStmt>(s);
