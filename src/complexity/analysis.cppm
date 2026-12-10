@@ -379,6 +379,41 @@ class Analyzer {
         return calleeCost.substitute(mapping);
     }
 
+    // The container behind a range argument. For iterator arguments (`first = v.begin() + 2`, `v.end()`,
+    // `std::begin(v)`) that is `v`: look through local iterator variables, offsets and begin()/end()/data().
+    std::string rangeName(Expr const *e) {
+        for (int depth = 0; depth < 8; ++depth) {
+            e = e->IgnoreImplicit()->IgnoreParenImpCasts();
+            if (auto const *construct = dyn_cast<CXXConstructExpr>(e); construct && construct->getNumArgs() == 1) {
+                e = construct->getArg(0); // copy of an iterator
+            } else if (auto const *ref = dyn_cast<DeclRefExpr>(e)) {
+                auto const *var = dyn_cast<VarDecl>(ref->getDecl());
+                if (!var || isa<ParmVarDecl>(var) || !var->hasInit())
+                    break;
+                e = var->getInit();
+            } else if (auto const *bin = dyn_cast<BinaryOperator>(e);
+                       bin && (bin->getOpcode() == BO_Add || bin->getOpcode() == BO_Sub)) {
+                e = bin->getLHS();
+            } else if (auto const *op = dyn_cast<CXXOperatorCallExpr>(e);
+                       op && (op->getOperator() == OO_Plus || op->getOperator() == OO_Minus)) {
+                e = op->getArg(0);
+            } else if (auto const *member = dyn_cast<CXXMemberCallExpr>(e);
+                       member && member->getImplicitObjectArgument() &&
+                       std::set<std::string>{"begin", "end", "cbegin", "cend", "data"}.contains(
+                           member->getMethodDecl()->getNameAsString())) {
+                e = member->getImplicitObjectArgument();
+            } else if (auto const *call = dyn_cast<CallExpr>(e);
+                       call && call->getNumArgs() == 1 && call->getDirectCallee() &&
+                       std::set<std::string>{"begin", "end", "cbegin", "cend", "data"}.contains(
+                           call->getDirectCallee()->getNameAsString())) {
+                e = call->getArg(0);
+            } else {
+                break;
+            }
+        }
+        return print(e);
+    }
+
     Poly callCost(Expr const *call, bool &rec) {
         std::string name = calleeName(call);
         auto args = [&](Expr const *c) {
@@ -411,7 +446,7 @@ class Analyzer {
                 if (!range.empty())
                     break;
                 if (!isa<LambdaExpr>(a->IgnoreParenImpCasts()))
-                    range = print(a->IgnoreImplicit());
+                    range = rangeName(a);
             }
             if (range.empty())
                 range = "range";

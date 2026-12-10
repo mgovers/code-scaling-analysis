@@ -7,6 +7,7 @@
 // CHECK: (anonymous namespace)::dot_all_pairs O(count(a)*count(b))
 // CHECK: (anonymous namespace)::mixed O(count(a)^2)
 // CHECK: (anonymous namespace)::sort_values O(count(values)*log(count(values)))
+// CHECK: (anonymous namespace)::contains_after_first O(count(v))
 // CHECK: (anonymous namespace)::matmul O(n^3)
 //
 #include <algorithm>
@@ -44,6 +45,13 @@ double mixed(std::span<double const> a) {
 
 // n log n
 void sort_values(std::vector<int> &values) { std::sort(values.begin(), values.end()); }
+
+// an iterator pair is named after its container, not after the iterator variables
+bool contains_after_first(std::vector<int> const &v, int x) {
+    auto const first = v.begin() + 1;
+    auto const last = v.end();
+    return std::find(first, last, x) != last;
+}
 
 // classic index loop: cubic
 void matmul(double *c, double const *a, double const *b, int n) {
