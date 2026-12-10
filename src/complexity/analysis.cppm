@@ -50,6 +50,9 @@ namespace csa {
 export struct Options {
     // also analyze functions defined in files whose path contains this substring (default: only the main file)
     std::string pathFilter;
+    // Loops whose bound/range text contains one of these substrings walk a partition, even when that cannot be derived
+    // from the code (e.g. the bound is read through an indirection). See the README.
+    std::vector<std::string> partitioned;
 };
 
 export struct Result {
@@ -74,7 +77,9 @@ const std::set<std::string> nlognCalls = {"sort", "stable_sort", "partial_sort",
 
 class Analyzer {
   public:
-    explicit Analyzer(ASTContext &ctx) : ctx_(ctx), pp_(ctx.getPrintingPolicy()) { pp_.SuppressScope = false; }
+    Analyzer(ASTContext &ctx, Options const &opts) : ctx_(ctx), opts_(opts), pp_(ctx.getPrintingPolicy()) {
+        pp_.SuppressScope = false;
+    }
 
     Poly functionCost(FunctionDecl const *fd, bool &recursive) {
         fd = fd->getCanonicalDecl();
@@ -94,6 +99,7 @@ class Analyzer {
 
   private:
     ASTContext &ctx_;
+    Options const &opts_;
     PrintingPolicy pp_;
     std::map<FunctionDecl const *, Poly> memo_;
     std::set<FunctionDecl const *> inProgress_;
@@ -104,7 +110,8 @@ class Analyzer {
     // iterations of the enclosing loop it visits each element once, which is linear in the total, not a product.
     struct EnclosingLoop {
         ValueDecl const *variable;
-        std::string rangeText; // empty for an index loop
+        std::string rangeText;                  // empty for an index loop
+        ValueDecl const *partitionOf = nullptr; // set if this loop itself walks a partition of that enclosing loop
     };
     std::vector<EnclosingLoop> enclosing_;
 
@@ -123,25 +130,48 @@ class Analyzer {
         return n * scaled + kept;
     }
 
-    // the enclosing loop whose variable occurs in `e`, if any
-    EnclosingLoop const *dependsOnEnclosing(Stmt const *e) const {
-        if (!e)
-            return nullptr;
-        if (auto const *ref = dyn_cast<DeclRefExpr>(e))
-            for (auto const &loop : enclosing_)
-                if (ref->getDecl() == loop.variable)
-                    return &loop;
-        for (auto const *child : e->children())
-            if (auto const *found = dependsOnEnclosing(child))
-                return found;
-        return nullptr;
+    // the innermost enclosing loop whose variable occurs in `e`, if any
+    int dependsOnEnclosing(Stmt const *e) const {
+        for (int i = static_cast<int>(enclosing_.size()) - 1; i >= 0; --i)
+            if (references(e, enclosing_[i].variable))
+                return i;
+        return -1;
     }
 
-    // the size symbol of a loop over `what` (a bound or range): count(range) in general, total(...) for a partition
-    std::string loopSizeSymbol(Stmt const *what, std::string const &plain, bool isRange) {
-        if (auto const *outer = dependsOnEnclosing(what))
-            return "total(" + (outer->rangeText.empty() ? plain : outer->rangeText) + ")";
-        return isRange ? "count(" + plain + ")" : plain;
+    static bool references(Stmt const *e, ValueDecl const *variable) {
+        if (!e || !variable)
+            return false;
+        if (auto const *ref = dyn_cast<DeclRefExpr>(e); ref && ref->getDecl() == variable)
+            return true;
+        return std::ranges::any_of(e->children(), [&](Stmt const *child) { return references(child, variable); });
+    }
+
+    struct LoopSize {
+        std::string symbol;
+        ValueDecl const *partitionOf = nullptr;
+    };
+
+    // The size symbol of a loop over `what` (a bound or range):
+    //  - total(X): the loop walks a partition of an enclosing loop; summed over that loop, every element is visited
+    //  once
+    //  - max(X):   the loop walks the same partition as an enclosing partitioned loop (e.g. a row of a sparse matrix
+    //              within a row): per outer iteration it visits one whole part, so over all parts: total(X) * max(X)
+    //  - count(X) / X: a size of its own
+    LoopSize loopSize(Stmt const *what, std::string const &plain, bool isRange) {
+        std::string const own = isRange ? "count(" + plain + ")" : plain;
+        int outer = dependsOnEnclosing(what);
+        if (outer >= 0) {
+            auto const &loop = enclosing_[outer];
+            std::string const base = loop.rangeText.empty() ? plain : loop.rangeText;
+            for (std::size_t i = outer + 1; i < enclosing_.size(); ++i)
+                if (enclosing_[i].partitionOf == loop.variable)
+                    return {"max(" + base + ")", nullptr};
+            return {"total(" + base + ")", loop.variable};
+        }
+        for (auto const &hint : opts_.partitioned)
+            if (plain.contains(hint))
+                return {"total(" + plain + ")", nullptr};
+        return {own, nullptr};
     }
 
     static Stmt const *definitionBody(FunctionDecl const *fd) {
@@ -383,7 +413,7 @@ class Analyzer {
             ValueDecl const *variable = nullptr;
             if (auto const *decls = dyn_cast_or_null<DeclStmt>(f->getInit()); decls && decls->isSingleDecl())
                 variable = dyn_cast<VarDecl>(decls->getSingleDecl());
-            std::string sym = loopSymbol(s, "iter");
+            LoopSize size{loopSymbol(s, "iter")};
             long constantBound = 0;
             if (auto const *cond = dyn_cast_or_null<BinaryOperator>(f->getCond())) {
                 Expr const *bound = cond->getRHS()->IgnoreParenImpCasts();
@@ -391,23 +421,24 @@ class Analyzer {
                     if (auto v = bound->getIntegerConstantExpr(ctx_))
                         constantBound = std::max<long>(v->getSExtValue(), 1);
                 if (!constantBound)
-                    sym = loopSizeSymbol(bound, print(bound), false);
+                    size = loopSize(bound, print(bound), false);
             }
-            enclosing_.push_back({variable, {}});
+            enclosing_.push_back({variable, {}, size.partitionOf});
             Poly body = Poly::constant(1) + cost(f->getCond(), rec) + cost(f->getInc(), rec) + cost(f->getBody(), rec);
             enclosing_.pop_back();
-            Poly n = constantBound ? Poly::constant(constantBound) : Poly::symbol(sym);
-            return cost(f->getInit(), rec) + (sym.starts_with("total(") ? n * body : scaleLoop(n, body));
+            Poly n = constantBound ? Poly::constant(constantBound) : Poly::symbol(size.symbol);
+            return cost(f->getInit(), rec) + (size.symbol.starts_with("total(") ? n * body : scaleLoop(n, body));
         }
         case Stmt::CXXForRangeStmtClass: {
             auto const *f = cast<CXXForRangeStmt>(s);
             std::string range = print(f->getRangeInit());
-            std::string sym = loopSizeSymbol(f->getRangeInit(), range, true);
-            enclosing_.push_back({f->getLoopVariable(), range});
+            LoopSize size = loopSize(f->getRangeInit(), range, true);
+            enclosing_.push_back({f->getLoopVariable(), range, size.partitionOf});
             Poly body = Poly::constant(1) + cost(f->getBody(), rec);
             enclosing_.pop_back();
-            return cost(f->getRangeInit(), rec) +
-                   (sym.starts_with("total(") ? Poly::symbol(sym) * body : scaleLoop(Poly::symbol(sym), body));
+            return cost(f->getRangeInit(), rec) + (size.symbol.starts_with("total(")
+                                                       ? Poly::symbol(size.symbol) * body
+                                                       : scaleLoop(Poly::symbol(size.symbol), body));
         }
         case Stmt::WhileStmtClass: {
             auto const *w = cast<WhileStmt>(s);
@@ -497,7 +528,7 @@ class Consumer : public ASTConsumer {
   public:
     Consumer(Options const &opts, std::vector<Result> &results) : opts_(opts), results_(results) {}
     void HandleTranslationUnit(ASTContext &ctx) override {
-        Analyzer an(ctx);
+        Analyzer an(ctx, opts_);
         Visitor(ctx, an, opts_, results_).TraverseDecl(ctx.getTranslationUnitDecl());
     }
 

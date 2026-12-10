@@ -4,7 +4,8 @@
 
 // Runs the analysis on every tests/cases/<name>/<name>.cpp and verifies its `// CHECK: <function> O(...)` lines.
 // A function name also matches its template instantiations (`f` matches `f<int>`), and `@<line>` in a symbol is
-// normalized to `@N`. Functions without a CHECK line are ignored. The cases need not compile.
+// normalized to `@N`. `// OPTION: partitioned=<substring>` passes a partition hint to the analysis. Functions without a
+// CHECK line are ignored. The cases need not compile.
 
 #include <doctest/doctest.h>
 
@@ -27,6 +28,16 @@ struct Expectation {
     std::string function;
     std::string bigO;
 };
+
+csa::Options parseOptions(fs::path const &file) {
+    std::ifstream in(file);
+    std::regex const option{R"(^// OPTION: partitioned=(\S+)\s*$)"};
+    csa::Options options;
+    for (std::string line; std::getline(in, line);)
+        if (std::smatch m; std::regex_match(line, m, option))
+            options.partitioned.push_back(m[1]);
+    return options;
+}
 
 std::vector<Expectation> parseChecks(fs::path const &file) {
     std::ifstream in(file);
@@ -60,7 +71,7 @@ TEST_CASE("Complexity of the test cases") {
             auto const expected = parseChecks(file);
             REQUIRE_MESSAGE(!expected.empty(), name << " has no CHECK lines");
 
-            auto const results = csa::analyze(compilations, {file.string()}, csa::Options{}, true);
+            auto const results = csa::analyze(compilations, {file.string()}, parseOptions(file), true);
             for (auto const &[function, bigO] : expected) {
                 std::vector<std::string> got;
                 for (auto const &r : results)

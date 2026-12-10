@@ -26,6 +26,11 @@ llvm::cl::opt<std::string> pathFilter("path-filter",
                                       llvm::cl::desc("Also analyze functions defined in files whose path contains this "
                                                      "substring (default: only the main file)"),
                                       llvm::cl::cat(category));
+llvm::cl::list<std::string> partitioned(
+    "partitioned", llvm::cl::ZeroOrMore, llvm::cl::value_desc("substring"),
+    llvm::cl::desc("Treat loops whose bound/range text contains <substring> as walking a partition: the sizes sum "
+                   "to total(<bound>) over the enclosing loop instead of multiplying (repeatable)"),
+    llvm::cl::cat(category));
 llvm::cl::opt<bool> hideDiagnostics("hide-diagnostics", llvm::cl::desc("Hide compiler diagnostics"),
                                     llvm::cl::cat(category));
 
@@ -54,7 +59,7 @@ int main(int argc, char const **argv) {
         llvm::errs() << parser.takeError();
         return 2;
     }
-    csa::Options options{.pathFilter = pathFilter};
+    csa::Options options{.pathFilter = pathFilter, .partitioned = {partitioned.begin(), partitioned.end()}};
     auto const results = csa::analyze(parser->getCompilations(), parser->getSourcePathList(), options, hideDiagnostics);
 
     using csa::bigO, csa::complexityClass, csa::toString;

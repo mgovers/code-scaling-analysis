@@ -9,6 +9,7 @@
 // CHECK: ex::sum_nested O(count(groups) + total(groups))
 // CHECK: ex::sum_csr O(n_groups + total(indptr[...]))
 // CHECK: ex::split_and_rejoin O(count(parts) + count(values) + total(parts))
+// CHECK: ex::sum_squares_per_row O(max(indptr[...])*total(indptr[...]))
 // CHECK: ex::count_all_pairs O(count(groups)^2)
 // CHECK: ex::cross_product O(count(groups)*count(others))
 
@@ -57,6 +58,19 @@ std::vector<int> split_and_rejoin(std::span<int const> values, std::size_t chunk
         }
     }
     return joined;
+}
+
+// two nested loops over the same row: per row len^2, so at most nnz * longest row
+long sum_squares_per_row(std::span<int const> indptr, std::span<int const> data, int n_groups) {
+    long total = 0;
+    for (int g = 0; g < n_groups; ++g) {
+        for (int a = indptr[g]; a < indptr[g + 1]; ++a) {
+            for (int b = indptr[g]; b < indptr[g + 1]; ++b) {
+                total += data[a] * data[b];
+            }
+        }
+    }
+    return total;
 }
 
 // controls: the inner loop does not walk a partition of the outer one

@@ -28,6 +28,27 @@ uv run cmake --build tmp/build --target analyze_cases
 tmp/build/src/complexity/csa-complexity --json file.cpp -- -std=c++23 -Iinclude
 ```
 
+### Partitions (sparse structures)
+
+Nested loops over a sparse representation are linear, not quadratic: summed over the rows, every element is visited once.
+The analysis decodes this from the code:
+
+- a loop whose bound or range uses an enclosing loop variable (`for (k = indptr[g]; k < indptr[g + 1]; ++k)` inside a
+  loop over `g`, or `for (x : group)` inside `for (group : groups)`) walks a partition, and costs `total(...)` over the
+  enclosing loop instead of a product;
+- a second loop over the same partition inside the first costs `max(...)` per part: `total(X)*max(X)` (nnz times the
+  longest row), the usual sparse bound.
+
+When the partition cannot be derived, e.g. because the row is looked up through an indirection (`starts[cols[r]]`), the
+analysis stays conservative and multiplies. Hint the structure from the command line instead of editing the code:
+
+```bash
+csa-complexity --partitioned=row_indptr_ --partitioned=starts file.cpp -- <compiler flags>
+```
+
+Every loop whose bound or range text (as printed in the results, e.g. `starts[...]`) contains the substring is then
+treated as walking a partition. See `tests/cases/partitioned`, `hinted` and `unhinted`.
+
 ## Tests
 
 Test cases live in `tests/cases/<name>/<name>.cpp`. Each carries `// CHECK: <function> O(...)` expectations that are

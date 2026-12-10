@@ -13,6 +13,8 @@ set(CSA_TEST_CASES
     broken
     composition
     partitioned
+    hinted
+    unhinted
 )
 set(CSA_ANALYSIS_TARGETS "")
 
