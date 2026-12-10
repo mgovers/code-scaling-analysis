@@ -35,6 +35,7 @@ module;
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 export module csa.analysis;
@@ -351,8 +352,25 @@ class Factory : public tooling::FrontendActionFactory {
 
 } // namespace
 
-export std::unique_ptr<tooling::FrontendActionFactory> makeFactory(Options const &opts, std::vector<Result> &results) {
-    return std::make_unique<Factory>(opts, results);
+// Analyze the given source files (compiled with the flags from the compilation database). The input need not compile:
+// the returned results cover whatever Clang's error recovery leaves of it.
+export std::vector<Result> analyze(tooling::CompilationDatabase const &compilations,
+                                   std::vector<std::string> const &sourcePaths, Options const &options,
+                                   bool hideDiagnostics = false) {
+    tooling::ClangTool tool(compilations, sourcePaths);
+    tool.appendArgumentsAdjuster(tooling::getInsertArgumentAdjuster(
+        {"-fsyntax-only", "-resource-dir", CSA_CLANG_RESOURCE_DIR, "-ferror-limit=0"},
+        tooling::ArgumentInsertPosition::END));
+    IgnoringDiagConsumer ignore;
+    if (hideDiagnostics)
+        tool.setDiagnosticConsumer(&ignore);
+
+    std::vector<Result> results;
+    Factory factory(options, results);
+    tool.run(&factory); // return code ignored: input may not compile yet
+    std::ranges::sort(
+        results, [](Result const &a, Result const &b) { return std::tie(a.file, a.line) < std::tie(b.file, b.line); });
+    return results;
 }
 
 } // namespace csa

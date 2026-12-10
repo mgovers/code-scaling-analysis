@@ -34,18 +34,4 @@ foreach(case IN LISTS CSA_TEST_CASES)
 endforeach()
 
 # every test case carries `// CHECK:` expectations that are verified by ctest
-if(CSA_BUILD_TESTING)
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    foreach(case IN LISTS CSA_TEST_CASES)
-        add_test(
-            NAME case_${case}
-            COMMAND
-                ${Python3_EXECUTABLE} -I
-                ${PROJECT_SOURCE_DIR}/tests/check_case.py
-                $<TARGET_FILE:csa-complexity> ${CMAKE_BINARY_DIR}
-                ${CMAKE_CURRENT_SOURCE_DIR}/${case}/${case}.cpp
-        )
-    endforeach()
-endif()
-
 add_custom_target(analyze_cases DEPENDS ${CSA_ANALYSIS_TARGETS})

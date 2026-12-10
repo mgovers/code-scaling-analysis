@@ -5,15 +5,11 @@
 // csa-complexity: estimate the (pre-optimization) algorithmic complexity of functions from the Clang AST.
 // See analysis.cppm for the cost model.
 
-#include "clang/Basic/Diagnostic.h"
 #include "clang/Tooling/CommonOptionsParser.h"
-#include "clang/Tooling/Tooling.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <algorithm>
 #include <string>
-#include <tuple>
 #include <vector>
 
 import csa.polynomial;
@@ -50,22 +46,10 @@ int main(int argc, char const **argv) {
         llvm::errs() << parser.takeError();
         return 2;
     }
-    tooling::ClangTool tool(parser->getCompilations(), parser->getSourcePathList());
-    tool.appendArgumentsAdjuster(tooling::getInsertArgumentAdjuster(
-        {"-fsyntax-only", "-resource-dir", CSA_CLANG_RESOURCE_DIR, "-ferror-limit=0"},
-        tooling::ArgumentInsertPosition::END));
-    IgnoringDiagConsumer ignore;
-    if (hideDiagnostics)
-        tool.setDiagnosticConsumer(&ignore);
-
     csa::Options options{.pathFilter = pathFilter};
-    std::vector<csa::Result> results;
-    tool.run(csa::makeFactory(options, results).get()); // return code ignored: input may not compile yet
+    auto const results = csa::analyze(parser->getCompilations(), parser->getSourcePathList(), options, hideDiagnostics);
 
     using csa::bigO, csa::complexityClass, csa::toString;
-    std::ranges::sort(results, [](csa::Result const &a, csa::Result const &b) {
-        return std::tie(a.file, a.line) < std::tie(b.file, b.line);
-    });
     if (json) {
         llvm::outs() << "[\n";
         for (size_t i = 0; i < results.size(); ++i) {

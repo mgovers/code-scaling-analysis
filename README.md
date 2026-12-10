@@ -31,7 +31,7 @@ tmp/build/src/complexity/csa-complexity --json file.cpp -- -std=c++23 -Iinclude
 ## Tests
 
 Test cases live in `tests/cases/<name>/<name>.cpp`. Each carries `// CHECK: <function> O(...)` expectations that are
-verified by `ctest` (`tests/check_case.py`); cases may deliberately not compile. `tests/test_polynomial.cpp` unit tests
+verified by `ctest` (`tests/test_cases.cpp`, doctest); cases may deliberately not compile. `tests/test_polynomial.cpp` unit tests
 the polynomial module.
 
 ```bash
