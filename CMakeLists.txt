@@ -2,11 +2,12 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.28) # C++ modules
 project(code-scaling-analysis LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(
@@ -23,6 +24,12 @@ message(
 )
 
 add_subdirectory(tools/complexity)
+
+option(CSA_BUILD_TESTING "Enable the tests" ON)
+if(CSA_BUILD_TESTING)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
 
 if(CSA_BUILD_EXAMPLES)
     add_subdirectory(examples)

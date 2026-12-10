@@ -2,7 +2,15 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
+# the symbolic polynomial module is independent of LLVM and unit tested separately
+add_library(csa_polynomial)
+target_sources(csa_polynomial PUBLIC FILE_SET CXX_MODULES FILES polynomial.cppm)
+target_compile_features(csa_polynomial PUBLIC cxx_std_23)
+
 add_executable(csa-complexity main.cpp)
+target_sources(csa-complexity PRIVATE FILE_SET CXX_MODULES FILES analysis.cppm)
+target_compile_features(csa-complexity PRIVATE cxx_std_23)
+target_link_libraries(csa-complexity PRIVATE csa_polynomial)
 target_include_directories(
     csa-complexity
     SYSTEM

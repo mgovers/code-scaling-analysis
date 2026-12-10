@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+
+SPDX-License-Identifier: MPL-2.0 -->
+
 # code-scaling-analysis
 A tool to analyze the scaling of compiled code sections
 

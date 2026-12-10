@@ -2,6 +2,13 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
+// CHECK: (anonymous namespace)::first O(1)
+// CHECK: (anonymous namespace)::scale O(count(values))
+// CHECK: (anonymous namespace)::dot_all_pairs O(count(a)*count(b))
+// CHECK: (anonymous namespace)::mixed O(count(a)*count(b))
+// CHECK: (anonymous namespace)::sort_values O(count(values)*log(count(values)))
+// CHECK: (anonymous namespace)::matmul O(n^3)
+//
 #include <algorithm>
 #include <cstdint>
 #include <span>

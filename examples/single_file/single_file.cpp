@@ -2,6 +2,9 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
+// CHECK: (anonymous namespace)::add_1_in_place O(count(values))
+// CHECK: (anonymous namespace)::geq_2 O(1)
+//
 #include <cstdint>
 #include <ranges>
 #include <span>

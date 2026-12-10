@@ -9,14 +9,14 @@ version = "0.0.0"
 description = "A tool to analyze the scaling of compiled code sections"
 readme = "README.md"
 license = "MPL-2.0"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = []
 
 [dependency-groups]
 lint = [
     "pre-commit",
     "gersemi",                           # CMake linter
-    "clang-format>=18,<24",              # C/C++ formatter
+    "clang-format==23.*",                 # C/C++ formatter
     "reuse[charset-normalizer,chardet]", # license check
 ]
 build = ["cmake", "ninja"]
