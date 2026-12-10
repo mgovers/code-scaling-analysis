@@ -309,8 +309,13 @@ class Analyzer {
             auto const *f = cast<ForStmt>(s);
             Poly body = Poly::constant(1) + cost(f->getCond(), rec) + cost(f->getInc(), rec) + cost(f->getBody(), rec);
             std::string sym = loopSymbol(s, "iter");
-            if (auto const *cond = dyn_cast_or_null<BinaryOperator>(f->getCond()))
-                sym = print(cond->getRHS()->IgnoreParenImpCasts());
+            if (auto const *cond = dyn_cast_or_null<BinaryOperator>(f->getCond())) {
+                Expr const *bound = cond->getRHS()->IgnoreParenImpCasts();
+                if (!bound->isValueDependent())
+                    if (auto v = bound->getIntegerConstantExpr(ctx_))
+                        return cost(f->getInit(), rec) + Poly::constant(std::max<long>(v->getSExtValue(), 1)) * body;
+                sym = print(bound);
+            }
             return cost(f->getInit(), rec) + Poly::symbol(sym) * body;
         }
         case Stmt::CXXForRangeStmtClass: {
