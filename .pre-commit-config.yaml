@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+#
+# SPDX-License-Identifier: MPL-2.0
+
+repos:
+  - repo: local
+    hooks:
+      - id: reuse
+        name: reuse
+        entry: uv run --frozen reuse lint
+        language: system
+        pass_filenames: false
+      - id: clang-format
+        name: clang-format
+        entry: uv run --frozen clang-format -style=file -i
+        language: system
+        pass_filenames: true
+        types_or: [ c++, c ]
+      - id: gersemi
+        name: cmake-linter
+        alias: cmake-linter
+        entry: uv run --frozen gersemi -i --warnings-as-errors
+        language: system
+        pass_filenames: true
+        types: [ cmake ]

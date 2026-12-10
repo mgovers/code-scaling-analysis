@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# Python is only used for the development environment (linting, formatting and license checks).
+[project]
+name = "code-scaling-analysis"
+version = "0.0.0"
+description = "A tool to analyze the scaling of compiled code sections"
+readme = "README.md"
+license = "MPL-2.0"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+lint = [
+    "pre-commit",
+    "gersemi",                           # CMake linter
+    "clang-format>=18,<24",              # C/C++ formatter
+    "reuse[charset-normalizer,chardet]", # license check
+]
+build = ["cmake", "ninja"]
+dev = [{ include-group = "lint" }, { include-group = "build" }]
+
+[tool.uv]
+package = false
+default-groups = ["dev"]
