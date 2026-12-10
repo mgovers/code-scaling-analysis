@@ -99,6 +99,51 @@ class Analyzer {
     std::set<FunctionDecl const *> inProgress_;
     std::string pipeLhs_; // range on the left of the operator| currently being evaluated
 
+    // The enclosing loops: their loop variable and, for a range-for, the text of the range. A loop whose bound depends
+    // on an enclosing loop variable walks a partition of some sequence (e.g. the rows of a sparse matrix): over all
+    // iterations of the enclosing loop it visits each element once, which is linear in the total, not a product.
+    struct EnclosingLoop {
+        ValueDecl const *variable;
+        std::string rangeText; // empty for an index loop
+    };
+    std::vector<EnclosingLoop> enclosing_;
+
+    static bool isTotal(Monomial const &m) {
+        return std::ranges::any_of(m, [](auto const &sym) { return sym.first.starts_with("total("); });
+    }
+
+    // n * body, except that totals over partitions inside the body already cover all iterations of this loop
+    static Poly scaleLoop(Poly const &n, Poly const &body) {
+        Poly scaled, kept;
+        for (auto const &[m, c] : body.terms) {
+            Poly term;
+            term.terms[m] = c;
+            (isTotal(m) ? kept : scaled) += term;
+        }
+        return n * scaled + kept;
+    }
+
+    // the enclosing loop whose variable occurs in `e`, if any
+    EnclosingLoop const *dependsOnEnclosing(Stmt const *e) const {
+        if (!e)
+            return nullptr;
+        if (auto const *ref = dyn_cast<DeclRefExpr>(e))
+            for (auto const &loop : enclosing_)
+                if (ref->getDecl() == loop.variable)
+                    return &loop;
+        for (auto const *child : e->children())
+            if (auto const *found = dependsOnEnclosing(child))
+                return found;
+        return nullptr;
+    }
+
+    // the size symbol of a loop over `what` (a bound or range): count(range) in general, total(...) for a partition
+    std::string loopSizeSymbol(Stmt const *what, std::string const &plain, bool isRange) {
+        if (auto const *outer = dependsOnEnclosing(what))
+            return "total(" + (outer->rangeText.empty() ? plain : outer->rangeText) + ")";
+        return isRange ? "count(" + plain + ")" : plain;
+    }
+
     static Stmt const *definitionBody(FunctionDecl const *fd) {
         FunctionDecl const *def = nullptr;
         if (fd->hasBody(def))
@@ -265,6 +310,7 @@ class Analyzer {
                 std::string text = print(arg);
                 mapping[param] = Poly::symbol(text);
                 mapping["count(" + param + ")"] = Poly::symbol("count(" + text + ")");
+                mapping["total(" + param + ")"] = Poly::symbol("total(" + text + ")");
             } else {
                 mapping[param] = Poly::constant(std::max<long>(arg->getIntegerConstantExpr(ctx_)->getSExtValue(), 1));
             }
@@ -334,31 +380,44 @@ class Analyzer {
         switch (s->getStmtClass()) {
         case Stmt::ForStmtClass: {
             auto const *f = cast<ForStmt>(s);
-            Poly body = Poly::constant(1) + cost(f->getCond(), rec) + cost(f->getInc(), rec) + cost(f->getBody(), rec);
+            ValueDecl const *variable = nullptr;
+            if (auto const *decls = dyn_cast_or_null<DeclStmt>(f->getInit()); decls && decls->isSingleDecl())
+                variable = dyn_cast<VarDecl>(decls->getSingleDecl());
             std::string sym = loopSymbol(s, "iter");
+            long constantBound = 0;
             if (auto const *cond = dyn_cast_or_null<BinaryOperator>(f->getCond())) {
                 Expr const *bound = cond->getRHS()->IgnoreParenImpCasts();
                 if (!bound->isValueDependent())
                     if (auto v = bound->getIntegerConstantExpr(ctx_))
-                        return cost(f->getInit(), rec) + Poly::constant(std::max<long>(v->getSExtValue(), 1)) * body;
-                sym = print(bound);
+                        constantBound = std::max<long>(v->getSExtValue(), 1);
+                if (!constantBound)
+                    sym = loopSizeSymbol(bound, print(bound), false);
             }
-            return cost(f->getInit(), rec) + Poly::symbol(sym) * body;
+            enclosing_.push_back({variable, {}});
+            Poly body = Poly::constant(1) + cost(f->getCond(), rec) + cost(f->getInc(), rec) + cost(f->getBody(), rec);
+            enclosing_.pop_back();
+            Poly n = constantBound ? Poly::constant(constantBound) : Poly::symbol(sym);
+            return cost(f->getInit(), rec) + (sym.starts_with("total(") ? n * body : scaleLoop(n, body));
         }
         case Stmt::CXXForRangeStmtClass: {
             auto const *f = cast<CXXForRangeStmt>(s);
+            std::string range = print(f->getRangeInit());
+            std::string sym = loopSizeSymbol(f->getRangeInit(), range, true);
+            enclosing_.push_back({f->getLoopVariable(), range});
             Poly body = Poly::constant(1) + cost(f->getBody(), rec);
-            return cost(f->getRangeInit(), rec) + Poly::symbol("count(" + print(f->getRangeInit()) + ")") * body;
+            enclosing_.pop_back();
+            return cost(f->getRangeInit(), rec) +
+                   (sym.starts_with("total(") ? Poly::symbol(sym) * body : scaleLoop(Poly::symbol(sym), body));
         }
         case Stmt::WhileStmtClass: {
             auto const *w = cast<WhileStmt>(s);
-            return Poly::symbol(loopSymbol(s, "iter")) *
-                   (Poly::constant(1) + cost(w->getCond(), rec) + cost(w->getBody(), rec));
+            return scaleLoop(Poly::symbol(loopSymbol(s, "iter")),
+                             Poly::constant(1) + cost(w->getCond(), rec) + cost(w->getBody(), rec));
         }
         case Stmt::DoStmtClass: {
             auto const *w = cast<DoStmt>(s);
-            return Poly::symbol(loopSymbol(s, "iter")) *
-                   (Poly::constant(1) + cost(w->getCond(), rec) + cost(w->getBody(), rec));
+            return scaleLoop(Poly::symbol(loopSymbol(s, "iter")),
+                             Poly::constant(1) + cost(w->getCond(), rec) + cost(w->getBody(), rec));
         }
         case Stmt::LambdaExprClass: // body is accounted for where it is called
             return {};

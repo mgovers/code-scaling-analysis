@@ -88,7 +88,7 @@ std::string toString(Monomial const &m) {
 std::vector<std::pair<Monomial, long>> sortedTerms(Poly const &p) {
     std::vector<std::pair<Monomial, long>> v(p.terms.begin(), p.terms.end());
     std::erase_if(v, [](auto const &t) { return t.second == 0; });
-    std::ranges::sort(v, [](auto const &a, auto const &b) { return degrees(a.first) > degrees(b.first); });
+    std::ranges::stable_sort(v, [](auto const &a, auto const &b) { return degrees(a.first) > degrees(b.first); });
     return v;
 }
 
@@ -112,7 +112,14 @@ export std::string bigO(Poly const &p) {
     auto v = sortedTerms(p);
     if (v.empty() || v.front().first.empty())
         return "O(1)";
-    return "O(" + toString(v.front().first) + ")";
+    // all terms of the dominant degree: they are incomparable without knowing how the sizes relate
+    std::string s;
+    for (auto const &[m, c] : v) {
+        if (degrees(m) != degrees(v.front().first))
+            break;
+        s += (s.empty() ? "" : " + ") + toString(m);
+    }
+    return "O(" + s + ")";
 }
 
 export std::string complexityClass(Poly const &p) {

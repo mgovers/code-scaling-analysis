@@ -29,6 +29,7 @@ TEST_CASE("Polynomial") {
         CHECK(bigO(one) == "O(1)");
         CHECK(bigO(n * n + n + one) == "O(n^2)");
         CHECK(bigO(n * log_n + n) == "O(log(n)*n)");
+        CHECK(bigO(n + m + one) == "O(m + n)"); // incomparable terms of the dominant degree
     }
 
     SUBCASE("Classification") {

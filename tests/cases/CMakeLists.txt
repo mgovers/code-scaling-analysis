@@ -12,6 +12,7 @@ set(CSA_TEST_CASES
     extensive
     broken
     composition
+    partitioned
 )
 set(CSA_ANALYSIS_TARGETS "")
 
