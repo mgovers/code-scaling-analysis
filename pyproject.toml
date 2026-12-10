@@ -19,7 +19,7 @@ lint = [
     "clang-format==23.*",                 # C/C++ formatter
     "reuse[charset-normalizer,chardet]", # license check
 ]
-build = ["cmake>=4.5", "ninja"]
+build = ["cmake>=4", "ninja"]
 dev = [{ include-group = "lint" }, { include-group = "build" }]
 
 [tool.uv]

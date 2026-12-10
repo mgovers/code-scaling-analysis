@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
-cmake_minimum_required(VERSION 3.28) # C++ modules
+cmake_minimum_required(VERSION 4.0)
 project(code-scaling-analysis LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
