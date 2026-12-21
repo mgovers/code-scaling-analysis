@@ -12,6 +12,7 @@
 // CHECK: ex::sum_twice O(count(data))
 // CHECK: ex::Outer::go O(count(s))
 // CHECK: ex::dependent_free O(count(t))
+// CHECK: ex::call_local_lambda O(count(a))
 
 #include <span>
 #include <vector>
@@ -51,4 +52,16 @@ template <typename T> struct Outer {
 };
 
 template <typename T> int dependent_free(T t) { return sum(t); }
+} // namespace ex
+
+namespace ex {
+// the closure object of a lambda is not one of its arguments
+void call_local_lambda(std::vector<int> &a, std::vector<int> &b) {
+    auto zero_first = [](std::vector<int> &x, std::vector<int> &) {
+        for (int &e : x) {
+            e = 0;
+        }
+    };
+    zero_first(a, b);
+}
 } // namespace ex

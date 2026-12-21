@@ -11,6 +11,8 @@
 // CHECK: ex::count_up_do O(n)
 // CHECK: ex::use_cap O(1)
 // CHECK: ex::converge_unbounded O(iter@N)
+// CHECK: ex::run_at_least_once O(max_iter*size)
+// CHECK: ex::tolerance_is_no_count O(iter@N)
 
 namespace ex {
 constexpr int max_iter = 5;
@@ -64,5 +66,31 @@ double converge_unbounded(double tol) {
         err /= 2.0;
     }
     return err;
+}
+} // namespace ex
+
+namespace ex {
+// `num_iter == 0` only forces a first pass; the cap is the comparison that leaves the loop
+void run_at_least_once(double err, double tol, int max_iter, int *v, int size) {
+    int num_iter = 0;
+    while (err > tol || num_iter == 0) {
+        if (num_iter++ == max_iter) {
+            return;
+        }
+        for (int i = 0; i < size; ++i) {
+            v[i] += 1;
+        }
+    }
+}
+
+// a floating-point tolerance is never an iteration count
+void tolerance_is_no_count(double err, double tol) {
+    double steps = 0.0;
+    while (err > tol) {
+        steps += 1.0;
+        if (steps < tol) {
+            err /= 2.0;
+        }
+    }
 }
 } // namespace ex

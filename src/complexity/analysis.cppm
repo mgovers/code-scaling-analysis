@@ -410,24 +410,51 @@ class Analyzer {
         auto mentionsCounter = [&](Stmt const *st) {
             return std::ranges::any_of(counters, [&](ValueDecl const *v) { return references(st, v, nullptr); });
         };
-        Expr const *cap = nullptr;
-        auto search = [&](this auto &&self, Stmt const *st) -> void {
-            if (!st || cap)
+        // A literal 0 (`num_iter == 0`: "run at least once") and a floating-point bound (a tolerance) are not counts.
+        auto isCount = [&](Expr const *e) {
+            e = e->IgnoreParenImpCasts();
+            if (auto const *literal = dyn_cast<IntegerLiteral>(e); literal && literal->getValue() == 0)
+                return false;
+            return !e->getType()->isFloatingType();
+        };
+        auto exits = [](this auto &&self, Stmt const *st) -> bool {
+            if (!st)
+                return false;
+            if (isa<BreakStmt, ReturnStmt, CXXThrowExpr>(st))
+                return true;
+            return std::ranges::any_of(st->children(), [&](Stmt const *child) { return self(child); });
+        };
+        // a comparison guarding a break/return/throw is the cap; otherwise the first one in the condition or body
+        Expr const *guard = nullptr;
+        Expr const *first = nullptr;
+        auto search = [&](this auto &&self, Stmt const *st, bool guarding) -> void {
+            if (!st)
                 return;
             if (auto const *b = dyn_cast<BinaryOperator>(st); b && b->isComparisonOp()) {
                 bool lhs = mentionsCounter(b->getLHS());
                 bool rhs = mentionsCounter(b->getRHS());
-                if (lhs != rhs)
-                    cap = lhs ? b->getRHS() : b->getLHS();
+                Expr const *other = lhs ? b->getRHS() : b->getLHS();
+                if (lhs != rhs && isCount(other)) {
+                    if (guarding && !guard)
+                        guard = other;
+                    if (!first)
+                        first = other;
+                }
+            }
+            if (auto const *branch = dyn_cast<IfStmt>(st)) {
+                self(branch->getCond(), exits(branch->getThen()));
+                self(branch->getThen(), false);
+                self(branch->getElse(), false);
+                return;
             }
             for (auto const *child : st->children())
-                self(child);
+                self(child, guarding);
         };
         if (!counters.empty()) {
-            search(cond);
-            search(body);
+            search(cond, false);
+            search(body, false);
         }
-        return cap;
+        return guard ? guard : first;
     }
 
     // the iteration count symbol of a while/do loop: its cap if it has one, else a placeholder named after the line
@@ -553,13 +580,15 @@ class Analyzer {
         if (!def)
             return calleeCost;
         std::map<std::string, Poly> mapping;
-        // member calls through CXXMemberCallExpr/operators have no implicit object argument in arguments()
-        unsigned n = std::min<unsigned>(def->getNumParams(), call->getNumArgs());
+        auto const *method = dyn_cast<CXXMethodDecl>(def);
+        unsigned const offset =
+            isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction() ? 1 : 0;
+        unsigned n = std::min<unsigned>(def->getNumParams(), call->getNumArgs() - offset);
         for (unsigned i = 0; i < n; ++i) {
             std::string param = def->getParamDecl(i)->getNameAsString();
             if (param.empty())
                 continue;
-            Expr const *arg = call->getArg(i)->IgnoreParenImpCasts();
+            Expr const *arg = call->getArg(i + offset)->IgnoreParenImpCasts();
             // Passing an element of a partition (a structured binding or the variable of a range-for) to a function
             // that loops over it: summed over the enclosing loop that is the total, not a product.
             ValueDecl const *via = nullptr;
