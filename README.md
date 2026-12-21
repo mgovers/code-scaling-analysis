@@ -49,6 +49,76 @@ csa-complexity --partitioned=row_indptr_ --partitioned=starts file.cpp -- <compi
 Every loop whose bound or range text (as printed in the results, e.g. `starts[...]`) contains the substring is then
 treated as walking a partition. See `tests/cases/partitioned`, `hinted` and `unhinted`.
 
+### Reading the results
+
+Symbols are printed from the code: `count(X)` is the length of a range `X`, `total(X)` and `max(X)` the sum and maximum
+of the parts of a partition (see above), `iter@N` the unknown iteration count of the loop on line `N`, `log(...)` a
+logarithm. They are shortened so generic code stays readable: contents of brackets become `...`, casts are dropped
+(`static_cast<int>(n)` is `n`), a CRTP downcast of `this` (`*static_cast<Derived const *>(this)`) is named after the
+type, template arguments and library namespaces (`boost::`, `detail::`, `iterators::`) are left out, and Boost Graph
+Library iterator types are named after what they iterate (`csr_out_edge_iterator<...>` is `out_edges`). See
+`tests/cases/normalized`.
+
+`O(...)` keeps every term that no other term dominates: `n^2 + n` is `O(n^2)`, but `n_tree + n_cycle^2` stays as it
+is, because which of the two is larger depends on the input.
+
+### Bounds in graph terms
+
+The analysis expresses cost in the sizes it finds in the code, such as `total(row_indptr_[...])` (the number of
+nonzeros of a CSR matrix). What those sizes are in terms of the problem, such as nodes in a graph, is a fact about the
+input that the code does not show. State it as a hint, and the results are rewritten with it:
+
+```bash
+csa-complexity --bound 'total(row_indptr_[...])=nnz' --bound 'nnz=n_tree + n_cycle^2' file.cpp -- <compiler flags>
+```
+
+`--bound '<pattern>=<expression>'` replaces the symbol `<pattern>`, spelled as the results print it, by
+`<expression>`, a polynomial in symbols and integers with `+`, `*`, `^` and parentheses. The pattern may also be a
+product of symbols (`max(X)*total(X)`), which is replaced wherever it divides a term. Bounds apply in the order given,
+so a later one can rewrite what an earlier one introduced. In a test case, `// OPTION: bound=<pattern>=<expression>`
+does the same.
+
+A bound is an assumption that you supply. The analysis does not check it: it only does the arithmetic. A result that
+contains a hinted symbol is only as good as the hint, so keep the hints next to the results they produced.
+
+#### Example: sparse LU on a power grid
+
+`tests/cases/graph_bounds` is a sparse LU factorization shaped like power-grid-model's
+`SparseLUSolver::prefactorize`. This part is **derived from the code**: for every pivot row, the factorization updates
+every pair of entries in the row. That gives `O(max(row_indptr_[...])*total(row_indptr_[...]))`, the number of nonzeros
+times the longest row. The solve is linear in the nonzeros.
+
+The matrix is the admittance matrix of the grid. There is one row per node, and a node's row has an entry for each of
+its neighbours plus fill-in. The following is **not in the code**. It is domain knowledge about grids and the node
+ordering:
+
+- *Radial (tree) part.* Minimum-degree ordering eliminates the tree nodes first, from the leaves inward. Removing a
+  leaf creates no fill-in, so a tree node's row keeps its original length, its degree + 1. With bounded node degree,
+  the tree part has `O(n_tree)` nonzeros and `O(n_tree)` factorization work.
+- *Meshed (cyclic) part.* Only the cycles create fill-in. A row of the cyclic block has at most `n_cycle` entries, so
+  that part has at most `n_cycle^2` nonzeros.
+
+So `nnz = O(n_tree + n_cycle^2)`. The derived product `max(row) * nnz` would be needlessly pessimistic here: the
+longest row comes from the cyclic block, and multiplying it by the tree nonzeros gives an `n_tree*n_cycle` term that no
+pivot actually costs. The hint therefore replaces the product as a whole, with the per-part cost:
+
+```text
+// OPTION: bound=max(row_indptr_[...])*total(row_indptr_[...])=n_tree + n_cycle^2
+// OPTION: bound=total(row_indptr_[...])=nnz
+// OPTION: bound=total(diag_lu_[...])=nnz
+// OPTION: bound=size_=n_tree + n_cycle
+// OPTION: bound=nnz=n_tree + n_cycle^2
+// CHECK: ex::SparseLU::factorize O(n_cycle^2 + n_tree)
+```
+
+The `n_cycle^2` in the factorization bound is an assumption: it presumes that ordering keeps the fill of the meshed
+part limited. In the worst case, the cyclic block fills in completely and its factorization costs up to `n_cycle^3`.
+Hint `n_tree + n_cycle^3` if you want to cover that case. Either way, the result is linear in the radial part. That
+follows from the tree argument above, not from the tool.
+
+On power-grid-model itself, the same kind of hints rename the solver's symbols, for example
+`--bound 'total(row_indptr_[...])=nnz' --bound 'size_=n_tree + n_cycle'`. Spell each pattern as that run prints it.
+
 ## Tests
 
 Test cases live in `tests/cases/<name>/<name>.cpp`. Each carries `// CHECK: <function> O(...)` expectations that are
