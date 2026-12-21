@@ -2,11 +2,21 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Runs the analysis on every tests/cases/<name>/<name>.cpp and verifies its `// CHECK: <function> O(...)` lines.
-// A function name also matches its template instantiations (`f` matches `f<int>`), and `@<line>` in a symbol is
-// normalized to `@N`. `// OPTION: partitioned=<substring>` passes a partition hint to the analysis and
-// `// OPTION: bound=<pattern>=<expression>` a bound hint (in order, like `--bound`). Functions without a CHECK line are
-// ignored. The cases need not compile.
+// Runs the analysis on every tests/cases/<name>/<name>.cpp and verifies its expectation lines:
+//
+//   // CHECK: <function> O(...)   the analysis gives this answer
+//   // XFAIL: <function> O(...)   the correct answer, which the analysis does not give yet (a known gap). The test
+//                                 fails as soon as it does, so that the fix turns the line into a CHECK.
+//
+// Instead of `O(...)`, `absent` expects that the function is not reported at all. In all other cases a function that is
+// not reported is a failure, also for XFAIL. A function name also matches its template instantiations (`f` matches
+// `f<int>`), and `@<line>` in a symbol is normalized to `@N`. Terms and factors of an expected `O(...)` may be written
+// in any order.
+//
+// `// OPTION: partitioned=<substring>` passes a partition hint to the analysis, `// OPTION:
+// bound=<pattern>=<expression>` a bound hint (in order, like `--bound`), and `// OPTION: source=<file>` analyzes
+// another file of the case directory together with the main one. Functions without an expectation line are ignored. The
+// cases need not compile.
 
 #include <doctest/doctest.h>
 
@@ -15,8 +25,10 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <regex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -28,8 +40,54 @@ namespace fs = std::filesystem;
 
 struct Expectation {
     std::string function;
-    std::string bigO;
+    std::optional<std::string> bigO; // empty: the function must not be reported
+    bool xfail = false;
 };
+
+// the form in which csa::bigO prints `bigO`, so that the order of terms and factors in a test case does not matter
+std::string canonical(std::string const &bigO) {
+    auto const poly = csa::parsePoly(std::string_view(bigO).substr(2, bigO.size() - 3));
+    REQUIRE_MESSAGE(poly.has_value(), bigO << ": " << poly.error_or(""));
+    return csa::bigO(*poly);
+}
+
+// the expectation on a source line, if it is one
+std::optional<Expectation> parseExpectation(std::string const &line) {
+    static std::regex const expectation{R"(^// (CHECK|XFAIL): (.+?) (O\(.*\)|absent)\s*$)"};
+    std::smatch m;
+    if (!std::regex_match(line, m, expectation))
+        return std::nullopt;
+    Expectation result{.function = m[2], .bigO = std::nullopt, .xfail = m[1] == "XFAIL"};
+    if (m[3] != "absent")
+        result.bigO = canonical(m[3]);
+    return result;
+}
+
+// why `results` do not meet the expectation, or nothing if they do
+std::optional<std::string> verify(Expectation const &expected, std::vector<csa::Result> const &results) {
+    static std::regex const lineNumber{"@[0-9]+"};
+    std::vector<std::string> got;
+    for (auto const &r : results)
+        if (r.name == expected.function || r.name.starts_with(expected.function + "<"))
+            got.push_back(std::regex_replace(csa::bigO(r.cost), lineNumber, "@N"));
+
+    if (expected.bigO && got.empty())
+        return expected.function + " is not reported";
+
+    bool const met = expected.bigO ? std::ranges::find(got, *expected.bigO) != got.end() : got.empty();
+    std::string const answer = expected.bigO.value_or("absent");
+    if (expected.xfail) {
+        if (met)
+            return expected.function + " now gives " + answer + ": turn its XFAIL into a CHECK";
+        return std::nullopt;
+    }
+    if (met)
+        return std::nullopt;
+    std::string analyzed;
+    for (auto const &g : got)
+        analyzed += (analyzed.empty() ? "" : ", ") + g;
+    return expected.function + ": expected " + answer + ", analyzed " + analyzed;
+}
 
 csa::Options parseOptions(fs::path const &file) {
     std::ifstream in(file);
@@ -48,14 +106,31 @@ csa::Options parseOptions(fs::path const &file) {
     return options;
 }
 
-std::vector<Expectation> parseChecks(fs::path const &file) {
+std::vector<Expectation> parseExpectations(fs::path const &file) {
     std::ifstream in(file);
-    std::regex const check{R"(^// CHECK: (.+?) (O\(.*\))\s*$)"};
     std::vector<Expectation> expected;
-    for (std::string line; std::getline(in, line);)
-        if (std::smatch m; std::regex_match(line, m, check))
-            expected.push_back({m[1], m[2]});
+    for (std::string line; std::getline(in, line);) {
+        if (auto e = parseExpectation(line))
+            expected.push_back(std::move(*e));
+        else // a malformed line must not be skipped silently
+            REQUIRE_MESSAGE(!(line.starts_with("// CHECK:") || line.starts_with("// XFAIL:")),
+                            file.filename().string() << ": malformed line: " << line);
+    }
     return expected;
+}
+
+// the files of a case: the main one and those named by `// OPTION: source=<file>`
+std::vector<std::string> sourceFiles(fs::path const &file) {
+    std::ifstream in(file);
+    std::regex const source{R"(^// OPTION: source=(\S+)\s*$)"};
+    std::vector<std::string> sources{file.string()};
+    for (std::string line; std::getline(in, line);)
+        if (std::smatch m; std::regex_match(line, m, source)) {
+            auto const other = file.parent_path() / m[1].str();
+            REQUIRE_MESSAGE(fs::exists(other), other.string() << " does not exist");
+            sources.push_back(other.string());
+        }
+    return sources;
 }
 
 std::vector<fs::path> testCaseFiles() {
@@ -68,6 +143,46 @@ std::vector<fs::path> testCaseFiles() {
 }
 } // namespace
 
+TEST_CASE("Expectation lines") {
+    auto const check = parseExpectation("// CHECK: ex::f O(m + log(count(v))*count(v))");
+    REQUIRE(check.has_value());
+    CHECK(check->function == "ex::f");
+    CHECK(check->bigO == "O(count(v)*log(count(v)) + m)");
+    CHECK_FALSE(check->xfail);
+
+    auto const xfail = parseExpectation("// XFAIL: ex::f O(n)");
+    REQUIRE(xfail.has_value());
+    CHECK(xfail->xfail);
+    CHECK(xfail->bigO == "O(n)");
+
+    auto const absent = parseExpectation("// XFAIL: ex::S::f absent");
+    REQUIRE(absent.has_value());
+    CHECK_FALSE(absent->bigO.has_value());
+
+    CHECK_FALSE(parseExpectation("// an ordinary comment").has_value());
+}
+
+TEST_CASE("Verification of expectations") {
+    std::vector<csa::Result> const results{
+        {.name = "ex::f<int>", .file = "", .line = 1, .cost = csa::Poly::symbol("n")}};
+    auto const failure = [&](std::string const &line) {
+        auto const expected = parseExpectation(line);
+        REQUIRE(expected.has_value());
+        return verify(*expected, results).value_or("");
+    };
+
+    CHECK(failure("// CHECK: ex::f O(n)") == "");
+    CHECK(failure("// CHECK: ex::f O(m)") == "ex::f: expected O(m), analyzed O(n)");
+    CHECK(failure("// CHECK: ex::g O(n)") == "ex::g is not reported");
+    CHECK(failure("// XFAIL: ex::f O(m)") == "");
+    CHECK(failure("// XFAIL: ex::f O(n)") == "ex::f now gives O(n): turn its XFAIL into a CHECK");
+    CHECK(failure("// XFAIL: ex::g O(n)") == "ex::g is not reported");
+    CHECK(failure("// CHECK: ex::g absent") == "");
+    CHECK(failure("// CHECK: ex::f absent") == "ex::f: expected absent, analyzed O(n)");
+    CHECK(failure("// XFAIL: ex::f absent") == "");
+    CHECK(failure("// XFAIL: ex::g absent") == "ex::g now gives absent: turn its XFAIL into a CHECK");
+}
+
 TEST_CASE("Complexity of the test cases") {
     clang::tooling::FixedCompilationDatabase const compilations(".", {"-std=c++23"});
 
@@ -77,18 +192,13 @@ TEST_CASE("Complexity of the test cases") {
     for (auto const &file : files) {
         auto const name = file.parent_path().filename().string();
         SUBCASE(name.c_str()) {
-            auto const expected = parseChecks(file);
-            REQUIRE_MESSAGE(!expected.empty(), name << " has no CHECK lines");
+            auto const expected = parseExpectations(file);
+            REQUIRE_MESSAGE(!expected.empty(), name << " has no CHECK or XFAIL lines");
 
-            auto const results = csa::analyze(compilations, {file.string()}, parseOptions(file), true);
-            for (auto const &[function, bigO] : expected) {
-                std::vector<std::string> got;
-                for (auto const &r : results)
-                    if (r.name == function || r.name.starts_with(function + "<"))
-                        got.push_back(std::regex_replace(csa::bigO(r.cost), std::regex{"@[0-9]+"}, "@N"));
-                CAPTURE(function);
-                CHECK_MESSAGE(std::ranges::find(got, bigO) != got.end(),
-                              "expected " << bigO << ", analyzed " << got.size() << " matching function(s)");
+            auto const results = csa::analyze(compilations, sourceFiles(file), parseOptions(file), true);
+            for (auto const &expectation : expected) {
+                auto const failure = verify(expectation, results);
+                CHECK_MESSAGE(!failure.has_value(), failure.value_or(""));
             }
         }
     }

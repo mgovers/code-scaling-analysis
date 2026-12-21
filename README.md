@@ -131,6 +131,11 @@ Test cases live in `tests/cases/<name>/<name>.cpp`. Each carries `// CHECK: <fun
 verified by `ctest` (`tests/test_cases.cpp`, doctest); cases may deliberately not compile. `tests/test_polynomial.cpp` unit tests
 the polynomial module.
 
+A known gap is written down as `// XFAIL: <function> O(...)`: the correct answer, which the analysis does not give yet.
+The test fails as soon as it does, so that the fix turns the line into a `CHECK`. `absent` instead of `O(...)` expects
+that the function is not reported; in every other case a function that is not reported is a failure. A case that needs
+several source files names the others with `// OPTION: source=<file>`.
+
 ```bash
 uv run ctest --test-dir tmp/build --output-on-failure
 ```
