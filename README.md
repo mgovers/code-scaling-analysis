@@ -111,9 +111,15 @@ pivot actually costs. The hint therefore replaces the product as a whole, with t
 // CHECK: ex::SparseLU::factorize O(n_cycle^2 + n_tree)
 ```
 
-The `n_cycle^2` in the factorization bound is an assumption: it presumes that ordering keeps the fill of the meshed
-part limited. In the worst case, the cyclic block fills in completely and its factorization costs up to `n_cycle^3`.
-Hint `n_tree + n_cycle^3` if you want to cover that case. Either way, the result is linear in the radial part. That
+The `n_cycle^2` in the factorization bound is an assumption about how much the meshed part fills in, not a bound.
+Factorization costs `n` plus the sum over the pivots of (blocks right of the pivot)^2. Here `n_cycle` counts the nodes on
+cycles and on the paths from the source to them. Measured with power-grid-model's own ordering on synthetic graphs:
+
+- radial grids, rings, ladders and a feeder with a fixed-size mesh are linear;
+- growing 2D meshes are about `n^1.7`, sparse planar graphs about `n^1.6`;
+- random 3-regular and complete graphs, which need long-range connections everywhere, are cubic.
+
+So a sparse matrix alone does not rule out `n_cycle^3`; hint `n_tree + n_cycle^3` for a worst case. Either way, the result is linear in the radial part. That
 follows from the tree argument above, not from the tool.
 
 On power-grid-model itself, the same kind of hints rename the solver's symbols, for example
