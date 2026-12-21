@@ -11,6 +11,7 @@
 
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 import csa.polynomial;
@@ -30,6 +31,12 @@ llvm::cl::list<std::string> partitioned(
     "partitioned", llvm::cl::ZeroOrMore, llvm::cl::value_desc("substring"),
     llvm::cl::desc("Treat loops whose bound/range text contains <substring> as walking a partition: the sizes sum "
                    "to total(<bound>) over the enclosing loop instead of multiplying (repeatable)"),
+    llvm::cl::cat(category));
+llvm::cl::list<std::string> bound(
+    "bound", llvm::cl::ZeroOrMore, llvm::cl::value_desc("pattern=expression"),
+    llvm::cl::desc("Rewrite the results with a fact the code does not show: replace the symbol (or product of symbols) "
+                   "<pattern>, as printed in the results, by <expression>, e.g. 'total(row_indptr_[...])=nnz'. "
+                   "Applied in the given order (repeatable)"),
     llvm::cl::cat(category));
 llvm::cl::opt<bool> hideDiagnostics("hide-diagnostics", llvm::cl::desc("Hide compiler diagnostics"),
                                     llvm::cl::cat(category));
@@ -60,6 +67,14 @@ int main(int argc, char const **argv) {
         return 2;
     }
     csa::Options options{.pathFilter = pathFilter, .partitioned = {partitioned.begin(), partitioned.end()}};
+    for (auto const &text : bound) {
+        auto parsed = csa::parseBound(text);
+        if (!parsed) {
+            llvm::errs() << "--bound: " << parsed.error() << "\n";
+            return 2;
+        }
+        options.bounds.push_back(std::move(*parsed));
+    }
     auto const results = csa::analyze(parser->getCompilations(), parser->getSourcePathList(), options, hideDiagnostics);
 
     using csa::bigO, csa::complexityClass, csa::toString;

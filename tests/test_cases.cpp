@@ -4,8 +4,9 @@
 
 // Runs the analysis on every tests/cases/<name>/<name>.cpp and verifies its `// CHECK: <function> O(...)` lines.
 // A function name also matches its template instantiations (`f` matches `f<int>`), and `@<line>` in a symbol is
-// normalized to `@N`. `// OPTION: partitioned=<substring>` passes a partition hint to the analysis. Functions without a
-// CHECK line are ignored. The cases need not compile.
+// normalized to `@N`. `// OPTION: partitioned=<substring>` passes a partition hint to the analysis and
+// `// OPTION: bound=<pattern>=<expression>` a bound hint (in order, like `--bound`). Functions without a CHECK line are
+// ignored. The cases need not compile.
 
 #include <doctest/doctest.h>
 
@@ -16,6 +17,7 @@
 #include <fstream>
 #include <regex>
 #include <string>
+#include <utility>
 #include <vector>
 
 import csa.polynomial;
@@ -31,11 +33,18 @@ struct Expectation {
 
 csa::Options parseOptions(fs::path const &file) {
     std::ifstream in(file);
-    std::regex const option{R"(^// OPTION: partitioned=(\S+)\s*$)"};
+    std::regex const partitioned{R"(^// OPTION: partitioned=(\S+)\s*$)"};
+    std::regex const bound{R"(^// OPTION: bound=(.+?)\s*$)"};
     csa::Options options;
-    for (std::string line; std::getline(in, line);)
-        if (std::smatch m; std::regex_match(line, m, option))
+    for (std::string line; std::getline(in, line);) {
+        if (std::smatch m; std::regex_match(line, m, partitioned))
             options.partitioned.push_back(m[1]);
+        if (std::smatch m; std::regex_match(line, m, bound)) {
+            auto parsed = csa::parseBound(m[1].str());
+            REQUIRE_MESSAGE(parsed.has_value(), file.filename().string() << ": " << parsed.error_or(""));
+            options.bounds.push_back(std::move(*parsed));
+        }
+    }
     return options;
 }
 

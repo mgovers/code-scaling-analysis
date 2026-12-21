@@ -11,7 +11,7 @@
 // CHECK: ex::sum_per_bus_via_call O(count(per_bus) + total(items))
 // CHECK: ex::sum_csr O(n_groups + total(indptr[...]))
 // CHECK: ex::split_and_rejoin O(count(parts) + count(values) + total(parts))
-// CHECK: ex::sum_squares_per_row O(max(indptr[...])*total(indptr[...]))
+// CHECK: ex::sum_squares_per_row O(max(indptr[...])*total(indptr[...]) + n_groups)
 // CHECK: ex::count_all_pairs O(count(groups)^2)
 // CHECK: ex::cross_product O(count(groups)*count(others))
 

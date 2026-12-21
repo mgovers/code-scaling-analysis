@@ -17,6 +17,8 @@ set(CSA_TEST_CASES
     unhinted
     iterations
     virtual_dispatch
+    normalized
+    graph_bounds
 )
 set(CSA_ANALYSIS_TARGETS "")
 
