@@ -22,4 +22,13 @@ target_compile_definitions(
 
 add_test(NAME csa_tests COMMAND csa_tests)
 
+# command line regression: text and JSON output, and --path-filter for functions in headers
+add_test(
+    NAME csa_complexity_cli
+    COMMAND
+        ${CMAKE_COMMAND} -DCSA=$<TARGET_FILE:csa-complexity>
+        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cli -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake
+)
+
 add_subdirectory(cases)
