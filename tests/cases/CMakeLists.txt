@@ -28,6 +28,8 @@ set(CSA_TEST_CASES
     constant_ranges
     slice_search
     template_members
+    ordered_containers
+    graph_traversal
 )
 set(CSA_ANALYSIS_TARGETS "")
 
