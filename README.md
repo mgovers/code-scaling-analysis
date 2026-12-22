@@ -33,70 +33,10 @@ If CMake finds the wrong LLVM, add `-DLLVM_DIR=$(llvm-config --cmakedir) -DClang
 --libdir)/cmake/clang`. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to change the tool, and
 [SECURITY.md](SECURITY.md) for which input it trusts.
 
-The exit status is 0 if every source file was analyzed, also if it has compile errors; 1 if a file was not analyzed, for
-example because it, or the directory of its compile command, does not exist (stderr names it, the other files are still
-reported); and 2 for invalid options.
-
-A function that does not compile, or is in a file that was not analyzed, is missing from the results. stderr names the
-files with compile errors as well, and `"all_code_analyzed"` is then false in every entry of the JSON output, also in those
-of other files. A file without any function left has no entry of its own that could say so.
-
-For programs that read the JSON output, every entry also has:
-
-- `"source"`: the name as in the source code, which is the same for all instances of a template;
-- `"parameters"`: their types, which tell overloads apart;
-- `"terms"`: the terms of `"big_o"`, each a list of factors with a `"symbol"`, its `"kind"`, whether it is the logarithm of
-  that symbol (`"log"`), and the `"exponent"`. A constant is one term without factors. What is called after its line
-  (`iter@5`, `lambda@7`), and a recursion, also has a `"place"`: its file, line and column. Two loops can have the same line
-  number, for example in two files. `"big_o"` has them as one symbol, but here each is one of its own.
-
-### Compiler flags
-
-The tool parses the code with the compiler flags after `--`. Without `--`, it takes them from the
-`compile_commands.json` or `compile_flags.txt` in the directory given with `-p`, or else in the directory of the source
-file or one of its parents.
-
-- **Flags from such a database are filtered.** It belongs to the analyzed code, and some flags make Clang run a program
-  or overwrite a file. Only flags that affect parsing are passed on: include paths, macros, the language standard and
-  dialect, sanitizers, the target and its features, the choice of standard library, and warnings. The tool ignores all
-  others, and names those that could matter on stderr (not `-c`, `-o`, `-g` and the like). The list is in
-  `src/complexity/flags.cppm`. The compiler that the database names is not used either, but the Clang that the tool was
-  built with; if that finds the wrong standard library, name one with `--gcc-toolchain=` or `--sysroot=`.
-- **`--trust-compile-flags` passes on all of them.** Only use it for code that you would also build. It is needed for
-  code that imports C++20 modules, because the compiled modules (`-fmodule-file=`) are binary files that Clang trusts.
-- **Flags after `--` are all passed on.** You typed them, like the command itself. Do not copy them from code that you
-  do not trust. If they do not compile anything, such as `-E`, the tool stops with exit status 2. Flags given with
-  `--extra-arg` are added to the database, and are filtered with it.
-
-Files are read as C++, also headers named `.h` and files with an unknown extension. Read as C are only `.c` files, files
-of which the flags say so with `-x c`, and headers that are not in the database and get the flags of a similar `.c`
-file.
-
-### Partitions (sparse structures)
-
-Nested loops over a sparse representation are linear, not quadratic: summed over the rows, every element is visited
-once. The analysis decodes this from the code:
-
-- a loop whose bound or range uses an enclosing loop variable (`for (k = indptr[g]; k < indptr[g + 1]; ++k)` inside a
-  loop over `g`, or `for (x : group)` inside `for (group : groups)`) walks a partition, and costs `total(...)` over the
-  enclosing loop instead of a product;
-- a second loop over the same partition inside the first costs `max(...)` per part: `total(X)*max(X)` (nnz times the
-  longest row), the usual sparse bound.
-
-When the partition cannot be derived, e.g. because the row is looked up through an indirection (`starts[cols[r]]`), the
-analysis stays conservative and multiplies. Hint the structure from the command line instead of editing the code:
-
-```bash
-csa-complexity --partitioned=row_indptr_ --partitioned=starts file.cpp -- <compiler flags>
-```
-
-Every loop whose bound or range text (as printed in the results, e.g. `starts[...]`) contains the substring is then
-treated as walking a partition. See `tests/cases/partitioned`, `hinted` and `unhinted`.
-
 ### Reading the results
 
 Symbols are printed from the code: `count(X)` is the length of a range `X`, `total(X)` and `max(X)` the sum and maximum
-of the parts of a partition (see above), `iter@N` the unknown iteration count of the loop on line `N`, `log(...)` a
+of the parts of a [partition](#partitions-sparse-structures), `iter@N` the unknown iteration count of the loop on line `N`, `log(...)` a
 logarithm. `unknown(f)` is what a call of `f` costs, see [below](#what-is-not-known).
 
 `depth(f)` is how deep the recursion of `f` goes, which the analysis does not derive; `(recursive)` after the class
@@ -167,6 +107,27 @@ And these are known gaps, which do not show in the result:
 
 The `XFAIL` lines in `tests/cases` have more, with the right answers.
 
+### Partitions (sparse structures)
+
+Nested loops over a sparse representation are linear, not quadratic: summed over the rows, every element is visited
+once. The analysis decodes this from the code:
+
+- a loop whose bound or range uses an enclosing loop variable (`for (k = indptr[g]; k < indptr[g + 1]; ++k)` inside a
+  loop over `g`, or `for (x : group)` inside `for (group : groups)`) walks a partition, and costs `total(...)` over the
+  enclosing loop instead of a product;
+- a second loop over the same partition inside the first costs `max(...)` per part: `total(X)*max(X)` (nnz times the
+  longest row), the usual sparse bound.
+
+When the partition cannot be derived, e.g. because the row is looked up through an indirection (`starts[cols[r]]`), the
+analysis stays conservative and multiplies. Hint the structure from the command line instead of editing the code:
+
+```bash
+csa-complexity --partitioned=row_indptr_ --partitioned=starts file.cpp -- <compiler flags>
+```
+
+Every loop whose bound or range text (as printed in the results, e.g. `starts[...]`) contains the substring is then
+treated as walking a partition. See `tests/cases/partitioned`, `hinted` and `unhinted`.
+
 ### Bounds in graph terms
 
 The analysis expresses cost in the sizes it finds in the code, such as `total(row_indptr_[...])` (the number of
@@ -229,6 +190,47 @@ result is linear in the radial part. That follows from the tree argument above, 
 
 On power-grid-model itself, the same kind of hints rename the solver's symbols, for example
 `--bound 'total(row_indptr_[...])=nnz' --bound 'size_=n_tree + n_cycle'`. Spell each pattern as that run prints it.
+
+### Compiler flags
+
+The tool parses the code with the compiler flags after `--`. Without `--`, it takes them from the
+`compile_commands.json` or `compile_flags.txt` in the directory given with `-p`, or else in the directory of the source
+file or one of its parents.
+
+- **Flags from such a database are filtered.** It belongs to the analyzed code, and some flags make Clang run a program
+  or overwrite a file. Only flags that affect parsing are passed on: include paths, macros, the language standard and
+  dialect, sanitizers, the target and its features, the choice of standard library, and warnings. The tool ignores all
+  others, and names those that could matter on stderr (not `-c`, `-o`, `-g` and the like). The list is in
+  `src/complexity/flags.cppm`. The compiler that the database names is not used either, but the Clang that the tool was
+  built with; if that finds the wrong standard library, name one with `--gcc-toolchain=` or `--sysroot=`.
+- **`--trust-compile-flags` passes on all of them.** Only use it for code that you would also build. It is needed for
+  code that imports C++20 modules, because the compiled modules (`-fmodule-file=`) are binary files that Clang trusts.
+- **Flags after `--` are all passed on.** You typed them, like the command itself. Do not copy them from code that you
+  do not trust. If they do not compile anything, such as `-E`, the tool stops with exit status 2. Flags given with
+  `--extra-arg` are added to the database, and are filtered with it.
+
+Files are read as C++, also headers named `.h` and files with an unknown extension. Read as C are only `.c` files, files
+of which the flags say so with `-x c`, and headers that are not in the database and get the flags of a similar `.c`
+file.
+
+### Exit status and JSON output
+
+The exit status is 0 if every source file was analyzed, also if it has compile errors; 1 if a file was not analyzed, for
+example because it, or the directory of its compile command, does not exist (stderr names it, the other files are still
+reported); and 2 for invalid options.
+
+A function that does not compile, or is in a file that was not analyzed, is missing from the results. stderr names the
+files with compile errors as well, and `"all_code_analyzed"` is then false in every entry of the JSON output, also in those
+of other files. A file without any function left has no entry of its own that could say so.
+
+For programs that read the JSON output, every entry also has:
+
+- `"source"`: the name as in the source code, which is the same for all instances of a template;
+- `"parameters"`: their types, which tell overloads apart;
+- `"terms"`: the terms of `"big_o"`, each a list of factors with a `"symbol"`, its `"kind"`, whether it is the logarithm of
+  that symbol (`"log"`), and the `"exponent"`. A constant is one term without factors. What is called after its line
+  (`iter@5`, `lambda@7`), and a recursion, also has a `"place"`: its file, line and column. Two loops can have the same line
+  number, for example in two files. `"big_o"` has them as one symbol, but here each is one of its own.
 
 ## Comparing two versions of the code
 
