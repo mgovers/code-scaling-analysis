@@ -51,6 +51,9 @@ export class CostEvaluator {
     // all iterations of `loop`, which each evaluate `parts`
     virtual Poly repeated(Loop const &loop, std::vector<Stmt const *> const &parts) = 0;
     virtual FunctionSummary const &summary(FunctionDecl const *fd) = 0;
+    // Whether the body of `fd` and all that it calls are constant, with nothing left out. This does not count as a
+    // call.
+    virtual bool isDerivedConstant(FunctionDecl const *fd) = 0;
     // the function whose body is being analyzed
     virtual FunctionDecl const *currentFunction() const = 0;
     // The cost of the current function leaves out something that is not constant, as far as is known: the function
@@ -478,10 +481,23 @@ export class CallAnalyzer {
         });
     }
 
+    // Whether `fd` belongs to a view, and its code is constant. What a view does depends on what it is a view of, and
+    // on the function that it was given, so no list can tell: it is followed through the code of the library. That is
+    // only used if nothing is missing in it. Otherwise the cost has names from inside the library, which mean nothing
+    // here.
+    bool isThinConstant(FunctionDecl const *fd, std::vector<Expr const *> const &args) {
+        bool const isPart = library_.isSystem(evaluator_.currentFunction()) && isInStd(fd);
+        if (!library_.isSystem(fd) || !(isPart || Library::isOfView(fd)))
+            return false;
+        // the size of a `zip_view` is that of the shortest range
+        return (isPart && Library::isMinimumOfWritten(fd, args)) ||
+               (definition(fd) && evaluator_.isDerivedConstant(fd));
+    }
+
     // The cost of the function `fd`, which has no body here that can be analyzed.
     // `name`: what to call it, if not by its own name
     Poly opaqueCallCost(FunctionDecl const *fd, std::vector<Expr const *> const &args, Name name = {}) {
-        if (library_.isConstant(fd, args))
+        if (library_.isConstant(fd, args) || isThinConstant(fd, args))
             return {};
         if (name.text.empty())
             name = symbols_.nameOfCallee(fd);
@@ -849,8 +865,24 @@ export class CallAnalyzer {
         Expr const *lhs = pipe->getArg(0);
         auto const *fd = resolveCallee(pipe);
         bool const isAdaptor = !fd || library_.isSystem(fd); // which costs what is on its right
-        return (isAdaptor ? Poly::constant(1) : functionCallCost(pipe)) + pipedCost(lhs, piped) +
-               pipedCost(pipe->getArg(1), lhs);
+        return (isAdaptor ? Poly::constant(1) + applyingCost(pipe, fd) : functionCallCost(pipe)) +
+               pipedCost(lhs, piped) + pipedCost(pipe->getArg(1), lhs);
+    }
+
+    // What `range | adaptor` does besides making the adaptor, which can be more than a constant if it copies or moves
+    // the range. Composing two adaptors copies or moves both. `function` is the operator, or null if that is not known.
+    // Algorithms, such as `to`, count by themselves.
+    Poly applyingCost(CXXOperatorCallExpr const *pipe, FunctionDecl const *function) {
+        Expr const *adaptor = withoutCopies(pipe->getArg(1))->IgnoreParenImpCasts();
+        if (!function || isAlgorithm(adaptor))
+            return {};
+        Name name; // of the adaptor, if it has one that says more than that of the operator
+        auto const *ref = dyn_cast<DeclRefExpr>(adaptor);
+        if (auto const *made = resolveCallee(adaptor))
+            name = nameOfCalled(adaptor, made);
+        else if (ref && isInStd(ref->getDecl()))
+            name = symbols_.nameOfCallee(ref->getDecl());
+        return opaqueCallCost(function, arguments(pipe), std::move(name));
     }
 
     // the cost of an operand of `|` that receives the range `piped`

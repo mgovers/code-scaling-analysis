@@ -99,6 +99,13 @@ export class CostAnalyzer final : private CostEvaluator {
         return result;
     }
 
+    bool isDerivedConstant(FunctionDecl const *fd) override {
+        visits_.push_back({currentFunction()}); // what is left out does not belong to the current function
+        auto const &result = summary(fd);
+        visits_.pop_back();
+        return !result.recursive && result.notCounted.empty() && result.cost.withoutConstant().terms.empty();
+    }
+
     Poly cost(Stmt const *s) override {
         if (!s)
             return {};

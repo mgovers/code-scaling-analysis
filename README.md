@@ -79,6 +79,8 @@ the end of this section.
   not analyzed. Some algorithms are modelled, and a list in `src/complexity/library.cppm` has the functions that are
   known to be constant. Any other one, such as copying a vector, is left out of the cost, and listed separately. So are
   operations that depend on the parameters of a template that is not instantiated, and expressions with compile errors.
+  The exception are views, `std::ranges::empty` and the like: what these cost depends on the range and on the function
+  that they are given, so their bodies are followed. If all in there is constant, so is the call. If not, it is left out.
 
 Fill in an unknown with a [hint](#bounds-in-graph-terms), spelled as the result prints it: `--bound
 'unknown(lib::solve)=n^2'`.

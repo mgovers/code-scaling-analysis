@@ -409,6 +409,34 @@ export class Library {
         return isConstantMember(method, record);
     }
 
+    // Whether `fd` makes or reads a view, or asks a range for its begin, end or size: a member of a view or of its
+    // iterators, an adaptor from `std::views`, or a function such as `std::ranges::empty`. That is not always constant.
+    static bool isOfView(FunctionDecl const *fd) {
+        if (!isInStd(fd))
+            return false;
+        for (DeclContext const *dc = fd->getLexicalDeclContext(); dc; dc = dc->getParent()) { // also of a friend
+            if (auto const *record = dyn_cast<CXXRecordDecl>(dc); record && isView(record))
+                return true;
+            if (auto const *space = dyn_cast<NamespaceDecl>(dc); space && space->getDeclName().getAsString() == "views")
+                return true;
+        }
+        auto const *method = dyn_cast<CXXMethodDecl>(fd);
+        return accessors.contains(method ? nameOfObject(method->getParent()) : nameOf(fd));
+    }
+
+    // `std::ranges::min({a, b})` for numbers, with `arguments` that start with the object: the list is written in the
+    // call. One in a variable can have any length.
+    static bool isMinimumOfWritten(FunctionDecl const *fd, std::vector<Expr const *> const &arguments) {
+        auto const *method = dyn_cast<CXXMethodDecl>(fd);
+        return method && method->getOverloadedOperator() == OO_Call && isInStd(fd) &&
+               Names{"min", "max", "minmax"}.contains(nameOfObject(method->getParent())) && arguments.size() > 1 &&
+               isListOfPlain(arguments[1]->getType()) &&
+               isa<CXXStdInitializerListExpr>(arguments[1]->IgnoreParenImpCasts()) &&
+               std::ranges::all_of(arguments | std::views::drop(2), [](Expr const *argument) {
+                   return isOperatorObject(standardClass(argument->getType()));
+               });
+    }
+
     // Whether handling one element is constant: `areCompared` if the elements are also compared or computed with, and
     // not only copied.
     bool isCheapElement(QualType type, bool areCompared) const {
@@ -537,6 +565,29 @@ export class Library {
 
     static std::string nameOf(FunctionDecl const *fd) { return fd->getDeclName().getAsString(); }
 
+    // `std::ranges::begin` is an object of the class `_Begin`, or `__begin::__fn`: the name without that
+    static std::string nameOfObject(CXXRecordDecl const *record) {
+        std::string name = record->getNameAsString();
+        if (name == "__fn")
+            if (auto const *outer = dyn_cast<NamedDecl>(record->getDeclContext()))
+                name = outer->getNameAsString();
+        name.erase(0, name.find_first_not_of('_'));
+        if (name.ends_with("_fn"))
+            name.resize(name.size() - 3);
+        std::ranges::transform(name, name.begin(), [](unsigned char c) { return std::tolower(c); });
+        return name;
+    }
+
+    // whether this class of the standard library is a view: all of them have this base
+    static bool isView(CXXRecordDecl const *record) {
+        if (isOneOf(record, {"view_interface", "view_base"}))
+            return true;
+        return record->hasDefinition() && std::ranges::any_of(record->bases(), [](CXXBaseSpecifier const &base) {
+                   auto const *parent = standardClass(base.getType());
+                   return parent && isView(parent);
+               });
+    }
+
     // adds to the end of a container that only has to copy the element
     static bool isInserter(QualType type) {
         auto const *record = standardClass(type);
@@ -611,13 +662,17 @@ export class Library {
                    !(compares && std::ranges::any_of(fd->parameters(), [](ParmVarDecl const *parameter) {
                          return isFunctionPointer(parameter->getType()); // which is called to compare
                      }));
-        if (fd->isOverloadedOperator()) // `p != nullptr` only compares pointers
-            return allParameters(fd,
-                                 [](QualType type) { return isPlain(type) || isOneOf(standardClass(type), pointers); });
+        // `p != nullptr` only compares pointers, and the type of a bitset says how large it is
+        if (fd->isOverloadedOperator())
+            return allParameters(fd, [](QualType type) {
+                return isPlain(type) || isOneOf(standardClass(type), pointers) ||
+                       isOneOf(standardClass(type), {"bitset"});
+            });
         if (name == "make_exception_ptr") // which copies what it is given
             return allParameters(
                 fd, [](QualType type) { return isPlain(type) || isOneOf(standardClass(type), exceptions); });
-        return name == "current_exception" || name == "uncaught_exceptions";
+        // the last one ends the program, like `__assert_fail`
+        return name == "current_exception" || name == "uncaught_exceptions" || name == "__glibcxx_assert_fail";
     }
 
     // whether what `type` has can be handed over in one step
@@ -648,13 +703,7 @@ export class Library {
                               (isOneOf(range, containers) && type->isLValueReferenceType() && !isSingle);
                    });
         }
-        if (name == "__fn")
-            if (auto const *outer = dyn_cast<NamedDecl>(record->getDeclContext()))
-                name = outer->getNameAsString();
-        name.erase(0, name.find_first_not_of('_'));
-        if (name.ends_with("_fn"))
-            name.resize(name.size() - 3);
-        std::ranges::transform(name, name.begin(), [](unsigned char c) { return std::tolower(c); });
+        name = nameOfObject(record);
         return (accessors.contains(name) || iteratorSteps.contains(name)) && isConstantFunction(method, name);
     }
 

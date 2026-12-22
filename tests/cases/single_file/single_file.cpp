@@ -5,10 +5,9 @@
 // CHECK: (anonymous namespace)::add_1_in_place O(count(values))
 // CHECK: (anonymous namespace)::geq_2 O(1)
 //
-// Known gaps: `std::views::transform` and `std::ranges::fold_left` are function objects, and are not understood.
-//
 // making the view is constant; `to` goes through it once, and it is as long as `values`
-// XFAIL: (anonymous namespace)::add_1_using_transform O(count(values | views::transform(...)))
+// CHECK: (anonymous namespace)::add_1_using_transform O(count(values | views::transform(...)))
+// Known gap: `std::ranges::fold_left` is a function object, and is not understood.
 // one addition per element
 // XFAIL: (anonymous namespace)::take_sum O(count(values))
 // four passes: `to` with a call of `atoi` for each element, `add_1_in_place`, `to` in `add_1_using_transform`, and
