@@ -6,6 +6,8 @@ include(FetchContent)
 FetchContent_Declare(
     doctest
     URL https://github.com/doctest/doctest/archive/refs/tags/v2.4.11.tar.gz
+    URL_HASH
+        SHA256=632ed2c05a7f53fa961381497bf8069093f0d6628c5f26286161fbd32a560186
     FIND_PACKAGE_ARGS CONFIG
 )
 # doctest 2.4.11 still declares a CMake minimum version that CMake 4 no longer accepts
