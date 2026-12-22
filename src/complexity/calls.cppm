@@ -339,12 +339,12 @@ export class CallAnalyzer {
         });
     }
 
-    // whether `size`, which depends on `parameter`, may no longer be that of the argument when the function uses it
-    bool isChanged(Symbol const &size, ValueDecl const *parameter) {
+    // whether `size`, which depends on `variable`, may differ from its first value when the function uses it
+    bool isChanged(Symbol const &size, ValueDecl const *variable) {
         auto const [it, isNew] = changes_.try_emplace(size, false);
         if (isNew)
-            if (auto const *def = definition(owner(parameter)))
-                it->second = mayChange(size, cast<VarDecl>(parameter), def->getBody(), symbols_);
+            if (auto const *def = definition(owner(variable)))
+                it->second = mayChange(size, variable, def->getBody());
         return it->second;
     }
 
@@ -355,7 +355,7 @@ export class CallAnalyzer {
             auto const value = derivedSize(size.withoutLogarithm(), variable, callee);
             return value ? std::optional(logarithm(*value)) : std::nullopt;
         }
-        if (auto const *element = symbols_.elementName(*size.variable()))
+        if (auto const *element = symbols_.elementName(*size.variable()); element && !isChanged(size, variable))
             return Poly::symbol(size.withName(size.name().withRoot(*element)));
         auto const *var = dyn_cast<VarDecl>(variable);
         if (!var)

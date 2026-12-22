@@ -27,6 +27,7 @@ export module csa.loops;
 
 import csa.polynomial;
 import csa.symbols;
+import csa.changes;
 import csa.ranges;
 
 using namespace clang;
@@ -131,6 +132,7 @@ export struct Loop {
     ValueDecl const *variable = nullptr;    // the loop variable, if it declares one
     std::optional<Name> range = {};         // what `variable` is an element of, if it is one
     std::optional<LoopId> partitionOf = {}; // set if this loop walks a partition of that enclosing loop
+    Stmt const *body = nullptr;             // what uses `variable`, if it is an element
     bool passesOnce = true;                 // whether each element is passed (about) once, unlike in a sort
 };
 
@@ -163,7 +165,7 @@ export class LoopNest {
         Name name = symbols_.name(range.what);
         if (!isa<DecompositionDecl>(f->getLoopVariable()))
             symbols_.setElementOf(f->getLoopVariable(), name);
-        return {idOf(f), std::move(size.value), f->getLoopVariable(), std::move(name), size.partitionOf};
+        return {idOf(f), std::move(size.value), f->getLoopVariable(), std::move(name), size.partitionOf, f->getBody()};
     }
 
     Loop describe(WhileStmt const *w) { return {idOf(w), whileIterations(w, w->getCond(), w->getBody())}; }
@@ -178,8 +180,10 @@ export class LoopNest {
         Name name = symbols_.name(range.what);
         if (element)
             symbols_.setElementOf(element, name);
+        auto const *lambda = element ? dyn_cast<FunctionDecl>(element->getDeclContext()) : nullptr;
+        Stmt const *body = lambda ? lambda->getBody() : nullptr;
         bool const passesOnce = callsPerElement.terms == Poly::constant(1).terms;
-        return {idOf(call), size.value * callsPerElement, element, std::move(name), size.partitionOf, passesOnce};
+        return {idOf(call), size.value * callsPerElement, element, std::move(name), size.partitionOf, body, passesOnce};
     }
 
     // an algorithm over a range that is not known
@@ -242,9 +246,14 @@ export class LoopNest {
             outer = mentionsEnclosing(range.what, &via);
         else
             outer = elementOfEnclosing(range.what, &via);
+        Name name = symbols_.name(range.what);
+        if (outer && enclosing_[*outer].body) // an element that is changed is no longer the one of the range
+            if (auto const *root = rootVariable(range.what);
+                root && (via ? root == via : root == enclosing_[*outer].variable) &&
+                mayChange(Symbol{range.kind, name}, root, enclosing_[*outer].body))
+                outer.reset();
         if (outer)
             return {Poly::symbol(part(*outer, partName(range.what, *outer, via))), enclosing_[*outer].id};
-        Name name = symbols_.name(range.what);
         if (rule == PartRule::mentioned)
             for (auto const &hint : partitioned_)
                 if (name.text.contains(hint)) { // which loop the parts belong to is not known: assume the nearest one
