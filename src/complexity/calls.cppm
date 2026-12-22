@@ -76,6 +76,67 @@ const std::set<std::string> linearCalls = {
     "equal",       "to",          "filter", "reverse",       "remove",      "remove_if", "replace",
     "min_element", "max_element", "iota",   "inner_product", "partial_sum",
 };
+// the same, but as free functions only: a member function of that name (`list.unique()`, `m.rotate(angle)`) is
+// something else
+const std::set<std::string> linearFreeCalls = {
+    "adjacent_difference",
+    "adjacent_find",
+    "contains",
+    "copy_backward",
+    "destroy",
+    "erase",
+    "erase_if",
+    "exclusive_scan",
+    "find_if_not",
+    "find_last",
+    "find_last_if",
+    "find_last_if_not",
+    "fold_left",
+    "fold_left_first",
+    "fold_right",
+    "fold_right_last",
+    "generate",
+    "inclusive_scan",
+    "inplace_merge",
+    "is_heap",
+    "is_heap_until",
+    "is_partitioned",
+    "is_sorted",
+    "is_sorted_until",
+    "lexicographical_compare",
+    "make_heap",
+    "minmax_element",
+    "mismatch",
+    "move_backward",
+    "next_permutation",
+    "partition",
+    "partition_copy",
+    "prev_permutation",
+    "remove_copy",
+    "remove_copy_if",
+    "replace_copy",
+    "replace_copy_if",
+    "replace_if",
+    "reverse_copy",
+    "rotate",
+    "rotate_copy",
+    "sample",
+    "shift_left",
+    "shift_right",
+    "shuffle",
+    "stable_partition",
+    "swap_ranges",
+    "transform_exclusive_scan",
+    "transform_inclusive_scan",
+    "transform_reduce",
+    "uninitialized_copy",
+    "uninitialized_fill",
+    "uninitialized_move",
+    "unique",
+    "unique_copy",
+};
+// these are only linear if they are given a range: `min(v)`, but not `min(a, b)` or `min({a, b})`
+const std::set<std::string> linearRangeCalls = {"min", "max", "minmax"};
 const std::set<std::string> nlognCalls = {"sort", "stable_sort", "partial_sort", "nth_element"};
 
 // name of the called function, also when the call is unresolved because of errors
@@ -236,7 +297,19 @@ export class CallAnalyzer {
     // whether `call` is a standard algorithm or range adaptor with a cost of its own
     static bool isAlgorithm(Expr const *call) {
         std::string const name = calleeName(call);
-        return (linearCalls.contains(name) || nlognCalls.contains(name)) && !isNonStandard(call);
+        bool const isLinear = linearCalls.contains(name) || (linearFreeCalls.contains(name) && !objectOf(call)) ||
+                              (linearRangeCalls.contains(name) && !objectOf(call) && takesRange(call)) ||
+                              (name == "move" && !objectOf(call) && arguments(call).size() > 1);
+        return (isLinear || nlognCalls.contains(name)) && !isNonStandard(call);
+    }
+
+    // whether `call`, to a function that takes either values or a range of them, is given a range
+    static bool takesRange(Expr const *call) {
+        auto args = arguments(call);
+        std::erase_if(args, [](Expr const *arg) { return isa<CXXDefaultArgExpr>(arg); });
+        if (args.empty() || (args.size() > 1 && !isa<LambdaExpr, InitListExpr>(args[1]->IgnoreParenImpCasts())))
+            return false;
+        return !isa<InitListExpr, CXXStdInitializerListExpr>(withoutCopies(args[0]));
     }
 
     // `piped`: the range on the left of the `|` that `call` is the right-hand side of, if any

@@ -7,14 +7,18 @@
 //
 // CHECK: ex::counting_sort O(count(v) + hi + lo)
 // CHECK: ex::limits O(count(v) + hi + lo)
-// CHECK: ex::minmax O(hi + lo)
-// CHECK: ex::minmax_iterators O(hi + lo)
+// CHECK: ex::minmax_iterators O(count(v) + hi + lo)
 // CHECK: ex::in_sum O(count(v) + hi + lo)
 // CHECK: ex::in_fraction O(count(v) + hi + lo)
 // CHECK: ex::as_argument O(count(v) + hi + lo)
 // CHECK: ex::through_reference O(count(v) + hi + lo)
 // CHECK: ex::in_struct O(count(v) + r.hi + r.lo)
 // CHECK: ex::counts_down O(count(v) + hi + level)
+//
+// Finding the minimum reads all of v, which is not seen yet for an algorithm in std::ranges (gap G3, see
+// tests/cases/ranges_algorithms).
+//
+// XFAIL: ex::minmax O(count(v) + hi + lo)
 //
 // If the function does not change it, its initializer decides.
 //
