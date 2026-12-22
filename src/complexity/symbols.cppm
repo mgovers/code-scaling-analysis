@@ -6,8 +6,13 @@
 module;
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Decl.h"
+#include "clang/AST/DeclCXX.h"
+#include "clang/AST/Expr.h"
+#include "clang/AST/ExprCXX.h"
 #include "clang/AST/PrettyPrinter.h"
 #include "clang/AST/Stmt.h"
+#include "clang/Basic/SourceManager.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cctype>
@@ -17,8 +22,11 @@ module;
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 export module csa.symbols;
+
+import csa.polynomial;
 
 using namespace clang;
 
@@ -135,12 +143,10 @@ std::string simplifyTypes(std::string text) {
     return text;
 }
 
-} // namespace
-
-// A readable symbol name: `std::` and `this->` noise removed, `v.size()` / `v.begin()` spelled as the range `v`,
+// A readable symbol name: `std::` and `this->` noise removed, `v.begin()` spelled as the range `v`,
 // casts and template arguments dropped (see simplifyTypes), and the contents of brackets/parentheses/braces
 // collapsed (`indptr[i + 1]` -> `indptr[...]`).
-export std::string normalizeSymbol(std::string text) {
+std::string normalizeSymbol(std::string text) {
     auto replaceAll = [&](std::string_view from, std::string_view to) {
         for (std::size_t pos = 0; (pos = text.find(from, pos)) != std::string::npos; pos += to.size())
             text.replace(pos, from.size(), to);
@@ -151,13 +157,6 @@ export std::string normalizeSymbol(std::string text) {
     for (std::string_view suffix : {".begin()", ".end()", ".cbegin()", ".cend()"})
         if (text.size() > suffix.size() && text.ends_with(suffix))
             text.resize(text.size() - suffix.size());
-    for (std::string_view suffix : {".size()", ".length()"})
-        if (text.size() > suffix.size() && text.ends_with(suffix))
-            return "count(" + normalizeSymbol(text.substr(0, text.size() - suffix.size())) + ")";
-    for (std::string_view prefix : {"size(", "ssize("})
-        if (text.starts_with(prefix) && text.ends_with(")"))
-            return "count(" + normalizeSymbol(text.substr(prefix.size(), text.size() - prefix.size() - 1)) + ")";
-
     std::string out;
     int depth = 0;
     for (char c : text) {
@@ -176,10 +175,100 @@ export std::string normalizeSymbol(std::string text) {
     return out;
 }
 
-// Prints source expressions as symbol names (see normalizeSymbol).
-export class SymbolPrinter {
+// where `name` occurs in `text` as a whole identifier outside brackets, or npos
+std::size_t findIdentifier(std::string_view text, std::string_view name) {
+    int depth = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        char const c = text[i];
+        depth += (c == '(' || c == '[' || c == '{') - (c == ')' || c == ']' || c == '}');
+        bool const starts = i == 0 || (!isIdentifierChar(text[i - 1]) && text[i - 1] != '.' && text[i - 1] != '>');
+        if (depth == 0 && starts && text.substr(i).starts_with(name) &&
+            (i + name.size() == text.size() || !isIdentifierChar(text[i + name.size()])))
+            return i;
+    }
+    return std::string_view::npos;
+}
+
+// The expression that `e` selects something from: `grid` in `grid.nodes[i]`, `*grid` or `grid->begin()`. Null if `e`
+// does not select anything.
+Expr const *selectedFrom(Expr const *e) {
+    if (auto const *m = dyn_cast<MemberExpr>(e))
+        return m->getBase();
+    if (auto const *m = dyn_cast<CXXDependentScopeMemberExpr>(e))
+        return m->isImplicitAccess() ? nullptr : m->getBase();
+    if (auto const *m = dyn_cast<UnresolvedMemberExpr>(e))
+        return m->isImplicitAccess() ? nullptr : m->getBase();
+    if (auto const *a = dyn_cast<ArraySubscriptExpr>(e))
+        return a->getBase();
+    if (auto const *u = dyn_cast<UnaryOperator>(e); u && (u->getOpcode() == UO_Deref || u->getOpcode() == UO_AddrOf))
+        return u->getSubExpr();
+    if (auto const *op = dyn_cast<CXXOperatorCallExpr>(e)) {
+        switch (op->getOperator()) {
+        case OO_Star:
+            return op->getNumArgs() == 1 ? op->getArg(0) : nullptr;
+        case OO_Subscript:
+        case OO_Arrow:
+        case OO_Call:
+        case OO_Pipe: // an adaptor on the right of a range
+            return op->getArg(0);
+        default:
+            return nullptr;
+        }
+    }
+    if (auto const *call = dyn_cast<CallExpr>(e)) // a member function
+        if (Expr const *callee = call->getCallee()->IgnoreParenImpCasts();
+            isa<MemberExpr, CXXDependentScopeMemberExpr, UnresolvedMemberExpr>(callee))
+            return selectedFrom(callee);
+    return nullptr;
+}
+
+} // namespace
+
+// the variable that `e` is, or selects something from (see Name), if any
+export ValueDecl const *rootVariable(Expr const *e) {
+    while (e) {
+        e = e->IgnoreImplicit()->IgnoreParenCasts();
+        if (auto const *ref = dyn_cast<DeclRefExpr>(e))
+            return isa<VarDecl, BindingDecl>(ref->getDecl()) ? ref->getDecl() : nullptr;
+        e = selectedFrom(e);
+    }
+    return nullptr;
+}
+
+// Whether `e` is a variable or the current object, or selects something from it: then its name says where to find it.
+// The name of anything else, like the result of a function, is only a description.
+export bool isSelection(Expr const *e) {
+    while (e) {
+        e = e->IgnoreImplicit()->IgnoreParenCasts();
+        if (isa<CXXThisExpr>(e))
+            return true;
+        if (auto const *ref = dyn_cast<DeclRefExpr>(e))
+            return isa<VarDecl, BindingDecl>(ref->getDecl());
+        if (auto const *m = dyn_cast<CXXDependentScopeMemberExpr>(e); m && m->isImplicitAccess())
+            return true;
+        e = selectedFrom(e);
+    }
+    return false;
+}
+
+// the function that `variable` is a parameter or local variable of, or null
+export FunctionDecl const *owner(ValueDecl const *variable) {
+    return dyn_cast_or_null<FunctionDecl>(variable->getParentFunctionOrMethod());
+}
+
+// whether `inner` is `outer` or a function (a lambda) inside it
+export bool isWithin(FunctionDecl const *inner, FunctionDecl const *outer) {
+    for (DeclContext const *dc = inner; dc; dc = dc->getParent())
+        if (auto const *fd = dyn_cast<FunctionDecl>(dc); fd && fd->getCanonicalDecl() == outer->getCanonicalDecl())
+            return true;
+    return false;
+}
+
+// Names sizes after the source expressions they come from (see normalizeSymbol), and keeps track of the variables in
+// those names.
+export class Symbols {
   public:
-    explicit SymbolPrinter(ASTContext const &ctx) : pp_(ctx.getPrintingPolicy()) { pp_.SuppressScope = false; }
+    explicit Symbols(ASTContext const &ctx) : ctx_(ctx), pp_(ctx.getPrintingPolicy()) { pp_.SuppressScope = false; }
 
     std::string print(Stmt const *s) const {
         std::string out;
@@ -189,8 +278,96 @@ export class SymbolPrinter {
         return normalizeSymbol(std::move(out));
     }
 
+    // Only local variables and parameters are tracked: other names mean the same in every function.
+    Name name(Expr const *e) {
+        Name result{print(e)};
+        if (auto const *root = rootVariable(e)) {
+            if (!owner(root))
+                return result;
+            result.variable = id(root);
+            std::string const spelled = root->getNameAsString();
+            std::size_t const at = spelled.empty() ? std::string::npos : findIdentifier(result.text, spelled);
+            if (at != std::string::npos && result.text.find_first_not_of("*&") == at) {
+                result.begin = at;
+                result.length = spelled.size();
+            }
+        } else if (auto const *visible = visibleVariable(e, result.text)) {
+            result.variable = id(visible);
+        }
+        return result;
+    }
+    Name name(ValueDecl const *variable) { return Name::of(variable->getNameAsString(), id(variable)); }
+
+    // `variable` is an element of `range`, which is how it is known outside of its scope (`groups[...]`)
+    void setElementOf(ValueDecl const *variable, Name range) {
+        range.text += "[...]";
+        elements_.insert_or_assign(id(variable), std::move(range));
+    }
+    Name const *elementName(VariableId variable) const {
+        auto const it = elements_.find(variable);
+        return it == elements_.end() ? nullptr : &it->second;
+    }
+
+    ValueDecl const *declaration(VariableId id) const { return variables_[static_cast<std::size_t>(id)]; }
+
+    // `name` as it should read inside `reader`. A variable of another function gets the name of that function in
+    // front, so that it cannot be mistaken for one of the reader's own; one of the reader or of a function around it
+    // (for a lambda) is spelled as it is.
+    Name visibleFrom(FunctionDecl const *reader, Name const &name) const {
+        if (!name.variable)
+            return name;
+        auto const *variable = declaration(*name.variable);
+        auto const *function = owner(variable);
+        std::string const scope = function ? functionName(function) + "::" : "";
+        bool const own = !function || isWithin(reader, function);
+        if (name.length > 0) {
+            std::string spelled = variable->getNameAsString();
+            return name.withRoot(Name::of(own ? spelled : scope + spelled, *name.variable));
+        }
+        // the variable cannot be replaced inside the text, so qualify all of it: `f::(end - begin)`
+        std::string const open = scope + "(";
+        bool const qualified = name.text.starts_with(open) && name.text.ends_with(')');
+        Name result = name;
+        if (own && qualified)
+            result.text = name.text.substr(open.size(), name.text.size() - open.size() - 1);
+        else if (!own && !qualified)
+            result.text = open + name.text + ")";
+        return result;
+    }
+
   private:
+    ASTContext const &ctx_;
     PrintingPolicy pp_;
+    std::map<ValueDecl const *, VariableId> ids_;
+    std::vector<ValueDecl const *> variables_; // by id
+    std::map<VariableId, Name> elements_;
+
+    VariableId id(ValueDecl const *variable) {
+        auto const [it, isNew] = ids_.try_emplace(variable, VariableId{static_cast<int>(variables_.size())});
+        if (isNew)
+            variables_.push_back(variable);
+        return it->second;
+    }
+
+    // a local variable or parameter in `e` whose name can be read in `text`, which is not one name but a computation
+    static ValueDecl const *visibleVariable(Stmt const *e, std::string_view text) {
+        if (!e)
+            return nullptr;
+        if (auto const *ref = dyn_cast<DeclRefExpr>(e))
+            if (auto const *decl = ref->getDecl(); isa<VarDecl, BindingDecl>(decl) && owner(decl) &&
+                                                   findIdentifier(text, decl->getNameAsString()) != std::string::npos)
+                return decl;
+        for (auto const *child : e->children())
+            if (auto const *found = visibleVariable(child, text))
+                return found;
+        return nullptr;
+    }
+
+    std::string functionName(FunctionDecl const *fd) const {
+        if (auto const *method = dyn_cast<CXXMethodDecl>(fd); method && method->getParent()->isLambda())
+            return "lambda@" + std::to_string(ctx_.getSourceManager().getPresumedLineNumber(fd->getLocation()));
+        return fd->getNameAsString();
+    }
 };
 
 } // namespace csa

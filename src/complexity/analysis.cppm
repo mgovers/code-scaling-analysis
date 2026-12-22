@@ -14,6 +14,7 @@
 // Modules, each building on the ones before it:
 //  - csa.polynomial: symbolic polynomials
 //  - csa.symbols: names of sizes
+//  - csa.ranges: what a range or loop bound is about
 //  - csa.loops: how often loops run
 //  - csa.calls: what calls cost
 //  - csa.cost: the recursion over statements and functions
@@ -128,7 +129,7 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
         r.file = sm.getFilename(fd->getLocation()).str();
         r.line = sm.getPresumedLineNumber(fd->getLocation());
         auto [cost, recursive] = an_.analyze(fd);
-        r.cost = std::move(cost);
+        r.cost = cost.anonymous();
         r.recursive = recursive;
         for (auto const &[pattern, bound] : opts_.bounds)
             r.cost = r.cost.rewrite(pattern, bound);

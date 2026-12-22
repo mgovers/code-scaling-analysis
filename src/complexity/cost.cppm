@@ -12,8 +12,8 @@ module;
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtCXX.h"
 
+#include <algorithm>
 #include <map>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -51,28 +51,33 @@ export class CostAnalyzer final : private CostModel {
     }
 
   private:
-    SymbolPrinter symbols_;
+    Symbols symbols_;
     LoopNest loops_;
     CallAnalyzer calls_;
     std::map<FunctionDecl const *, Poly> memo_;
-    std::set<FunctionDecl const *> inProgress_;
+    std::vector<FunctionDecl const *> inProgress_; // the innermost one last
     bool recursive_ = false; // whether the function passed to analyze() turned out to reach a recursive call
 
     Poly functionCost(FunctionDecl const *fd) override {
         fd = fd->getCanonicalDecl();
         if (auto it = memo_.find(fd); it != memo_.end())
             return it->second;
-        if (inProgress_.contains(fd)) {
+        auto const *def = definition(fd);
+        if (std::ranges::contains(inProgress_, def ? def : fd)) {
             recursive_ = true;
-            return Poly::symbol("depth(" + fd->getNameAsString() + ")");
+            return Poly::symbol(Symbol{SizeKind::depth, {fd->getNameAsString()}});
         }
-        inProgress_.insert(fd);
+        inProgress_.push_back(def ? def : fd);
         Poly p = Poly::constant(1);
-        if (auto const *body = definitionBody(fd))
-            p += cost(body);
-        inProgress_.erase(fd);
+        if (def) {
+            auto const scope = loops_.enterFunction();
+            p += cost(def->getBody());
+        }
+        inProgress_.pop_back();
         return memo_[fd] = p;
     }
+
+    FunctionDecl const *currentFunction() const override { return inProgress_.back(); }
 
     Poly cost(Stmt const *s) override {
         if (!s)
@@ -117,11 +122,12 @@ export class CostAnalyzer final : private CostModel {
     // the cost of all iterations of `loop`, which each evaluate `parts`
     Poly loopCost(auto const *loop, auto const *...parts) {
         Loop const described = loops_.describe(loop);
-        loops_.enter(described);
         Poly body = Poly::constant(1);
-        ((body += cost(parts)), ...);
-        loops_.leave();
-        return described.repeat(body);
+        {
+            auto const scope = loops_.enter(described);
+            ((body += cost(parts)), ...);
+        }
+        return repeat(described.iterations, described.id, described.partitionOf, body);
     }
 
     Poly children(Stmt const *s) {

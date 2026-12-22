@@ -8,7 +8,6 @@ module;
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
-#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
@@ -17,6 +16,7 @@ module;
 
 #include <algorithm>
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -27,16 +27,13 @@ export module csa.loops;
 
 import csa.polynomial;
 import csa.symbols;
+import csa.ranges;
 
 using namespace clang;
 
 namespace csa {
 
 namespace {
-
-bool isTotal(Monomial const &m) {
-    return std::ranges::any_of(m, [](auto const &sym) { return sym.first.starts_with("total("); });
-}
 
 bool references(Stmt const *e, ValueDecl const *variable, ValueDecl const **via) {
     if (!e || !variable)
@@ -122,167 +119,208 @@ Expr const *iterationCap(Stmt const *cond, Stmt const *body) {
     return guard ? guard : first;
 }
 
-bool isCompileTimeConstant(Expr const *e) {
-    auto const *ref = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts());
-    if (!ref)
-        return false;
-    if (isa<NonTypeTemplateParmDecl>(ref->getDecl()))
-        return true;
-    auto const *var = dyn_cast<VarDecl>(ref->getDecl());
-    return var && var->isConstexpr();
-}
-
 } // namespace
+
+// stands for the loop around the call of a function, in the cost of that function (see LoopNest::closeOverCaller)
+constexpr LoopId callerLoop{0};
 
 // One loop: how often it runs, and what the loops and calls inside it need to know about it.
 export struct Loop {
+    LoopId id;
     Poly iterations;
     ValueDecl const *variable = nullptr;    // the loop variable, if it declares one
-    std::string rangeText = {};             // empty unless it is a range-for
-    ValueDecl const *partitionOf = nullptr; // set if this loop walks a partition of that enclosing loop
-
-    // iterations * body, except that totals over partitions inside the body already cover all iterations of this loop
-    Poly repeat(Poly const &body) const {
-        Poly scaled, kept;
-        for (auto const &[m, c] : body.terms) {
-            Poly term;
-            term.terms[m] = c;
-            (isTotal(m) ? kept : scaled) += term;
-        }
-        return iterations * scaled + kept;
-    }
+    std::optional<Name> range = {};         // what `variable` is an element of, if it is one
+    std::optional<LoopId> partitionOf = {}; // set if this loop walks a partition of that enclosing loop
 };
 
 // The loops around the statement being analyzed. A loop whose bound depends on an enclosing loop variable walks a
 // partition of some sequence (e.g. the rows of a sparse matrix): over all iterations of the enclosing loop it visits
-// each element once, which is linear in the total, not a product.
+// each element once, which is linear in the total, not a product. Its size is a `part` that is open over the enclosing
+// loop, which csa::repeat turns into a total when that loop is left.
 export class LoopNest {
   public:
     // `partitioned`: see Options::partitioned
-    LoopNest(ASTContext const &ctx, SymbolPrinter const &symbols, std::vector<std::string> const &partitioned)
+    LoopNest(ASTContext const &ctx, Symbols &symbols, std::vector<std::string> const &partitioned)
         : ctx_(ctx), symbols_(symbols), partitioned_(partitioned) {}
 
-    // Describe a loop inside the current nest. It only becomes part of the nest between enter() and leave().
-    Loop describe(ForStmt const *f) const {
-        Loop loop{Poly::symbol(placeholder(f))};
+    // Describe a loop inside the current nest. It only becomes part of the nest with enter().
+    Loop describe(ForStmt const *f) {
+        Loop loop{idOf(f), placeholder(f)};
         if (auto const *decls = dyn_cast_or_null<DeclStmt>(f->getInit()); decls && decls->isSingleDecl())
             loop.variable = dyn_cast<VarDecl>(decls->getSingleDecl());
         if (auto const *cond = dyn_cast_or_null<BinaryOperator>(f->getCond())) {
-            long constantBound = 0;
-            Expr const *bound = cond->getRHS()->IgnoreParenImpCasts();
-            if (!bound->isValueDependent())
-                if (auto v = bound->getIntegerConstantExpr(ctx_))
-                    constantBound = std::max<long>(v->getSExtValue(), 1);
-            // a compile-time constant that cannot be evaluated yet (template parameter, constexpr member of a
-            // template) does not scale with the input
-            if (!constantBound && isCompileTimeConstant(bound))
-                constantBound = 1;
-            if (constantBound) {
-                loop.iterations = Poly::constant(constantBound);
-            } else {
-                LoopSize size = loopSize(bound, symbols_.print(bound), false);
-                loop.iterations = Poly::symbol(size.symbol);
-                loop.partitionOf = size.partitionOf;
-            }
+            Size size = boundSize(cond->getRHS());
+            loop.iterations = std::move(size.value);
+            loop.partitionOf = size.partitionOf;
         }
         return loop;
     }
 
-    Loop describe(CXXForRangeStmt const *f) const {
-        std::string range = symbols_.print(f->getRangeInit());
-        LoopSize size = loopSize(f->getRangeInit(), range, true);
-        return {Poly::symbol(size.symbol), f->getLoopVariable(), std::move(range), size.partitionOf};
+    Loop describe(CXXForRangeStmt const *f) {
+        Range const range = describeRange(f->getRangeInit());
+        Size size = sizeOf(range, PartRule::mentioned);
+        Name name = symbols_.name(range.what);
+        if (!isa<DecompositionDecl>(f->getLoopVariable()))
+            symbols_.setElementOf(f->getLoopVariable(), name);
+        return {idOf(f), std::move(size.value), f->getLoopVariable(), std::move(name), size.partitionOf};
     }
 
-    Loop describe(WhileStmt const *w) const { return {whileIterations(w, w->getCond(), w->getBody())}; }
-    Loop describe(DoStmt const *w) const { return {whileIterations(w, w->getCond(), w->getBody())}; }
+    Loop describe(WhileStmt const *w) { return {idOf(w), whileIterations(w, w->getCond(), w->getBody())}; }
+    Loop describe(DoStmt const *w) { return {idOf(w), whileIterations(w, w->getCond(), w->getBody())}; }
 
-    void enter(Loop loop) { enclosing_.push_back(std::move(loop)); }
-    void leave() { enclosing_.pop_back(); }
+    // Restores the nest as it was, at the end of the scope that it is created in.
+    class [[nodiscard]] Scope {
+      public:
+        Scope(Scope const &) = delete;
+        Scope &operator=(Scope const &) = delete;
+        ~Scope() {
+            nest_.enclosing_.erase(nest_.enclosing_.begin() + size_, nest_.enclosing_.end());
+            nest_.functionStart_ = functionStart_;
+        }
 
-    // The symbol for the size of `arg`, passed to a function that may loop over it, if it is an element of a partition
-    // (a structured binding or the variable of a range-for): summed over the enclosing loop that is the total, not a
-    // product.
-    std::optional<std::string> partitionTotal(Expr const *arg) const {
+      private:
+        friend LoopNest;
+        // enters `loop`, or else a function
+        Scope(LoopNest &nest, std::optional<Loop> loop)
+            : nest_(nest), size_(nest.enclosing_.size()), functionStart_(nest.functionStart_) {
+            if (loop)
+                nest_.enclosing_.push_back(*std::move(loop));
+            else
+                nest_.functionStart_ = size_;
+        }
+        LoopNest &nest_;
+        std::ptrdiff_t size_; // of the nest around the scope
+        std::size_t functionStart_;
+    };
+
+    // what is analyzed until the end of the scope is inside `loop`
+    Scope enter(Loop loop) { return {*this, std::move(loop)}; }
+    // what is analyzed until the end of the scope is the body of another function
+    Scope enterFunction() { return {*this, std::nullopt}; }
+
+    struct Size {
+        Poly value;
+        std::optional<LoopId> partitionOf = {}; // the enclosing loop that a part belongs to, if it is one
+    };
+
+    // when something that depends on the variable of an enclosing loop is taken for the part that belongs to it
+    enum class PartRule {
+        element,   // if it is (in) an element of the range that the loop walks: every element is a part of its own
+        mentioned, // if the variable occurs in it at all, as in `indptr[row + 1]`
+    };
+
+    // The size of `range` inside the current nest. This is the one place that decides whether that is a part of
+    // something, for loops, algorithms and arguments alike.
+    Size sizeOf(Range const &range, PartRule rule) {
         ValueDecl const *via = nullptr;
-        int const outer = dependsOnEnclosing(arg, &via);
-        if (outer < 0 || (!via && enclosing_[outer].rangeText.empty()))
-            return std::nullopt;
-        std::string base = via                     ? via->getNameAsString()
-                           : isa<DeclRefExpr>(arg) ? enclosing_[outer].rangeText
-                                                   : symbols_.print(arg);
-        if (base.starts_with("count(") && base.ends_with(")"))
-            base = base.substr(6, base.size() - 7);
-        return "total(" + base + ")";
+        std::optional<std::size_t> outer;
+        if (rule == PartRule::mentioned)
+            outer = mentionsEnclosing(range.what, &via);
+        else
+            outer = elementOfEnclosing(range.what, &via);
+        if (outer)
+            return {Poly::symbol(part(*outer, partName(range.what, *outer, via))), enclosing_[*outer].id};
+        Name name = symbols_.name(range.what);
+        if (rule == PartRule::mentioned)
+            for (auto const &hint : partitioned_)
+                if (name.text.contains(hint)) // which loop the parts belong to is not known: assume the nearest one
+                    return {Poly::symbol(Symbol{SizeKind::part, std::move(name), innermost()}), innermost()};
+        return {Poly::symbol(Symbol{range.kind, std::move(name)})};
+    }
+
+    // A size in the cost of a function that is called here. A part that is open over whatever loop the function is
+    // called in, is open over the innermost loop here.
+    Symbol closeOverCaller(Symbol const &size) const {
+        return size.openOver() == callerLoop ? size.as(size.kind(), innermost()) : size;
     }
 
   private:
     ASTContext const &ctx_;
-    SymbolPrinter const &symbols_;
+    Symbols &symbols_;
     std::vector<std::string> const &partitioned_;
     std::vector<Loop> enclosing_;
+    std::size_t functionStart_ = 0; // the first of `enclosing_` that is in the current function
+    std::map<Stmt const *, LoopId> ids_;
 
-    struct LoopSize {
-        std::string symbol;
-        ValueDecl const *partitionOf = nullptr;
-    };
+    // the same loop has the same id each time it is analyzed (a lambda body can be analyzed more than once)
+    LoopId idOf(Stmt const *loop) {
+        return ids_.try_emplace(loop, LoopId{static_cast<int>(ids_.size()) + 1}).first->second;
+    }
+
+    LoopId innermost() const { return enclosing_.size() > functionStart_ ? enclosing_.back().id : callerLoop; }
 
     // the innermost enclosing loop whose variable occurs in `e`, if any. A structured binding (`auto [a, b] : range`)
     // refers to its loop variable too; `via` then receives that binding.
-    int dependsOnEnclosing(Stmt const *e, ValueDecl const **via = nullptr) const {
-        for (int i = static_cast<int>(enclosing_.size()) - 1; i >= 0; --i)
+    std::optional<std::size_t> mentionsEnclosing(Stmt const *e, ValueDecl const **via) const {
+        for (std::size_t i = enclosing_.size(); i-- > 0;)
             if (references(e, enclosing_[i].variable, via))
                 return i;
-        return -1;
+        return std::nullopt;
     }
 
-    // The size symbol of a loop over `what` (a bound or range):
-    //  - total(X): the loop walks a partition of an enclosing loop; summed over that loop, every element is visited
-    //  once
-    //  - max(X):   the loop walks the same partition as an enclosing partitioned loop (e.g. a row of a sparse matrix
-    //              within a row): per outer iteration it visits one whole part, so over all parts: total(X) * max(X)
-    //  - count(X) / X: a size of its own
-    LoopSize loopSize(Stmt const *what, std::string const &plain, bool isRange) const {
-        std::string const own = isRange ? "count(" + plain + ")" : plain;
-        ValueDecl const *via = nullptr;
-        int outer = dependsOnEnclosing(what, &via);
-        if (outer >= 0) {
-            auto const &loop = enclosing_[outer];
-            // named after the structured binding if there is one (`load_gens` in `auto [bus, load_gens]`)
-            // A loop directly over the enclosing loop variable (`for (x : group)`) is named after the enclosing range;
-            // a loop over something derived from it (`indptr[g + 1]`, `regulators.get_element_range(i)`) walks a
-            // partition of that container, which names it.
-            auto const *whatExpr = dyn_cast<Expr>(what);
-            auto const *direct = whatExpr ? dyn_cast<DeclRefExpr>(whatExpr->IgnoreParenImpCasts()) : nullptr;
-            std::string const base = via                                 ? via->getNameAsString()
-                                     : direct && !loop.rangeText.empty() ? loop.rangeText
-                                                                         : plain;
-            for (std::size_t i = outer + 1; i < enclosing_.size(); ++i)
-                if (enclosing_[i].partitionOf == loop.variable)
-                    return {"max(" + base + ")", nullptr};
-            return {"total(" + base + ")", loop.variable};
-        }
-        for (auto const &hint : partitioned_)
-            if (plain.contains(hint))
-                return {"total(" + plain + ")", nullptr};
-        return {own, nullptr};
+    // the enclosing range-for whose variable, or a structured binding of it, `e` is or selects something from, if any
+    std::optional<std::size_t> elementOfEnclosing(Expr const *e, ValueDecl const **via) const {
+        auto const *root = rootVariable(e);
+        if (!root)
+            return std::nullopt;
+        auto const *binding = dyn_cast<BindingDecl>(root);
+        for (std::size_t i = enclosing_.size(); i-- > 0;)
+            if (auto const &loop = enclosing_[i];
+                loop.range && loop.variable == (binding ? binding->getDecomposedDecl() : root)) {
+                *via = binding;
+                return i;
+            }
+        return std::nullopt;
     }
 
-    // the iteration count symbol of a while/do loop: its cap if it has one, else a placeholder named after the line
-    Poly whileIterations(Stmt const *loop, Stmt const *cond, Stmt const *body) const {
+    // What the parts are parts of, for a range, bound or argument `e` that depends on the enclosing loop `outer`. It is
+    // named after the structured binding if there is one (`load_gens` in `auto [bus, load_gens]`). The variable of a
+    // range-for itself (`for (x : group)`) is a part of the enclosing range; something derived from a loop variable
+    // (`indptr[g + 1]`, `regulators.get_element_range(i)`) is a part of the container it comes from, which names it.
+    Name partName(Expr const *e, std::size_t outer, ValueDecl const *via) {
+        if (via)
+            return symbols_.name(via);
+        if (auto const &range = enclosing_[outer].range; range && isa<DeclRefExpr>(e->IgnoreParenImpCasts()))
+            return *range;
+        return symbols_.name(e);
+    }
+
+    // The size of the part of `whole` that belongs to the current iteration of the enclosing loop `outer`. Inside a
+    // loop that already walks such parts (e.g. a row of a sparse matrix within a row), it is at most the largest part:
+    // over all parts that is total(X) * max(X).
+    Symbol part(std::size_t outer, Name whole) const {
+        LoopId const loop = enclosing_[outer].id;
+        for (std::size_t i = outer + 1; i < enclosing_.size(); ++i)
+            if (enclosing_[i].partitionOf == loop)
+                return {SizeKind::max, std::move(whole)};
+        return {SizeKind::part, std::move(whole), loop};
+    }
+
+    Size boundSize(Expr const *bound) {
+        std::optional<LoopId> partitionOf;
+        Poly value = sizeOfValue(bound, ctx_, [&](Range const &range) {
+            Size size = sizeOf(range, PartRule::mentioned);
+            if (size.partitionOf)
+                partitionOf = size.partitionOf;
+            return size.value;
+        });
+        return {std::move(value), partitionOf};
+    }
+
+    // the iteration count of a while/do loop: its cap if it has one, else a placeholder named after the line
+    Poly whileIterations(Stmt const *loop, Stmt const *cond, Stmt const *body) {
         if (Expr const *cap = iterationCap(cond, body)) {
-            cap = cap->IgnoreParenImpCasts();
-            if (!cap->isValueDependent())
-                if (auto v = cap->getIntegerConstantExpr(ctx_))
-                    return Poly::constant(std::max<long>(v->getSExtValue(), 1));
-            return Poly::symbol(symbols_.print(cap));
+            return sizeOfValue(cap, ctx_, [&](Range const &range) {
+                return Poly::symbol(Symbol{range.kind, symbols_.name(range.what)});
+            });
         }
-        return Poly::symbol(placeholder(loop));
+        return placeholder(loop);
     }
 
     // the iteration count of a loop without a known size
-    std::string placeholder(Stmt const *loop) const {
-        return "iter@" + std::to_string(ctx_.getSourceManager().getPresumedLineNumber(loop->getBeginLoc()));
+    Poly placeholder(Stmt const *loop) const {
+        auto const line = ctx_.getSourceManager().getPresumedLineNumber(loop->getBeginLoc());
+        return Poly::symbol(Symbol{SizeKind::iterations, {std::to_string(line)}});
     }
 };
 

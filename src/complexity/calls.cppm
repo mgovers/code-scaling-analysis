@@ -28,6 +28,7 @@ export module csa.calls;
 
 import csa.polynomial;
 import csa.symbols;
+import csa.ranges;
 import csa.loops;
 
 using namespace clang;
@@ -43,17 +44,21 @@ export class CostModel {
   public:
     virtual Poly cost(Stmt const *s) = 0;
     virtual Poly functionCost(FunctionDecl const *fd) = 0;
+    // the function whose body is being analyzed
+    virtual FunctionDecl const *currentFunction() const = 0;
 
   protected:
     ~CostModel() = default;
 };
 
-export Stmt const *definitionBody(FunctionDecl const *fd) {
+// The declaration of `fd` that has its body (for an instantiation without one: that of the template), or null. The
+// parameters that the body uses are those of this declaration.
+export FunctionDecl const *definition(FunctionDecl const *fd) {
     FunctionDecl const *def = nullptr;
     if (fd->hasBody(def))
-        return def->getBody();
+        return def;
     if (auto const *pattern = fd->getTemplateInstantiationPattern(); pattern && pattern->hasBody(def))
-        return def->getBody();
+        return def;
     return nullptr;
 }
 
@@ -108,7 +113,7 @@ FunctionDecl const *pickOverload(auto const &candidates, std::size_t nargs) {
         if (auto const *ftd = dyn_cast<FunctionTemplateDecl>(nd))
             nd = ftd->getTemplatedDecl();
         auto const *fd = dyn_cast<FunctionDecl>(nd);
-        if (!fd || !arityFits(fd, nargs) || !definitionBody(fd))
+        if (!fd || !arityFits(fd, nargs) || !definition(fd))
             continue;
         if (picked && picked->getCanonicalDecl() != fd->getCanonicalDecl())
             return nullptr;
@@ -173,8 +178,7 @@ bool isNonStandard(Expr const *call) {
 
 export class CallAnalyzer {
   public:
-    CallAnalyzer(ASTContext const &ctx, SymbolPrinter const &symbols, LoopNest const &loops, Overriders overriders,
-                 CostModel &model)
+    CallAnalyzer(ASTContext const &ctx, Symbols &symbols, LoopNest &loops, Overriders overriders, CostModel &model)
         : ctx_(ctx), symbols_(symbols), loops_(loops), overriders_(std::move(overriders)), model_(model) {}
 
     // The cost of `s` if it is a call, including its arguments and the function it calls. This is the only place that
@@ -189,10 +193,11 @@ export class CallAnalyzer {
 
   private:
     ASTContext const &ctx_;
-    SymbolPrinter const &symbols_;
-    LoopNest const &loops_;
+    Symbols &symbols_;
+    LoopNest &loops_;
     Overriders overriders_;
     CostModel &model_;
+    std::map<VarDecl const *, Expr const *> fixedValues_; // see csa::fixedValue
 
     static std::vector<Expr const *> arguments(Expr const *call) {
         if (auto const *ce = dyn_cast<CallExpr>(call))
@@ -236,23 +241,19 @@ export class CallAnalyzer {
     }
 
     Poly algorithmCost(Expr const *call, Expr const *piped) {
-        std::string range = piped ? symbols_.print(piped) : "";
-        for (auto const *a : arguments(call)) {
-            if (!range.empty())
-                break;
-            if (!isa<LambdaExpr>(a->IgnoreParenImpCasts()))
-                range = rangeName(a);
-        }
-        if (range.empty())
-            range = "range";
-        Poly n = Poly::symbol("count(" + range + ")");
+        Poly n = Poly::symbol(Symbol{SizeKind::count, {"range"}}); // unless an argument tells which range it is
+        auto const args = arguments(call);
+        auto const range =
+            std::ranges::find_if(args, [](Expr const *a) { return !isa<LambdaExpr>(a->IgnoreParenImpCasts()); });
+        if (piped || range != args.end())
+            n = loops_.sizeOf(describeRange(piped ? piped : *range), LoopNest::PartRule::element).value;
         Poly perElement = Poly::constant(1);
         for (auto const *a : arguments(call))
             if (auto const *l = dyn_cast<LambdaExpr>(a->IgnoreParenImpCasts()))
                 perElement += model_.cost(l->getBody());
         Poly c = n * perElement;
         if (nlognCalls.contains(calleeName(call)))
-            c = c * Poly::symbol("log(count(" + range + "))");
+            c = c * logarithm(n);
         return c;
     }
 
@@ -271,72 +272,126 @@ export class CallAnalyzer {
         return c;
     }
 
-    // express the cost of `callee` in terms of the arguments of this call
-    Poly substituteArguments(Poly const &calleeCost, FunctionDecl const *callee, CallExpr const *call) const {
-        FunctionDecl const *def = nullptr;
-        callee->hasBody(def) ||
-            (callee->getTemplateInstantiationPattern() && callee->getTemplateInstantiationPattern()->hasBody(def));
+    // Express the cost of `callee` in terms of the arguments of this call. Its other variables mean nothing here: they
+    // get the name of the function in front.
+    Poly substituteArguments(Poly const &calleeCost, FunctionDecl const *callee, CallExpr const *call) {
+        FunctionDecl const *def = definition(callee);
         if (!def)
             return calleeCost;
-        std::map<std::string, Poly> mapping;
+        Arguments arguments;
+        bindArguments(arguments, def, call);
+        bindClosures(arguments, call);
+        return inCallerTerms(calleeCost, def, arguments);
+    }
+
+    using Arguments = std::map<ValueDecl const *, Expr const *>; // by parameter
+
+    Poly inCallerTerms(Poly const &cost, FunctionDecl const *callee, Arguments const &arguments, int depth = 0) {
+        return cost.substitute([&](Symbol const &s) -> std::optional<Poly> {
+            Symbol const size = loops_.closeOverCaller(s);
+            if (!size.variable())
+                return Poly::symbol(size);
+            auto const *variable = symbols_.declaration(*size.variable());
+            auto const *function = owner(variable);
+            if (size.name().length > 0) {
+                if (auto it = arguments.find(variable); it != arguments.end())
+                    if (auto value = argumentSize(size, it->second))
+                        return value;
+                if (function == callee && depth < 8)
+                    if (auto const value = derivedSize(size, variable, callee))
+                        return inCallerTerms(*value, callee, arguments, depth + 1);
+            }
+            // a lambda in an argument of an algorithm is analyzed as a part of the current function
+            auto const *reader = model_.currentFunction();
+            if (function && function != callee && isWithin(function, reader) && !isWithin(reader, function))
+                return Poly::symbol(size);
+            return Poly::symbol(size.withName(symbols_.visibleFrom(reader, size.name())));
+        });
+    }
+
+    // `size`, which depends on the local variable `variable` of `callee`, in terms of what the variable was computed
+    // from; nothing if that is not known, or not something that has a meaning outside of `callee`
+    std::optional<Poly> derivedSize(Symbol const &size, ValueDecl const *variable, FunctionDecl const *callee) {
+        if (size.isLog()) {
+            auto const value = derivedSize(size.withoutLogarithm(), variable, callee);
+            return value ? std::optional(logarithm(*value)) : std::nullopt;
+        }
+        if (auto const *element = symbols_.elementName(*size.variable()))
+            return Poly::symbol(size.withName(size.name().withRoot(*element)));
+        auto const *var = dyn_cast<VarDecl>(variable);
+        if (!var)
+            return std::nullopt;
+        auto [it, isNew] = fixedValues_.try_emplace(var, nullptr);
+        if (isNew)
+            it->second = fixedValue(var, callee->getBody());
+        Expr const *value = it->second;
+        if (!value)
+            return std::nullopt;
+        if (size.kind() != SizeKind::plain || !size.name().isJustVariable()) {
+            if (!isSelection(value))
+                return std::nullopt;
+            return Poly::symbol(size.withName(size.name().withRoot(symbols_.name(value))));
+        }
+        bool known = true;
+        Poly const result = sizeOfValue(value, ctx_, [&](Range const &range) {
+            known = known && isSelection(range.what);
+            return Poly::symbol(Symbol{range.kind, symbols_.name(range.what)});
+        });
+        return known ? std::optional(result) : std::nullopt;
+    }
+
+    static void bindArguments(Arguments &arguments, FunctionDecl const *def, CallExpr const *call) {
         auto const *method = dyn_cast<CXXMethodDecl>(def);
         unsigned const offset =
             isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction() ? 1 : 0;
-        unsigned n = std::min<unsigned>(def->getNumParams(), call->getNumArgs() - offset);
-        for (unsigned i = 0; i < n; ++i) {
-            std::string param = def->getParamDecl(i)->getNameAsString();
-            if (param.empty())
-                continue;
-            Expr const *arg = call->getArg(i + offset)->IgnoreParenImpCasts();
-            if (auto total = loops_.partitionTotal(arg)) {
-                mapping[param] = mapping["count(" + param + ")"] = Poly::symbol(*total);
-                continue;
-            }
-            if (arg->isValueDependent() || !arg->getIntegerConstantExpr(ctx_)) {
-                std::string text = symbols_.print(arg);
-                mapping[param] = Poly::symbol(text);
-                mapping["count(" + param + ")"] = Poly::symbol("count(" + text + ")");
-                mapping["total(" + param + ")"] = Poly::symbol("total(" + text + ")");
-            } else {
-                mapping[param] = Poly::constant(std::max<long>(arg->getIntegerConstantExpr(ctx_)->getSExtValue(), 1));
-            }
-        }
-        return calleeCost.substitute(mapping);
+        for (unsigned i = 0; i < def->getNumParams() && i + offset < call->getNumArgs(); ++i)
+            arguments.emplace(def->getParamDecl(i), call->getArg(i + offset));
     }
 
-    // The container behind a range argument. For iterator arguments (`first = v.begin() + 2`, `v.end()`,
-    // `std::begin(v)`) that is `v`: look through local iterator variables, offsets and begin()/end()/data().
-    std::string rangeName(Expr const *e) const {
-        for (int depth = 0; depth < 8; ++depth) {
-            e = e->IgnoreImplicit()->IgnoreParenImpCasts();
-            if (auto const *construct = dyn_cast<CXXConstructExpr>(e); construct && construct->getNumArgs() == 1) {
-                e = construct->getArg(0); // copy of an iterator
-            } else if (auto const *ref = dyn_cast<DeclRefExpr>(e)) {
-                auto const *var = dyn_cast<VarDecl>(ref->getDecl());
-                if (!var || isa<ParmVarDecl>(var) || !var->hasInit())
-                    break;
-                e = var->getInit();
-            } else if (auto const *bin = dyn_cast<BinaryOperator>(e);
-                       bin && (bin->getOpcode() == BO_Add || bin->getOpcode() == BO_Sub)) {
-                e = bin->getLHS();
-            } else if (auto const *op = dyn_cast<CXXOperatorCallExpr>(e);
-                       op && (op->getOperator() == OO_Plus || op->getOperator() == OO_Minus)) {
-                e = op->getArg(0);
-            } else if (auto const *member = dyn_cast<CXXMemberCallExpr>(e);
-                       member && member->getImplicitObjectArgument() &&
-                       std::set<std::string>{"begin", "end", "cbegin", "cend", "data"}.contains(
-                           member->getMethodDecl()->getNameAsString())) {
-                e = member->getImplicitObjectArgument();
-            } else if (auto const *call = dyn_cast<CallExpr>(e);
-                       call && call->getNumArgs() == 1 && call->getDirectCallee() &&
-                       std::set<std::string>{"begin", "end", "cbegin", "cend", "data"}.contains(
-                           call->getDirectCallee()->getNameAsString())) {
-                e = call->getArg(0);
-            } else {
-                break;
-            }
+    // A closure that is called or passed on here, but was made by another function (`make(values)(n)`, or
+    // `auto job = make(values); job(n)`), refers to the parameters of that function: bind those too.
+    static void bindClosures(Arguments &arguments, CallExpr const *call) {
+        for (auto const *arg : call->arguments()) {
+            Expr const *e = withoutCopies(arg);
+            if (auto const *ref = dyn_cast<DeclRefExpr>(e))
+                if (auto const *var = dyn_cast<VarDecl>(ref->getDecl());
+                    var && !isa<ParmVarDecl>(var) && var->hasInit())
+                    e = withoutCopies(var->getInit());
+            auto const *maker = dyn_cast<CallExpr>(e);
+            auto const *record = maker ? maker->getType()->getAsCXXRecordDecl() : nullptr;
+            if (!record || !record->isLambda() || !maker->getDirectCallee())
+                continue;
+            if (auto const *def = definition(maker->getDirectCallee()))
+                bindArguments(arguments, def, maker);
         }
-        return symbols_.print(e);
+    }
+
+    // `size`, which depends on a parameter, for the argument `arg`; nothing if the argument has no name
+    std::optional<Poly> argumentSize(Symbol const &size, Expr const *arg) {
+        if (size.isLog()) {
+            auto const value = argumentSize(size.withoutLogarithm(), arg);
+            return value ? std::optional(logarithm(*value)) : std::nullopt;
+        }
+        if (auto const *byDefault = dyn_cast<CXXDefaultArgExpr>(arg))
+            arg = byDefault->getExpr();
+        bool const isParameter = size.name().isJustVariable();
+        auto const sizeOf = [&](Range const &range) { return loops_.sizeOf(range, LoopNest::PartRule::element); };
+        if (isParameter && size.kind() == SizeKind::plain)
+            return sizeOfValue(arg, ctx_, [&](Range const &range) { return sizeOf(range).value; });
+
+        Range const range = describeRange(arg);
+        Name const argument = symbols_.name(range.what);
+        if (argument.text.empty())
+            return std::nullopt;
+        if (isParameter && size.kind() == SizeKind::count)
+            return sizeOf(range).value;
+        Name name = size.name().withRoot(argument);
+        auto const part = sizeOf(range).partitionOf;
+        if (part && (size.kind() == SizeKind::plain || size.kind() == SizeKind::count)) // of something in the element
+            return Poly::symbol(Symbol{SizeKind::part, std::move(name), part});
+        if (part && size.kind() == SizeKind::total && !size.openOver()) // all of this part: summed over the parts
+            return Poly::symbol(Symbol{SizeKind::total, std::move(name), part});
+        return Poly::symbol(size.withName(std::move(name)));
     }
 };
 

@@ -1,0 +1,197 @@
+// SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What an expression ranges over: the container behind a range or iterator, and the sizes in a loop bound. This is
+// about the expression only; what a size amounts to inside enclosing loops is up to csa.loops.
+module;
+
+#include "clang/AST/ASTContext.h"
+#include "clang/AST/Decl.h"
+#include "clang/AST/DeclTemplate.h"
+#include "clang/AST/Expr.h"
+#include "clang/AST/ExprCXX.h"
+#include "clang/AST/Stmt.h"
+
+#include <algorithm>
+#include <initializer_list>
+#include <optional>
+#include <string>
+#include <utility>
+
+export module csa.ranges;
+
+import csa.polynomial;
+import csa.symbols;
+
+using namespace clang;
+
+namespace csa {
+
+// something with a size: the elements of a container (count), or a number (plain)
+export struct Range {
+    SizeKind kind;
+    Expr const *what;
+};
+
+// what `e` is a copy or implicit conversion of; an object that is constructed explicitly (`IdxRange{3}`) is itself
+export Expr const *withoutCopies(Expr const *e) {
+    e = e->IgnoreImplicit()->IgnoreParenImpCasts();
+    while (auto const *construct = dyn_cast<CXXConstructExpr>(e)) {
+        if (construct->getNumArgs() != 1 || isa<CXXTemporaryObjectExpr>(construct))
+            break;
+        e = construct->getArg(0)->IgnoreImplicit()->IgnoreParenImpCasts();
+    }
+    return e;
+}
+
+// `v` in `v.f()` or `f(v)`, if the name of f is one of `names`. Also if the call is dependent (inside a template).
+Expr const *subjectOf(Expr const *e, std::initializer_list<char const *> names) {
+    auto const *call = dyn_cast<CallExpr>(e);
+    if (!call || isa<CXXOperatorCallExpr>(call))
+        return nullptr;
+    auto isNamed = [&](DeclarationName name) { return std::ranges::contains(names, name.getAsString()); };
+    Expr const *callee = call->getCallee()->IgnoreParenImpCasts();
+    if (call->getNumArgs() == 0) {
+        if (auto const *m = dyn_cast<MemberExpr>(callee))
+            return isNamed(m->getMemberDecl()->getDeclName()) ? m->getBase() : nullptr;
+        if (auto const *m = dyn_cast<CXXDependentScopeMemberExpr>(callee))
+            return isNamed(m->getMember()) && !m->isImplicitAccess() ? m->getBase() : nullptr;
+    } else if (call->getNumArgs() == 1) {
+        if (auto const *f = dyn_cast<DeclRefExpr>(callee))
+            return isNamed(f->getDecl()->getDeclName()) ? call->getArg(0) : nullptr;
+        if (auto const *f = dyn_cast<UnresolvedLookupExpr>(callee))
+            return isNamed(f->getName()) ? call->getArg(0) : nullptr;
+    }
+    return nullptr;
+}
+
+namespace {
+
+bool isCompileTimeConstant(Expr const *e) {
+    auto const *ref = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts());
+    if (!ref)
+        return false;
+    if (isa<NonTypeTemplateParmDecl>(ref->getDecl()))
+        return true;
+    auto const *var = dyn_cast<VarDecl>(ref->getDecl());
+    return var && var->isConstexpr();
+}
+
+// `it` in `it + n` and `it - n`
+Expr const *offsetFrom(Expr const *e) {
+    if (auto const *bin = dyn_cast<BinaryOperator>(e); bin && bin->isAdditiveOp())
+        return bin->getLHS();
+    if (auto const *op = dyn_cast<CXXOperatorCallExpr>(e);
+        op && op->getNumArgs() == 2 && (op->getOperator() == OO_Plus || op->getOperator() == OO_Minus))
+        return op->getArg(0);
+    return nullptr;
+}
+
+// The container that `e` is an iterator of, or null: look through local iterator variables, offsets and
+// begin()/end()/data() (`first = v.begin() + 2`, `v.end()`, `std::begin(v)`).
+Expr const *iteratedContainer(Expr const *e, int depth = 0) {
+    if (depth > 8)
+        return nullptr;
+    e = withoutCopies(e);
+    if (auto const *base = offsetFrom(e))
+        return iteratedContainer(base, depth + 1);
+    if (auto const *container = subjectOf(e, {"begin", "end", "cbegin", "cend", "data"}))
+        return withoutCopies(container);
+    if (auto const *ref = dyn_cast<DeclRefExpr>(e))
+        if (auto const *var = dyn_cast<VarDecl>(ref->getDecl()); var && !isa<ParmVarDecl>(var) && var->hasInit())
+            return iteratedContainer(var->getInit(), depth + 1);
+    return nullptr;
+}
+
+} // namespace
+
+// What a range, or an iterator into one, ranges over. A local container is itself, not what it was initialized with.
+export Range describeRange(Expr const *e) {
+    if (auto const *container = iteratedContainer(e))
+        return {SizeKind::count, container};
+    e = withoutCopies(e);
+    while (auto const *base = offsetFrom(e)) // a pointer that is not known to point into a container
+        e = withoutCopies(base);
+    return {SizeKind::count, e};
+}
+
+// The value of a constant as a number of iterations: at least 1. A compile-time constant that cannot be evaluated yet
+// (template parameter, constexpr member of a template) does not scale with the input, so it is 1 as well.
+export std::optional<long> constantSize(Expr const *e, ASTContext const &ctx) {
+    if (!e->isValueDependent())
+        if (auto const value = e->getIntegerConstantExpr(ctx))
+            return std::max<long>(value->getSExtValue(), 1);
+    return isCompileTimeConstant(e) ? std::optional<long>(1) : std::nullopt;
+}
+
+// The size of a bound or an argument, up to a constant offset: an arithmetic expression becomes a polynomial, in which
+// `sizeOf` gives the size of everything that is not arithmetic. A difference is at most what is subtracted from.
+export template <class SizeOf> Poly sizeOfValue(Expr const *e, ASTContext const &ctx, SizeOf const &sizeOf) {
+    e = e->IgnoreParenImpCasts();
+    if (auto const constant = constantSize(e, ctx))
+        return Poly::constant(*constant);
+    if (auto const *cast = dyn_cast<ExplicitCastExpr>(e);
+        cast && (cast->isTypeDependent() || cast->getType()->isIntegralOrEnumerationType()))
+        if (auto const *from = cast->getSubExpr(); from->isTypeDependent() || from->getType()->isArithmeticType())
+            return sizeOfValue(from, ctx, sizeOf);
+    if (auto const *bin = dyn_cast<BinaryOperator>(e); bin && !bin->getLHS()->getType()->isPointerType()) {
+        auto isConstant = [&](Expr const *operand) {
+            return constantSize(operand->IgnoreParenImpCasts(), ctx).has_value();
+        };
+        auto size = [&](Expr const *operand) { return sizeOfValue(operand, ctx, sizeOf); };
+        switch (bin->getOpcode()) {
+        case BO_Add:
+            if (isConstant(bin->getLHS()))
+                return size(bin->getRHS());
+            if (isConstant(bin->getRHS()))
+                return size(bin->getLHS());
+            return size(bin->getLHS()) + size(bin->getRHS());
+        case BO_Sub:
+            return size(bin->getLHS());
+        case BO_Mul:
+            return size(bin->getLHS()) * size(bin->getRHS());
+        case BO_Div:
+            if (isConstant(bin->getRHS()))
+                return size(bin->getLHS());
+            break;
+        default:
+            break;
+        }
+    }
+    if (auto const *container = subjectOf(e, {"size", "ssize", "length"}))
+        return sizeOf(Range{SizeKind::count, container->IgnoreParenImpCasts()});
+    return sizeOf(Range{SizeKind::plain, e});
+}
+
+namespace {
+
+// whether every use of `variable` in `s` only reads its value
+bool isOnlyRead(Stmt const *s, VarDecl const *variable) {
+    if (!s)
+        return true;
+    auto isVariable = [&](Stmt const *e) {
+        auto const *ref = dyn_cast<DeclRefExpr>(e);
+        return ref && ref->getDecl() == variable;
+    };
+    if (auto const *cast = dyn_cast<ImplicitCastExpr>(s);
+        cast && cast->getCastKind() == CK_LValueToRValue && isVariable(cast->getSubExpr()->IgnoreParens()))
+        return true;
+    return !isVariable(s) &&
+           std::ranges::all_of(s->children(), [&](Stmt const *child) { return isOnlyRead(child, variable); });
+}
+
+} // namespace
+
+// The expression that a local variable has the value of, or refers to, as long as it exists: its initializer, unless
+// the variable may change in `body`, the body of its function.
+export Expr const *fixedValue(VarDecl const *variable, Stmt const *body) {
+    if (isa<ParmVarDecl>(variable) || variable->isCXXForRangeDecl() || !variable->hasInit())
+        return nullptr;
+    QualType const type = variable->getType();
+    bool const fixed = type->isReferenceType() || type.isConstQualified() ||
+                       (type->isIntegralOrEnumerationType() && isOnlyRead(body, variable));
+    return fixed ? withoutCopies(variable->getInit()) : nullptr;
+}
+
+} // namespace csa
