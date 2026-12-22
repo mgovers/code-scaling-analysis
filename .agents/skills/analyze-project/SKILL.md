@@ -11,7 +11,9 @@ description: Run csa-complexity on another C++ code base and read the results cr
 1. **Leave the code as it is.** Put a checkout in `tmp/` if you need one, and do not modify it. Its build needs to be
    configured only to get compiler flags; do not configure or build code that the user does not trust.
 2. **Find the compiler flags.** With a `compile_commands.json` (CMake: `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`), pass its
-   directory with `-p`. Otherwise give the flags after `--`: the language standard, include paths and macros.
+   directory with `-p`. Otherwise give the flags after `--`: the language standard, include paths and macros. Use `-I` for
+   libraries whose cost should count: most functions from a directory given with `-isystem` cost O(1) without any sign of it.
+   CMake uses `-isystem` for the libraries that it finds, so check for it in a `compile_commands.json`.
 3. **Check that the code parses.** Run without `--hide-diagnostics` first. Missing headers make function bodies disappear,
    and the results then look better than they are. Fix the flags until the errors that matter are gone.
 4. **Start with one file,** then widen the scope. `--path-filter=<part of the path>` also reports functions from headers.

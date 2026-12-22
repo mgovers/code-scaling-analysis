@@ -13,8 +13,9 @@ description: Compare the results of two versions of csa-complexity on the same c
 2. **Choose the input:** all files in `tests/cases/`, and at least one larger code base. See the `analyze-project` skill for
    how to run the tool on one.
 3. **Run both on the same input files, by the same path,** because the output contains absolute paths, and with the same
-   options: `<build>/src/complexity/csa-complexity --json --hide-diagnostics <files> -- -std=c++23 > new.json`. Run them one after the other if memory is short. Run
-   one version twice if you are not sure that its output is stable.
+   options: `<build>/src/complexity/csa-complexity --json --hide-diagnostics <files> -- -std=c++23 > new.json`. Compare
+   the compiler flags literally: `-I` and `-isystem` give different results. Run them one after the other if memory is
+   short. Run one version twice if you are not sure that its output is stable.
 4. **For a refactoring,** the files must be identical. Stop here if they are.
 5. **Otherwise, match the entries** by function, file and line. List what appeared, what disappeared, and what changed in
    `cost`, `big_o`, `class` or `recursive`.
