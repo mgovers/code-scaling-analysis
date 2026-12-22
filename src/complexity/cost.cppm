@@ -12,8 +12,6 @@ module;
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/Basic/SourceManager.h"
-#include "clang/UnifiedSymbolResolution/USRGeneration.h"
-#include "llvm/ADT/SmallString.h"
 
 #include <map>
 #include <set>
@@ -72,7 +70,6 @@ export class CostAnalyzer final : private CostEvaluator {
         FunctionSummary &result = it->second; // stays where it is when others are added
         if (isNew) {
             auto const *def = definition(fd);
-            result.id = idOf(fd);
             if (def)
                 for (auto const *param : def->parameters())
                     result.params.push_back(symbols_.name(param).variable);
@@ -100,12 +97,6 @@ export class CostAnalyzer final : private CostEvaluator {
             visits_.back().notCounted.insert_range(result.notCounted);
         }
         return result;
-    }
-
-    static std::string idOf(FunctionDecl const *fd) {
-        llvm::SmallString<128> usr;
-        bool const failed = index::generateUSRForDecl(fd, usr);
-        return failed ? fd->getQualifiedNameAsString() : std::string(usr);
     }
 
     Poly cost(Stmt const *s) override {
