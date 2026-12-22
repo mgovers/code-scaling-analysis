@@ -119,7 +119,7 @@ std::string simplifyTypes(std::string text) {
                 arg = shortTypeName(type);
                 if (from > 0 && text[from - 1] == '*') // dereferenced downcast pointer: the object itself
                     --from;
-            } else if (from > 0 && text[from - 1] == '*' && arg.starts_with("&")) {
+            } else if (from > 0 && text[from - 1] == '*' && arg.starts_with('&')) {
                 --from; // *static_cast<T *>(&x) is x
                 arg.erase(0, 1);
             }
@@ -301,7 +301,7 @@ export std::string sourceName(FunctionDecl const *fd) {
         std::string scope = ownName(around);
         if (scope.empty())
             scope = isa<NamespaceDecl>(around) ? "(anonymous namespace)" : "(anonymous class)";
-        name = scope + "::" + name;
+        name.insert(0, scope + "::");
     }
     return name;
 }
@@ -348,7 +348,7 @@ export std::string qualifiedName(NamedDecl const *decl, ASTContext const &ctx, C
         if (auto const *space = dyn_cast<NamespaceDecl>(around); space && space->isInline())
             continue;
         if (std::string const scope = ownName(around); !scope.empty())
-            name = scope + "::" + name;
+            name.insert(0, scope + "::");
     }
     return name;
 }

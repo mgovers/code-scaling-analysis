@@ -913,7 +913,7 @@ export class CallAnalyzer {
         for (auto const *parameter : method->parameters())
             if (QualType const type = parameter->getType(); !type->isIntegerType() && !Library::isPlainRange(type))
                 return std::nullopt;
-        Poly const given = givenText(method, args);
+        Poly given = givenText(method, args);
         if (stringAdditions.contains(name))
             return given;
         Poly const each = isSearch && !given.terms.empty() ? given : Poly::constant(1);

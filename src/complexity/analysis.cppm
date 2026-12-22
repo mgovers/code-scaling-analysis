@@ -84,7 +84,7 @@ export struct Result {
     std::string source;     // the name as in the source code: the same for all instances of a template
     std::string parameters; // their types
     std::string file;
-    unsigned line;
+    unsigned line = 0;
     Poly cost;                   // as printed
     std::vector<Monomial> terms; // Those in `O(...)`. Here, two loops on lines with the same number are not the same.
     std::map<PlaceId, std::string> places; // of the symbols in `terms`: `<file>:<line>:<column>`
@@ -165,7 +165,7 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
         Result r;
         r.name = fd->getQualifiedNameAsString();
         if (auto const *args = fd->getTemplateSpecializationArgs()) {
-            r.name += "<";
+            r.name += '<';
             llvm::raw_string_ostream os(r.name);
             for (unsigned i = 0; i < args->size(); ++i) {
                 if (i)
