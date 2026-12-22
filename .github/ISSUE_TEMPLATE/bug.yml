@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+#
+# SPDX-License-Identifier: MPL-2.0
+
+name: Crash, hang or other bug
+description: Something else than a wrong complexity
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If input that you do not control can make the tool run a program, load code or write a file, do not report it here
+        but as described in SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      description: The command and the smallest input. Only post code that you may share.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version and system
+      description: The commit of the tool, the output of `csa-complexity --version`, and the operating system

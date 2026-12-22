@@ -1,3 +1,6 @@
 tmp/
 .venv/
-.claude/
+CMakeUserPresets.json
+# of the agent configuration, only the shared skills are tracked
+.claude/*
+!.claude/skills/

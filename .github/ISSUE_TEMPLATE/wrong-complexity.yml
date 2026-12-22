@@ -1,0 +1,52 @@
+# SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+#
+# SPDX-License-Identifier: MPL-2.0
+
+name: Wrong complexity
+description: The tool reports a complexity that is not correct
+labels: [accuracy]
+body:
+  - type: textarea
+    id: code
+    attributes:
+      label: Code
+      description: The smallest function that shows the problem, with its includes. Only post code that you may share.
+      render: cpp
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      placeholder: csa-complexity file.cpp -- -std=c++23
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What the tool reports
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What it should report, and why
+      description: For example, how often the innermost statement runs, in terms of the inputs.
+    validations:
+      required: true
+  - type: dropdown
+    id: direction
+    attributes:
+      label: The reported complexity is
+      options:
+        - too low
+        - too high
+        - right, but unclear or badly named
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The commit of the tool, and the output of `csa-complexity --version`

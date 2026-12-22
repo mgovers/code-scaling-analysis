@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+#
+# SPDX-License-Identifier: MPL-2.0
+
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hooks:
+    name: Formatting and licenses
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --frozen
+      - run: uv run --frozen pre-commit run --all-files --show-diff-on-failure
+
+  build:
+    name: Build and test
+    runs-on: ubuntu-latest
+    # for a libstdc++ and packages of LLVM that are recent enough
+    container: ubuntu:26.04
+    timeout-minutes: 45
+    env:
+      LLVM_VERSION: "23"
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install LLVM and the C++ standard library
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git g++-15
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/llvm.asc
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/resolute/ llvm-toolchain-resolute-$LLVM_VERSION main" \
+              > /etc/apt/sources.list.d/llvm.list
+          apt-get update
+          apt-get install -y --no-install-recommends "clang-$LLVM_VERSION" "clang-tools-$LLVM_VERSION" \
+              "llvm-$LLVM_VERSION-dev" "libclang-$LLVM_VERSION-dev" "libclang-cpp$LLVM_VERSION-dev"
+          echo "/usr/lib/llvm-$LLVM_VERSION/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --frozen
+      - run: uv run --frozen cmake --preset default
+      - run: uv run --frozen cmake --build --preset default --parallel 2
+      - run: uv run --frozen ctest --preset default

@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+#
+# SPDX-License-Identifier: MPL-2.0
+
+name: Idea
+description: Suggest something that the tool should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to find out about your code?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could the tool help?
+      description: If you can, add a small example with the output you would like to see.

@@ -1,0 +1,94 @@
+<!--
+SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+
+SPDX-License-Identifier: MPL-2.0
+-->
+
+# Contributing
+
+Thank you for helping to improve `csa-complexity`. The [README](README.md) explains what the tool does and how to read its
+results. This file explains how to change it.
+
+## Set up, build and test
+
+You need:
+
+- [uv](https://docs.astral.sh/uv/), which provides CMake, Ninja, the formatters and pre-commit;
+- LLVM and Clang 23 with development files, with `clang++` on your `PATH`;
+- a recent C++ standard library. The tool is developed with libstdc++ 15; older ones are not tested.
+
+```bash
+uv sync
+uv run pre-commit install
+uv run cmake --preset default
+uv run cmake --build --preset default
+uv run ctest --preset default
+```
+
+The presets build with `clang++`, also when the default compiler of your system is another one. If CMake finds the wrong
+LLVM, add `-DLLVM_DIR=$(llvm-config --cmakedir) -DClang_DIR=$(llvm-config --libdir)/cmake/clang`. The `release` preset
+builds a faster tool, for large inputs. Linking and analyzing take a lot of memory: limit the build with `--parallel 2` if
+yours is short.
+
+Put temporary files in `tmp/`, which git ignores.
+
+## What a correct result is
+
+- **Too low is the worst error.** A result is meant as an upper bound on how the cost grows. A result that is too high is
+  imprecise; one that is too low is misleading.
+- **Do not guess.** If the analysis cannot derive something, the result has to show that. It must not silently count as
+  constant. The code does not do this everywhere yet; do not add new places where it fails to.
+- **Derive first, hint second.** Prefer an analysis that derives a cost from the code. Hints such as `--bound` are for facts
+  that are not in the code, for example what is known about the input.
+- **No special cases for one project.** Code in `src/` must not depend on the names or habits of a particular code base that
+  the tool is used on. Knowledge about the standard library is fine.
+
+## Tests
+
+Every change in behavior needs a test case in `tests/cases/<name>/<name>.cpp`. The
+[README](README.md#tests) describes the format.
+
+- **Work out the expected answer by hand,** from the code in the case, and explain it in a comment if it is not obvious.
+  Never copy what the tool prints: that only tests that the tool does what it does.
+- **Write down known gaps** as `// XFAIL:` with the correct answer. A test fails as soon as the tool gives that answer, and
+  the line then becomes a `// CHECK:`.
+- **Add a control:** a similar function for which the result must not change. For a function that became cheaper, add one
+  that looks alike but is not cheap.
+- **Keep cases small and self-contained.** Reduce them from real code; do not copy code with another license.
+- Keep each expectation on a line of its own, with an empty comment line or code around the list. The formatter can merge
+  it into running text otherwise, and then it is not checked.
+
+## When results change
+
+Compare the results before and after your change, on the test cases and on at least one larger code base. Explain in the
+pull request every *kind* of difference. Look first at results that became lower, and check those against the source. A
+difference that you cannot explain is a bug.
+
+## Structure of the code
+
+The modules in `src/complexity/` depend on each other in one direction only. Each one imports only modules above it:
+
+| module | responsible for |
+|---|---|
+| `csa.polynomial` | symbolic costs; does not know about Clang |
+| `csa.symbols` | names of sizes |
+| `csa.summary` | what is known about a function, without reference to the AST |
+| `csa.ranges` | what an expression ranges over |
+| `csa.loops` | how often loops run, and partitions |
+| `csa.calls` | which function is called, and what a call costs |
+| `csa.cost` | the recursion over statements and functions |
+| `csa.flags` | which compiler flags are passed on; stands on its own |
+| `csa.analysis` | running Clang and collecting the results |
+
+Keep the exported interfaces small, and put a decision in one place: if two modules need the same answer, they should ask
+the same function.
+
+## Commits and pull requests
+
+- One topic per commit, with a message that says what changes and why. Separate restructuring from changes in behavior.
+- The tests and `uv run pre-commit run --all-files` pass. The hooks may reformat files; add them again and commit once more.
+- Every file has a copyright and license header ([REUSE](https://reuse.software/)). Contributions are licensed under the
+  [MPL-2.0](LICENSE).
+- You may use AI tools. You are responsible for what you submit: understand it, and check the claims in it.
+
+Report security problems as described in [SECURITY.md](SECURITY.md), not in a public issue.

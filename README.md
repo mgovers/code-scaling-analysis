@@ -19,15 +19,18 @@ uv sync
 uv run pre-commit install
 ```
 
-Building needs an LLVM/Clang installation with development files. Build with its Clang as well, also when the default
-compiler of the system is another one, such as GCC:
+Building needs an LLVM/Clang installation with development files, with its `clang++` on the `PATH`. The preset builds with
+that, also when the default compiler of the system is another one, such as GCC:
 
 ```bash
-uv run cmake -S . -B tmp/build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS=$(which clang-scan-deps) -DLLVM_DIR=$(llvm-config --cmakedir) -DClang_DIR=$(llvm-config --libdir)/cmake/clang
-uv run cmake --build tmp/build --target analyze_cases
+uv run cmake --preset default
+uv run cmake --build --preset default --target analyze_cases
 # or directly, with `--path-filter` to include functions from headers:
 tmp/build/src/complexity/csa-complexity --json file.cpp -- -std=c++23 -Iinclude
 ```
+
+If CMake finds the wrong LLVM, add `-DLLVM_DIR=$(llvm-config --cmakedir) -DClang_DIR=$(llvm-config --libdir)/cmake/clang`.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to change the tool, and [SECURITY.md](SECURITY.md) for which input it trusts.
 
 The exit status is 0 if every source file was analyzed, also if it has compile errors; 1 if a file was not analyzed, for
 example because it, or the directory of its compile command, does not exist (stderr names it, the other files are still reported); and 2 for invalid options.
@@ -166,5 +169,5 @@ silently. A new directory in `tests/cases` is picked up by itself. A case that n
 others with `// OPTION: source=<file>`.
 
 ```bash
-uv run ctest --test-dir tmp/build --output-on-failure
+uv run ctest --preset default
 ```
