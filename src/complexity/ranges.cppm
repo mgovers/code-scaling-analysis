@@ -364,6 +364,39 @@ template <class SizeOf> class ValueSize {
 
     Poly size(Expr const *e) const {
         e = e->IgnoreParenImpCasts();
+        if (auto const it = sizes_.find(e); it != sizes_.end())
+            return it->second;
+        Poly result = computeSize(e);
+        sizes_.insert_or_assign(e, result);
+        return result;
+    }
+
+    // the size of `e` or `-e`, whichever is larger
+    Poly sizeOfEither(Expr const *e) const {
+        signs_.addNegated(e);
+        auto const other = negative(e);
+        return other ? size(e) + *other : size(e);
+    }
+
+  private:
+    // the size of `-e`, see negative
+    struct Negative {
+        std::optional<Poly> size;
+        bool hasNoName; // it depends on something that only has a description
+    };
+
+    ASTContext const &ctx_;
+    SizeOf const &sizeOf_;
+    Signs &signs_;
+    mutable int depth_ = 0;          // of initializers of variables
+    mutable bool hasNoName_ = false; // see Negative, for what is being computed
+    // What is known already: without this, the time doubles with every level of an expression, and is multiplied by the
+    // number of times that a variable is used with every variable that is computed from another one.
+    mutable std::map<Expr const *, Poly> sizes_;
+    mutable std::map<std::pair<Expr const *, bool>, Negative> negatives_; // the bool: inside an initializer
+    mutable std::map<VarDecl const *, std::optional<Poly>> initial_;      // for -v, by the initializer of v
+
+    Poly computeSize(Expr const *e) const {
         if (auto const constant = constantSize(e, ctx_))
             return Poly::constant(*constant);
         if (auto const *value = sameValue(e))
@@ -396,10 +429,11 @@ template <class SizeOf> class ValueSize {
                     return sizeOfNegative(rhs);
                 if (isNegativeConstant(rhs))
                     return sizeOfNegative(lhs);
-                Poly const product = size(lhs) * size(rhs);
                 auto const minusLhs = negative(lhs);
                 auto const minusRhs = negative(rhs);
-                return minusLhs && minusRhs ? product + *minusLhs * *minusRhs : product;
+                auto const both = minusLhs && minusRhs ? product(*minusLhs, *minusRhs) : Poly{};
+                auto const result = product(size(lhs), size(rhs));
+                return result && both ? *result + *both : sizeOf_(Range{SizeKind::plain, e});
             }
             case BO_Div:
                 if (isConstant(rhs))
@@ -415,20 +449,6 @@ template <class SizeOf> class ValueSize {
             return sizeOf_(Range{SizeKind::count, container->IgnoreParenImpCasts()});
         return sizeOf_(Range{SizeKind::plain, e});
     }
-
-    // the size of `e` or `-e`, whichever is larger
-    Poly sizeOfEither(Expr const *e) const {
-        signs_.addNegated(e);
-        auto const other = negative(e);
-        return other ? size(e) + *other : size(e);
-    }
-
-  private:
-    ASTContext const &ctx_;
-    SizeOf const &sizeOf_;
-    Signs &signs_;
-    mutable int depth_ = 0;          // of initializers of variables
-    mutable bool hasNoName_ = false; // whether one of them depends on something that only has a description
 
     bool isConstant(Expr const *e) const { return constantSize(e->IgnoreParenImpCasts(), ctx_).has_value(); }
 
@@ -462,6 +482,12 @@ template <class SizeOf> class ValueSize {
             return *std::move(value);
         signs_.addNegated(e);
         return size(e);
+    }
+
+    // nothing if it is too long to write out
+    static std::optional<Poly> product(Poly const &a, Poly const &b) {
+        bool const isShort = a.terms.size() <= 1 || b.terms.size() <= 1 || (a.isSmall(2) && b.isSmall(2));
+        return isShort ? std::optional(a * b) : std::nullopt;
     }
 
     static std::optional<Poly> sum(std::optional<Poly> const &a, std::optional<Poly> const &b) {
@@ -578,13 +604,18 @@ template <class SizeOf> class ValueSize {
             return std::nullopt;
         if (!variable->hasInit())
             return change == Signs::Change::none ? std::nullopt : std::optional(kept());
-        if (depth_ > 8)
+        if (depth_ > 64)
             return kept();
+        if (auto const it = initial_.find(variable); it != initial_.end())
+            return it->second;
         ++depth_;
         bool const outer = std::exchange(hasNoName_, false);
         auto result = negative(initializer(variable));
         --depth_;
-        return std::exchange(hasNoName_, outer) ? kept() : result;
+        if (std::exchange(hasNoName_, outer) || (result && !result->isSmall()))
+            result = kept();
+        initial_.insert_or_assign(variable, result);
+        return result;
     }
 
     // `v` for `*it`, if `it` is an iterator of `v`, or null
@@ -597,6 +628,18 @@ template <class SizeOf> class ValueSize {
     // negative of `lo - hi`, and nothing for that of a parameter `n`.
     std::optional<Poly> negative(Expr const *e) const {
         e = e->IgnoreParenImpCasts();
+        std::pair const key{e, depth_ > 0};
+        auto it = negatives_.find(key);
+        if (it == negatives_.end()) {
+            bool const outer = std::exchange(hasNoName_, false);
+            auto result = computeNegative(e);
+            it = negatives_.insert_or_assign(key, Negative{std::move(result), std::exchange(hasNoName_, outer)}).first;
+        }
+        hasNoName_ = hasNoName_ || it->second.hasNoName;
+        return it->second.size;
+    }
+
+    std::optional<Poly> computeNegative(Expr const *e) const {
         if (isConstant(e))
             return std::nullopt;
         if (auto const *value = sameValue(e))
@@ -620,8 +663,11 @@ template <class SizeOf> class ValueSize {
                 return size(lhs);
             auto const minusLhs = negative(lhs);
             auto const minusRhs = negative(rhs);
-            return sum(minusLhs ? std::optional(*minusLhs * size(rhs)) : std::nullopt,
-                       minusRhs ? std::optional(size(lhs) * *minusRhs) : std::nullopt);
+            auto const left = minusLhs ? product(*minusLhs, size(rhs)) : Poly{};
+            auto const right = minusRhs ? product(size(lhs), *minusRhs) : Poly{};
+            if (!minusLhs && !minusRhs)
+                return std::nullopt;
+            return left && right ? *left + *right : sizeOf_(Range{SizeKind::plain, e});
         }
         case BO_Div:
             if (isConstant(rhs))

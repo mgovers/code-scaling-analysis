@@ -397,9 +397,14 @@ export class CallAnalyzer {
     struct Bindings {
         Arguments arguments;
         std::set<FunctionDecl const *> open; // the functions whose variables a later caller may know, see bindClosures
+        // what is known already: see derivedSize, and that in terms of the caller, by how many others it is used
+        // through
+        std::map<Symbol, std::optional<Poly>> values = {};
+        std::map<std::pair<Symbol, int>, std::optional<Poly>> derived = {};
     };
 
-    Poly inCallerTerms(Poly const &cost, FunctionDecl const *callee, Bindings const &bindings, int depth = 0) {
+    Poly inCallerTerms(Poly const &cost, FunctionDecl const *callee, Bindings &bindings, int depth = 0) {
+        int const degree = degreeInLocals(cost, bindings);
         return cost.substitute([&](Symbol const &s) -> std::optional<Poly> {
             Symbol const size = loops_.closeOverCaller(s);
             if (!size.variable())
@@ -411,9 +416,18 @@ export class CallAnalyzer {
                 if (it != bindings.arguments.end() && !isChanged(size, variable))
                     if (auto value = argumentsSize(size, it->second))
                         return value;
-                if (function && isWithin(function, callee) && depth < 8)
-                    if (auto const value = derivedSize(size, variable, callee))
-                        return inCallerTerms(*value, callee, bindings, depth + 1);
+                if (function && isWithin(function, callee) && depth < 8) {
+                    auto const [known, isNew] = bindings.derived.try_emplace({size, depth});
+                    if (isNew) {
+                        auto value = bindings.values.find(size);
+                        if (value == bindings.values.end())
+                            value = bindings.values.emplace(size, derivedSize(size, variable, callee)).first;
+                        if (value->second)
+                            known->second = inCallerTerms(*value->second, callee, bindings, depth + 1);
+                    }
+                    if (known->second && known->second->isSmall(degree))
+                        return known->second;
+                }
             }
             auto const *reader = evaluator_.currentFunction();
             bool const isAround = function && isWithin(reader, function);
@@ -426,6 +440,19 @@ export class CallAnalyzer {
                 name.variable = symbols_.inUnknownCall(*name.variable); // later callers do not know its value either
             return Poly::symbol(size.withName(std::move(name)));
         });
+    }
+
+    // how many local variables are multiplied in `cost`, at most
+    static int degreeInLocals(Poly const &cost, Bindings const &bindings) {
+        int result = 1;
+        for (auto const &[monomial, coefficient] : cost.terms) {
+            int degree = 0;
+            for (auto const &[size, exponent] : monomial)
+                if (size.variable() && !bindings.arguments.contains(*size.variable()))
+                    degree += exponent;
+            result = std::max(result, degree);
+        }
+        return result;
     }
 
     // whether `size`, which depends on `variable`, may differ from its first value when the function uses it
