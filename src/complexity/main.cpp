@@ -7,6 +7,7 @@
 // was not; 2 for invalid options.
 
 #include "clang/Tooling/CommonOptionsParser.h"
+#include "clang/Tooling/CompilationDatabase.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -72,8 +73,18 @@ std::string jsonEscape(std::string const &s) {
 
 int main(int argc, char const **argv) {
     // Flags after `--` replace the compilation database. The user typed them, like the command itself, so nothing is
-    // gained by dropping any. The parser removes them from argv.
+    // gained by dropping any. But if they do not compile anything (`-E`, `-x nonsense`), the parser below silently
+    // searches the analyzed code for a database instead, which must not be trusted: so read them here first, like it
+    // does.
     bool const typedFlags = std::ranges::contains(argv, argv + argc, std::string_view("--"));
+    if (typedFlags) {
+        int count = argc; // the parser needs argc as it is
+        std::string error;
+        if (!tooling::FixedCompilationDatabase::loadFromCommandLine(count, argv, error)) {
+            llvm::errs() << "csa-complexity: the compiler flags after -- do not compile a file\n" << error;
+            return 2;
+        }
+    }
     auto parser = tooling::CommonOptionsParser::create(argc, argv, category);
     if (!parser) {
         llvm::errs() << parser.takeError();

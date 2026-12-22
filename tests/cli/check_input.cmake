@@ -86,12 +86,33 @@ foreach(database IN ITEMS flags commands)
     file(REMOVE "${MARKER}")
 endforeach()
 
-# flags after `--` are the user's own: all of them are passed on
-run(0 flags/a.cpp -- ${run_tool})
-if(NOT EXISTS "${MARKER}")
-    message(FATAL_ERROR "a flag after -- was not passed on")
-endif()
-file(REMOVE "${MARKER}")
+# flags after `--` are the user's own: all of them are passed on. This one is not on the list, and affects parsing.
+file(WRITE "${WORK_DIR}/typed.cpp" "#ifdef TYPED\nvoid typed() {}\n#endif\n")
+run(0 typed.cpp -- -Xclang -DTYPED)
+expect("${out}" "typed.cpp:2: typed")
+
+# Flags after `--` that compile nothing make Clang search for a database instead: it must not get their trust.
+foreach(
+    typed
+    IN
+    ITEMS
+        "-x;nonsense"
+        "-E"
+        "-M"
+        "-MM"
+        "--help"
+        "--version"
+        "-dumpversion"
+        "-print-search-dirs"
+)
+    foreach(database IN ITEMS flags commands)
+        run(2 ${database}/a.cpp -- ${typed})
+        if(EXISTS "${MARKER}")
+            message(FATAL_ERROR "-- ${typed}: ${database} was trusted")
+        endif()
+        expect("${err}" "the compiler flags after -- do not compile a file")
+    endforeach()
+endforeach()
 
 # --- a configuration file next to the compiler that the database names
 file(WRITE "${WORK_DIR}/config/a.cpp" "void f() {}\n")
