@@ -19,4 +19,9 @@ structure of the code. The [README](README.md) explains the notation of the resu
 - **Limit resources.** Analyzing a large code base can take several gigabytes of memory. Run one such analysis at a time,
   and put a time limit on experiments that may not finish.
 
-Skills for recurring tasks are in `.claude/skills/`. They are plain Markdown and can be followed by any agent or person.
+Skills for recurring tasks are in `.agents/skills/`, one directory each with a `SKILL.md`. They are plain Markdown without
+anything specific to one agent, so a person can follow them as well. Agents that do not find them there by themselves can be
+told to read the file.
+
+`.claude/skills/` only has links to them, and `CLAUDE.md` only imports this file. Edit the originals. For an agent that looks
+elsewhere, add links in the same way instead of copies.

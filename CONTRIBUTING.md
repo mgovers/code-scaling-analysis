@@ -89,6 +89,8 @@ the same function.
 - The tests and `uv run pre-commit run --all-files` pass. The hooks may reformat files; add them again and commit once more.
 - Every file has a copyright and license header ([REUSE](https://reuse.software/)). Contributions are licensed under the
   [MPL-2.0](LICENSE).
-- You may use AI tools. You are responsible for what you submit: understand it, and check the claims in it.
+- You may use AI tools, but none is needed. You are responsible for what you submit: understand it, and check the claims
+  in it. [AGENTS.md](AGENTS.md) has instructions for coding agents, and `.agents/skills/` has step-by-step guides for
+  recurring tasks that are useful without an agent too.
 
 Report security problems as described in [SECURITY.md](SECURITY.md), not in a public issue.
