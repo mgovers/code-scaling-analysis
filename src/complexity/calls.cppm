@@ -212,6 +212,17 @@ export class CallAnalyzer {
         return {};
     }
 
+    // `v` in `v.f()`, or null if `call` is not to a member function; the current object if there is none before the
+    // name
+    static Expr const *objectOf(Expr const *call) {
+        auto const *ce = dyn_cast<CallExpr>(call);
+        if (!ce)
+            return nullptr;
+        Expr const *callee = ce->getCallee()->IgnoreParenImpCasts();
+        return isa<MemberExpr, CXXDependentScopeMemberExpr, UnresolvedMemberExpr>(callee) ? selectedFrom(callee)
+                                                                                          : nullptr;
+    }
+
     static CXXOperatorCallExpr const *asPipe(Expr const *e) {
         auto const *op = dyn_cast<CXXOperatorCallExpr>(e->IgnoreParenImpCasts());
         return op && op->getOperator() == OO_Pipe && op->getNumArgs() == 2 ? op : nullptr;
@@ -249,7 +260,8 @@ export class CallAnalyzer {
 
     // an algorithm is a loop over its range, with the bodies of the lambdas that are passed to it inside
     Poly algorithmCost(Expr const *call, Expr const *piped) {
-        Expr const *walked = piped; // or else the first argument that is not a lambda
+        // or else the object of a member function (`text.find(c)`), or the first argument that is not a lambda
+        Expr const *walked = piped ? piped : objectOf(call);
         std::vector<Stmt const *> bodies;
         ParmVarDecl const *element = nullptr;
         for (auto const *a : arguments(call)) {
