@@ -151,6 +151,14 @@ const std::set<std::string> callsOnly = {
 const std::set<std::string> linearRangeCalls = {"min", "max", "minmax"};
 const std::set<std::string> nlognCalls = {"sort", "stable_sort", "partial_sort", "nth_element"};
 
+// Member functions of strings that also go through what they are given: they look for it everywhere in the string,
+// change the string from some place on, or only add or read what they are given.
+const std::set<std::string> stringSearches = {
+    "find", "rfind", "contains", "find_first_of", "find_last_of", "find_first_not_of", "find_last_not_of",
+};
+const std::set<std::string> stringChanges = {"replace", "insert", "compare"};
+const std::set<std::string> stringAdditions = {"append", "assign", "operator+=", "starts_with", "ends_with"};
+
 // name of the called function, also when the call is unresolved because of errors
 std::string calleeName(Expr const *call) {
     if (auto const *c = dyn_cast<CallExpr>(call))
@@ -659,6 +667,8 @@ export class CallAnalyzer {
         Poly const cost = found.withoutConstant() + costOf(arguments(call));
         if (auto const *fd = resolveCallee(call); fd && library_.isSystem(fd) && library_.isConstant(fd))
             return cost + Poly::constant(1); // also `count()` of a duration, which is not an algorithm
+        if (auto const ofString = stringCost(call))
+            return cost + Poly::constant(1) + *ofString;
         return cost + (isAlgorithm(call) ? algorithmCost(call, piped) : functionCallCost(call));
     }
 
@@ -677,6 +687,77 @@ export class CallAnalyzer {
         if (piped && (asPipe(e) || isAlgorithm(e)))
             return callCost(e, piped);
         return evaluator_.cost(operand);
+    }
+
+    // The size of the text that a member function of a string is given: nothing if it is written in the code.
+    Poly givenText(CXXMethodDecl const *method, std::vector<Expr const *> const &args) {
+        Poly result;
+        for (std::size_t i = 0; i < args.size() && i < method->getNumParams(); ++i) {
+            QualType const type = method->getParamDecl(i)->getType().getNonReferenceType();
+            if (type->isAnyCharacterType()) { // `s.append(n, 'x')`
+                if (i > 0 && method->getParamDecl(i - 1)->getType()->isIntegerType())
+                    result += sizeOfValue(
+                        args[i - 1], ctx_,
+                        [&](Range const &range) { return loops_.sizeOf(range, LoopNest::PartRule::element).value; },
+                        loops_.signs());
+                continue;
+            }
+            // of two iterators, the first one tells what they are from; the one before that is a place in the string
+            bool const isPlace = type->isIntegerType() || isa<CXXDefaultArgExpr>(args[i]) ||
+                                 (i > 0 && ctx_.hasSameUnqualifiedType(type, method->getParamDecl(i - 1)->getType())) ||
+                                 Library::isPlaceIn(method->getParent(), type);
+            if (isPlace || isa<StringLiteral>(withoutConversions(args[i])))
+                continue;
+            Range const range = describeRange(withoutConversions(args[i]));
+            result += loops_.sizeOf(range, LoopNest::PartRule::element).value;
+        }
+        return result;
+    }
+
+    // what a string is made from or seen as, for a parameter of another type of string
+    static Expr const *withoutConversions(Expr const *e) {
+        while (true) {
+            e = withoutCopies(e);
+            auto const *construct = dyn_cast<CXXConstructExpr>(e);
+            auto const *conversion = dyn_cast<CXXMemberCallExpr>(e);
+            if (construct && construct->getNumArgs() == 2 && isa<CXXDefaultArgExpr>(construct->getArg(1)))
+                e = construct->getArg(0);
+            else if (conversion && isa_and_nonnull<CXXConversionDecl>(conversion->getMethodDecl()))
+                e = conversion->getImplicitObjectArgument();
+            else if (auto const *temporary = dyn_cast<CXXFunctionalCastExpr>(e))
+                e = temporary->getSubExpr();
+            else
+                return e;
+        }
+    }
+
+    // The cost of a member function of a string that also goes through what it is given. In the worst case, a search
+    // compares all of that at every place.
+    std::optional<Poly> stringCost(Expr const *call) {
+        auto const *method = dyn_cast_or_null<CXXMethodDecl>(resolveCallee(call));
+        if (!method || !Library::isPlainString(method->getParent()))
+            return std::nullopt;
+        std::string const name = method->getDeclName().getAsString();
+        bool const isSearch = stringSearches.contains(name);
+        if (!isSearch && !stringChanges.contains(name) && !stringAdditions.contains(name))
+            return std::nullopt;
+        auto args = arguments(call);
+        Expr const *object = objectOf(call);
+        if (isa<CXXOperatorCallExpr>(call)) {
+            object = args.front();
+            args.erase(args.begin());
+        }
+        if (!object)
+            return std::nullopt;
+        for (auto const *parameter : method->parameters())
+            if (QualType const type = parameter->getType(); !type->isIntegerType() && !Library::isPlainRange(type))
+                return std::nullopt;
+        Poly const given = givenText(method, args);
+        if (stringAdditions.contains(name))
+            return given;
+        Poly const each = isSearch && !given.terms.empty() ? given : Poly::constant(1);
+        Loop const loop = loops_.describeAlgorithm(call, describeRange(object), each, nullptr);
+        return evaluator_.repeated(loop, {}) + (isSearch ? Poly{} : given);
     }
 
     // an algorithm is a loop over its range, with the bodies of the lambdas that are passed to it inside

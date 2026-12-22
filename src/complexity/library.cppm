@@ -378,6 +378,19 @@ export class Library {
                (isOneOf(standardClass(type), containers) && hasStandardPolicies(standardClass(type)));
     }
 
+    // a string or a view of one that compares and allocates in the way of the standard library
+    static bool isPlainString(CXXRecordDecl const *record) {
+        return record && isInStd(record) && isOneOf(record, {"basic_string", "basic_string_view"}) &&
+               hasStandardPolicies(record);
+    }
+    // whether `type` is that of an iterator of the string `record`, which tells where to put something
+    static bool isPlaceIn(CXXRecordDecl const *record, QualType type) {
+        auto const *iterator = standardClass(type);
+        auto const arguments = typeArguments(iterator);
+        return isOneOf(iterator, randomAccessIterators) && arguments.size() > 1 &&
+               standardClass(arguments[1]) == record;
+    }
+
     static bool isPlainValue(QualType type) { return isPlain(type); }
     // a class without data, such as an execution policy or `std::unreachable_sentinel`
     static bool isTag(QualType type) {
