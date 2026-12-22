@@ -12,6 +12,17 @@
 // CHECK: (anonymous namespace)::Block::scale_all O(1)
 // CHECK: (anonymous namespace)::scale_fixed O(1)
 // CHECK: (anonymous namespace)::matmul O(n^3)
+// `do {...} while (false)` runs once: what is in it counts, but it is not a loop
+// CHECK: (anonymous namespace)::once O(1) complete
+// CHECK: (anonymous namespace)::loop_that_runs_once O(count(v)) complete
+// CHECK: (anonymous namespace)::macro_like O(1) complete
+// what the condition does still counts, once, although its value is known
+// CHECK: (anonymous namespace)::comma_in_condition O(count(v)^2) complete
+// CHECK: (anonymous namespace)::call_in_condition O(count(v)^2) complete
+// CHECK: (anonymous namespace)::assignment_in_condition O(count(v)^2) complete
+// CHECK: (anonymous namespace)::unknown_in_condition O(unknown(declared)) incomplete
+// control: this one can run any number of times
+// CHECK: (anonymous namespace)::until_found O(iter@N) incomplete
 //
 #include <algorithm>
 #include <cstdint>
@@ -84,5 +95,81 @@ void matmul(double *c, double const *a, double const *b, int n) {
         for (int j = 0; j < n; ++j)
             for (int k = 0; k < n; ++k)
                 c[i * n + j] += a[i * n + k] * b[k * n + j];
+}
+
+int once(int x) {
+    do {
+        if (x < 0) {
+            break;
+        }
+        ++x;
+    } while (false);
+    return x;
+}
+
+int loop_that_runs_once(std::vector<int> const &v) {
+    int sum = 0;
+    do {
+        for (int const x : v) {
+            sum += x;
+        }
+    } while (false);
+    return sum;
+}
+
+int macro_like(int x) {
+    do {
+        ++x;
+    } while (0);
+    return x;
+}
+
+int heavy(std::vector<int> const &v) {
+    int sum = 0;
+    for (int const x : v) {
+        for (int const y : v) {
+            sum += x * y;
+        }
+    }
+    return sum;
+}
+
+int comma_in_condition(std::vector<int> const &v) {
+    int runs = 0;
+    do {
+        ++runs;
+    } while (heavy(v), false);
+    return runs;
+}
+
+int call_in_condition(std::vector<int> const &v) {
+    int runs = 0;
+    do {
+        ++runs;
+    } while (heavy(v) > 0 && false);
+    return runs;
+}
+
+int assignment_in_condition(std::vector<int> const &v) {
+    int sum = 0;
+    do {
+        ++sum;
+    } while ((sum = heavy(v), 0));
+    return sum;
+}
+
+bool declared(int x);
+int unknown_in_condition(int x) {
+    do {
+        ++x;
+    } while (declared(x) && false);
+    return x;
+}
+
+int until_found(int const *p) {
+    do {
+        ++p;
+    } while (*p != 0);
+    return *p;
 }
 } // namespace
