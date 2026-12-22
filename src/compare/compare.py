@@ -8,15 +8,15 @@ Usage: compare.py [options] old.json new.json. Both files are the output of `csa
 of the tool with the same options. Exit status: 0 if nothing got worse, 1 if something did, 2 if the results cannot be
 compared, or not completely. The README describes the rules and what they hide.
 
-How entries are matched. A result has one entry per overload and template instance. An entry does not say what its
-parameters are, so overloads can only be told apart by where they are.
+How the entries of a source function, one per overload and template instance, are matched:
 
- 1. Entries belong together if their names are the same without directories and line numbers.
- 2. Of those, entries in the same file are matched in the order of the source, if both versions have as many of them.
-    Entries at one place are a set: equal ones are matched first, the others from cheap to expensive.
- 3. What is left of a source function, such as instances for a type that has a new name, is one set as well.
- 4. If the numbers differ, nobody can say which entry is new. All that are left are then compared with the most expensive
-    old one, and the report says so.
+ 1. by name, types of the parameters and file, without directories and line numbers;
+ 2. what is left, by name and types only: the function can have moved to another file;
+ 3. what is left after that is one set, such as instances for a type that has a new name.
+
+Entries that this does not tell apart, such as instances for two lambdas, are a set: equal ones are matched first, the
+others from cheap to expensive. If a set has another number of entries, nobody can say which one is new. All that are
+left are then compared with the most expensive old one.
 """
 
 import argparse
@@ -24,13 +24,13 @@ import json
 import re
 import sys
 import tomllib
+import traceback
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path, PurePath
 
-LEVELS = ("worse", "unknown", "terms")  # from bad to harmless
-COLORS = {"worse": "RED", "unknown": "YELLOW", "terms": "listed"}
+LEVELS = {"worse": "RED", "unknown": "YELLOW", "terms": "listed"}  # from bad to harmless
 FEW = 5  # how many of the changes that raise no alarm the text shows
 
 
@@ -41,217 +41,130 @@ class NotComparable(Exception):
 # --- reading a result
 
 
-def normalized(text):
-    """Without what changes if code moves: line numbers, and directories in the names of lambdas."""
-    text = re.sub(r"\b(iter|lambda)@\d+", r"\1@", text)
-    return re.sub(r" at (.*?):\d+:\d+\)", lambda m: f" at {PurePath(m[1]).name})", text)
+def normalized(text, number=""):
+    """Without what changes if code moves: the line numbers of what has no name."""
+    text = re.sub(r"\b(iter|lambda|call)@\d*", rf"\1@{number}", text)
+    return re.sub(r" at ([^:]*):\d+:\d+\)", r" at \1)", text)
 
 
-TOKEN = re.compile(
-    r"\boperator(?:<=>|<<=|>>=|->\*|<<|>>|<=|>=|->|<|>)(?=$|<|::|[ ,>)])"  # a bracket that is part of a name
-    r"|->|'(?:\\.|[^'\\])+'|."
-)
-
-
-@cache
-def source_function(name):
-    """The name without template arguments. In those, parentheses are skipped as a whole: `(a > b)`."""
-    kept, angles, parentheses = "", 0, 0
-    for token in TOKEN.findall(name):
-        if angles and token in "()":
-            parentheses += 1 if token == "(" else -1
-        elif parentheses:
-            continue
-        elif token == "<":
-            angles += 1
-        elif token == ">" and angles:
-            angles -= 1
-        elif not angles:
-            kept += token
-    return name if angles else kept
-
-
-def split(text, separator):
-    """Split at a separator outside brackets."""
-    parts, start, depth = [], 0, 0
-    for match in re.finditer(rf"[(\[{{]|[)\]}}]|{separator}", text):
-        if match[0] in "([{":
-            depth += 1
-        elif match[0] in ")]}":
-            depth -= 1
-        elif depth == 0:
-            parts.append(text[start : match.start()])
-            start = match.end()
-    return parts + [text[start:]]
-
-
-@dataclass(frozen=True)
+@dataclass(frozen=True, order=True)
 class Factor:
-    symbol: str  # as printed
+    symbol: str  # normalized
+    kind: str
+    log: bool
     exponent: int
 
-    @property
-    def is_log(self):
-        return self.symbol.startswith("log(")
 
-    @property
-    def kind(self):
-        inner = self.symbol[4:] if self.is_log else self.symbol
-        if inner.startswith("unknown(") and not inner.startswith("unknown(...)"):
-            return "unknown"
-        found = re.match(r"(iter)@|(count|total|max|depth)\(", inner)
-        return (found[1] or found[2]) if found else "size"
+# A term is a sorted tuple of factors
 
 
-@dataclass(frozen=True)
-class Term:
-    factors: tuple
-
-    def growth(self, *left_out):
-        """(how many sizes are multiplied, how many logarithms), without some kinds of factors"""
-        counted = [f for f in self.factors if f.kind not in left_out]
-        return (
-            sum(f.exponent for f in counted if not f.is_log),
-            sum(f.exponent for f in counted if f.is_log),
-        )
-
-    def __str__(self):
-        return "*".join(f"{f.symbol}^{f.exponent}" for f in self.factors)
-
-    def symbols(self):
-        return {f.symbol for f in self.factors}
-
-    def is_covered_by(self, other):
-        """whether it grows no faster than `other`, whatever the sizes are"""
-        exponents = {f.symbol: f.exponent for f in other.factors}
-        return all(exponents.get(f.symbol, 0) >= f.exponent for f in self.factors)
-
-    def shape(self):
-        """what is left if sizes have other names. What is unknown keeps its name: another one is another cost"""
-        return tuple(
-            sorted((f.symbol if f.kind == "unknown" else f.kind, f.is_log, f.exponent) for f in self.factors)
-        )
+def growth(term, *left_out):
+    """(how many sizes are multiplied, how many logarithms), without some kinds of factors"""
+    counted = [f for f in term if f.kind not in left_out]
+    return sum(f.exponent for f in counted if not f.log), sum(f.exponent for f in counted if f.log)
 
 
-@cache
-def parse_term(text):
-    factors, stars = [], ""
-    for part in split(text, r"(?<! )\*"):
-        if not part:  # `n**p` is `n` times `*p`
-            stars += "*"
-            continue
-        symbol, power, exponent = part.rpartition("^")
-        if not (power and exponent.isdigit()):
-            symbol, exponent = part, "1"
-        if stars + symbol != "1":
-            factors.append(Factor(stars + symbol, int(exponent)))
-        stars = ""
-    return Term(tuple(sorted(factors, key=lambda f: (f.symbol, f.exponent))))
+def symbols(term):
+    return {f.symbol for f in term}
 
 
-def class_name(growth):
-    sizes, logs = growth
-    if logs and sizes > 1:
-        return "polynomial*log"
-    if logs:
-        return "linearithmic" if sizes else "logarithmic"
-    return ("constant", "linear", "quadratic", "cubic")[sizes] if sizes < 4 else "polynomial"
+def shape(term):
+    """what is left if sizes have other names. What is unknown keeps its name: another one is another cost"""
+    return tuple(sorted((f.symbol if f.kind == "unknown" else f.kind, f.log, f.exponent) for f in term))
+
+
+def is_covered_by(term, other):
+    """whether `term` grows no faster than `other`, whatever the sizes are"""
+    exponents = {(f.symbol, f.log): f.exponent for f in other}
+    return all(exponents.get((f.symbol, f.log), 0) >= f.exponent for f in term)
 
 
 @dataclass
 class Cost:
+    class_name: str
     known: tuple  # the growth that the class is about
-    total: tuple  # also with loops of which the size is not known, and with recursion
-    terms: Counter  # normalized
-    gaps: dict  # what is not counted or not known -> how many factors it is multiplied with
+    total: tuple  # also with loops of which the size is not known
+    terms: Counter
+    gaps: dict  # what is not counted or not known -> (how many there are, the growth of what it is multiplied with)
     incomplete: bool = False
 
     def key(self):
-        return (
-            self.known,
-            self.total,
-            tuple(sorted(self.gaps.items())),
-            tuple(sorted((str(t), n) for t, n in self.terms.items())),
-        )
+        return self.known, self.total, sorted(self.gaps.items()), sorted(self.terms.items())
 
 
 @dataclass
 class Entry:
-    name: str  # normalized
-    source: str  # without template arguments
+    name: str
+    parameters: str
+    source: str  # the name without template arguments
     file: str
     line: int
-    place: tuple  # of the function, then of the lambdas in its template arguments
     cost: Cost
-    printed: dict  # normalized term or gap -> as printed
+    printed: dict  # term or gap -> how it was printed: more than one if they only differ in line numbers
     length: int  # of the formula
 
 
-@dataclass
-class Result:
-    entries: list
-    unreadable: list = field(default_factory=list)  # source functions with a formula that was not understood
-    compile_errors: bool | None = None  # None: the result does not say
-
-
 def read_entry(raw):
-    big_o = raw["big_o"]
-    if not (big_o.startswith("O(") and big_o.endswith(")")):
-        raise ValueError(big_o)
-    terms, printed = Counter(), {}
-    for text in split(big_o[2:-1], r" \+ "):
-        term = parse_term(normalized(text))
+    terms, printed, times = Counter(), defaultdict(list), {}
+    symbols_of_gaps = [*raw["not_counted"], *raw["unknown"]]
+    for factors in raw["terms"]:
+        exponents = Counter()
+        texts = []
+        for f in factors:
+            exponents[normalized(f["symbol"]), f["kind"], f["log"]] += f["exponent"]
+            text = f"log({f['symbol']})" if f["log"] else f["symbol"]
+            texts.append(text + (f"^{f['exponent']}" if f["exponent"] > 1 else ""))
+            if f["kind"] == "depth":
+                symbols_of_gaps.append(f["symbol"])
+        term = tuple(sorted(Factor(*key, n) for key, n in exponents.items()))
         terms[term] += 1
-        printed.setdefault(term, text)
-    known = max(t.growth("iter", "unknown") for t in terms)
-    if class_name(known) != raw["class"]:  # then the formula was taken apart in the wrong way
-        raise ValueError(big_o)
-    gaps = {normalized(g): 0 for g in raw["not_counted"] + raw["unknown"]}
-    printed |= {normalized(g): g for g in raw["not_counted"] + raw["unknown"]}
+        printed[term].append("*".join(texts) or "1")
+        for factor in term:
+            if factor.kind in ("unknown", "iterations", "depth"):
+                times[factor.symbol] = max(times.get(factor.symbol, (0, 0)), growth(term, "unknown"))
+    for symbol in dict.fromkeys(symbols_of_gaps):
+        printed[normalized(symbol)].append(symbol)
+    gaps = {gap: (len(texts), times.get(gap, (0, 0))) for gap, texts in printed.items() if isinstance(gap, str)}
     if raw["recursive"]:
-        gaps["(recursion)"] = 0
-    for term in terms:
-        for factor in term.factors:
-            if factor.kind == "unknown":
-                gaps[factor.symbol] = max(gaps.get(factor.symbol, 0), sum(term.growth()))
-            elif factor.kind == "depth":
-                gaps.setdefault(factor.symbol, 0)
-    total = max(t.growth("unknown") for t in terms)
-    name = normalized(raw["function"])
+        gaps["(recursion)"] = 1, (0, 0)
     return Entry(
-        name=name,
-        source=source_function(name),
+        name=normalized(raw["function"]),
+        parameters=normalized(raw["parameters"]),
+        source=raw["source"],
         file=PurePath(raw["file"]).name,
         line=raw["line"],
-        place=(raw["file"], raw["line"], *map(int, re.findall(r":(\d+)(?=[:)])", raw["function"]))),
-        cost=Cost(known, total, terms, gaps, raw["incomplete"]),
-        printed=printed,
-        length=len(big_o),
+        cost=Cost(
+            class_name=raw["class"],
+            known=max(growth(t, "iterations", "unknown") for t in terms),
+            total=max(growth(t, "unknown") for t in terms),
+            terms=terms,
+            gaps=gaps,
+            incomplete=raw["incomplete"],
+        ),
+        printed=dict(printed),
+        length=len(raw["big_o"]),
     )
 
 
 def read_result(path):
+    """The entries, and whether they are of all code."""
     try:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise NotComparable(f"{path} cannot be read: {error}") from error
     if not isinstance(raw, list) or not raw:
         raise NotComparable(f"{path} has no functions")
-    result = Result([])
-    said = []
+    entries = []
     for number, item in enumerate(raw):
         try:
-            result.entries.append(read_entry(item))
-        except (KeyError, TypeError, AttributeError) as error:
+            entries.append(read_entry(item))
+            complete = item["all_code_analyzed"]
+        except (KeyError, TypeError, AttributeError, ValueError) as error:
             raise NotComparable(
-                f"{path}: entry {number} is not a result of csa-complexity --json, or of an old version: {error!r}"
+                f"{path}: entry {number} is not a result of this version of csa-complexity --json ({error!r}). "
+                "Analyze the code again"
             ) from error
-        except ValueError:
-            result.unreadable.append(source_function(normalized(item["function"])))
-        if "compile_errors" in item:
-            said.append(bool(item["compile_errors"]))
-    result.compile_errors = any(said) if said else None
-    return result
+    return entries, complete
 
 
 # --- the configuration
@@ -262,11 +175,8 @@ class Config:
     functions: list | None = None  # patterns of source functions. None: all of them
     harmless: dict = field(default_factory=dict)  # name or pattern -> reason
 
-    def patterns_for(self, source):
-        return [p for p in self.functions or [] if matches(p, source)]
-
     def is_chosen(self, source):
-        return self.functions is None or bool(self.patterns_for(source))
+        return self.functions is None or any(matches(p, source) for p in self.functions)
 
     def is_harmless(self, gap):
         name = gap[len("unknown(") : -1] if gap.startswith("unknown(") else gap
@@ -301,69 +211,62 @@ def read_config(path):
 # --- matching
 
 
-def most_expensive(entries):
-    """at least as expensive as each of the entries, in every respect"""
-    costs = [e.cost for e in entries]
-    gaps, terms = {}, Counter()
+def grouped(entries, key):
+    groups = defaultdict(list)
+    for entry in entries:
+        groups[key(entry)].append(entry)
+    return groups
+
+
+def most_expensive(costs):
+    """at least as expensive as each of the costs, in every respect"""
+    first = max(costs, key=lambda c: c.known)
+    terms, gaps = Counter(), {}
     for cost in costs:
         terms |= cost.terms
-        for gap, times in cost.gaps.items():
-            gaps[gap] = max(gaps.get(gap, 0), times)
-    return Cost(
-        max(c.known for c in costs), max(c.total for c in costs), terms, gaps, any(c.incomplete for c in costs)
-    )
+        for gap, (count, times) in cost.gaps.items():
+            most, largest = gaps.get(gap, (0, (0, 0)))
+            gaps[gap] = max(count, most), max(times, largest)
+    total, incomplete = max(c.total for c in costs), any(c.incomplete for c in costs)
+    return Cost(first.class_name, first.known, total, terms, gaps, incomplete)
 
 
-def match_set(old, new, all_old):
-    """Match entries that cannot be told apart. Yields (old cost, new entry, whether that is certain)."""
-    left = defaultdict(list)
-    for entry in old:
-        left[entry.cost.key()].append(entry)
-    new = [e for e in new if not (left[e.cost.key()] and left[e.cost.key()].pop())]
-    old = [e for entries in left.values() for e in entries]
-    if len(old) == len(new):
-        by_cost = lambda e: e.cost.key()
-        for a, b in zip(sorted(old, key=by_cost), sorted(new, key=by_cost)):
-            yield a.cost, b, True
-    elif new:
-        bound = most_expensive(old or all_old)
-        for entry in new:
-            yield bound, entry, False
+@dataclass
+class Matching:
+    pairs: list = field(default_factory=list)  # (old cost, new entry, whether they belong together)
+    added: int = 0  # new entries without a counterpart
+    lost: int = 0  # old ones
+    renamed: int = 0  # pairs with another name or other parameters
 
-
-def match(old, new):
-    """Match the entries of one source function: see the start of this file."""
-
-    def grouped(entries, key):
-        groups = defaultdict(list)
-        for entry in entries:
-            groups[key(entry)].append(entry)
-        return groups
-
-    def common(key, inner, old_entries, new_entries):
-        """apply `inner` to the groups that both have, and return the entries of the others"""
-        a, b = grouped(old_entries, key), grouped(new_entries, key)
-        for group in sorted(a.keys() & b.keys()):
-            inner(a[group], b[group])
-        return [[e for g in x.keys() - y.keys() for e in x[g]] for x, y in ((a, b), (b, a))]
-
-    found = []
-
-    def in_file(a, b):
-        places_a, places_b = grouped(a, lambda e: e.place), grouped(b, lambda e: e.place)
-        if len(places_a) == len(places_b):
-            for p, q in zip(sorted(places_a), sorted(places_b)):
-                found.extend(match_set(places_a[p], places_b[q], old))
+    def match_set(self, old, new, all_old):
+        """Match entries that cannot be told apart."""
+        by_cost = lambda e: repr(e.cost.key())
+        left = grouped(old, by_cost)
+        new = [e for e in new if not (left[by_cost(e)] and left[by_cost(e)].pop())]
+        old = [e for entries in left.values() for e in entries]
+        if len(old) == len(new):
+            old.sort(key=lambda e: e.cost.key())
+            new.sort(key=lambda e: e.cost.key())
+            self.pairs += [(a.cost, b, True) for a, b in zip(old, new)]
         else:
-            found.extend(match_set(a, b, old))
+            self.added += len(new)
+            self.lost += len(old)
+            bound = most_expensive([e.cost for e in old or all_old])
+            self.pairs += [(bound, e, False) for e in new]
 
-    def with_name(a, b):
-        if Counter(e.cost.key() for e in a) == Counter(e.cost.key() for e in b):
-            return  # the same, or in another order
-        found.extend(match_set(*common(lambda e: e.file, in_file, a, b), old))
 
-    found.extend(match_set(*common(lambda e: e.name, with_name, old, new), old))
-    return found
+def match(all_old, all_new):
+    """Match the entries of one source function: see the start of this file."""
+    matching, old, new = Matching(), all_old, all_new
+    for key in (lambda e: (e.name, e.parameters, e.file)), (lambda e: (e.name, e.parameters)):
+        a, b = grouped(old, key), grouped(new, key)
+        for group in sorted(a.keys() & b.keys()):
+            matching.match_set(a[group], b[group], all_old)
+        old = [e for e in old if key(e) not in b]
+        new = [e for e in new if key(e) not in a]
+    matching.renamed = min(len(old), len(new))
+    matching.match_set(old, new, all_old)
+    return matching
 
 
 # --- comparing
@@ -376,11 +279,11 @@ class Change:
     line: int
     level: str
     chosen: bool
+    certain: bool  # not compared with the most expensive old entry, for lack of a counterpart
     old: Cost
     new: Cost
-    terms: list  # the new terms, as printed, those that grow fastest first
-    parts: list  # the new terms as terms
-    gaps: dict  # new costs that are not counted or unknown -> why they are new
+    terms: dict  # the new terms, those that grow fastest first -> as printed
+    gaps: dict  # new costs that are not counted or unknown, as printed -> why they are new
     gone: list  # and those that are not there any more, which can be the same under another name
     length: int
     instances: int = 1
@@ -394,52 +297,65 @@ class Change:
         return self.chosen and self.level != "terms"
 
 
+def shorten(items):
+    return items if len(items) <= 4 else [*items[:3], f"and {len(items) - 3} more"]
+
+
 def new_terms(old, new):
     """The terms that are new, except those that only have other names in them, and those that an old term covers: `n`
     does not show in the formula of `n^2 + n`."""
-    old_symbols = {s for t in old.terms for s in t.symbols()}
-    new_symbols = {s for t in new.terms for s in t.symbols()}
-    gone = Counter(t.shape() for t in (old.terms - new.terms).elements() if t.symbols() - new_symbols)
+    before, after = ({s for term in cost.terms for s in symbols(term)} for cost in (old, new))
+    gone = Counter(shape(t) for t in (old.terms - new.terms).elements() if symbols(t) - after)
     result = []
     for term in (new.terms - old.terms).elements():
-        if gone[term.shape()] and term.symbols() - old_symbols:
-            gone[term.shape()] -= 1
-        elif not any(term.is_covered_by(t) for t in old.terms if t != term):
+        if gone[shape(term)] and symbols(term) - before:
+            gone[shape(term)] -= 1
+        elif not any(is_covered_by(term, t) for t in old.terms if t != term):
             result.append(term)
     return result
 
 
-def difference(old, entry, config):
-    """How `entry` is worse than the cost `old`, or None."""
-    new = entry.cost
+def new_gaps(old, entry, config):
+    """What is not known or not counted, and was not there, or fewer times. As printed -> why."""
     gaps = {}
-    for gap, times in new.gaps.items():
+    for gap, (count, times) in entry.cost.gaps.items():
         if config.is_harmless(gap):
             continue
-        if gap not in old.gaps:
-            gaps[entry.printed.get(gap, gap)] = "new"
-        elif times > old.gaps[gap]:
-            gaps[entry.printed.get(gap, gap)] = "more often"
+        printed = ", ".join(entry.printed.get(gap, [gap]))
+        old_count, old_times = old.gaps.get(gap, (0, (0, 0)))
+        if count > old_count:
+            gaps[printed + (f" ({count} instead of {old_count})" if old_count else "")] = "new"
+        elif times > old_times:
+            gaps[printed] = "multiplied by more sizes"
+    return gaps
+
+
+def difference(old, entry, certain, config):
+    """How `entry` is worse than the cost `old`, or None."""
+    new, gaps = entry.cost, new_gaps(old, entry, config)
     worse = new.known > old.known or new.total > old.total
-    terms = new_terms(old, new)
     if worse:  # also a term that has other names only
         fresh = new.terms - old.terms
-        terms = [t for t in fresh if t.growth("iter", "unknown") > old.known or t.growth("unknown") > old.total]
+        terms = [t for t in fresh if growth(t, "iterations", "unknown") > old.known or growth(t, "unknown") > old.total]
+    else:
+        terms = new_terms(old, new)
     if not (worse or gaps or terms):
         return None
-    terms.sort(key=lambda t: (*(-n for n in t.growth("unknown")), len(entry.printed[t]), entry.printed[t]))
+    # terms that only differ in line numbers cannot be told apart
+    printed = {t: " or ".join(shorten(entry.printed[t])) for t in terms}
+    terms.sort(key=lambda t: (*(-n for n in growth(t, "unknown")), len(printed[t]), printed[t]))
     return Change(
         function=entry.source,
         file=entry.file,
         line=entry.line,
         level="worse" if worse else "unknown" if gaps else "terms",
         chosen=config.is_chosen(entry.source),
+        certain=certain,
         old=old,
         new=new,
-        terms=[entry.printed[t] for t in dict.fromkeys(terms)],
-        parts=terms,
+        terms={t: printed[t] for t in terms},
         gaps=gaps,
-        gone=sorted(re.sub(r"\b(iter|lambda)@", r"\1@N", g) for g in old.gaps.keys() - new.gaps.keys()),
+        gone=sorted(normalized(g, "N") for g in old.gaps.keys() - new.gaps.keys()),
         length=entry.length,
     )
 
@@ -448,13 +364,12 @@ def merged(changes):
     """One change for a source function: the worst, and of equally bad ones the one with the shortest formula."""
 
     def badness(change):
-        growth = [-n for n in change.new.total] if change.level == "worse" else []
-        return LEVELS.index(change.level), growth, change.length, change.line
+        fastest = [-n for n in change.new.total] if change.level == "worse" else []
+        return list(LEVELS).index(change.level), fastest, not change.certain, change.length, change.line
 
-    changes = sorted(changes, key=badness)
-    first = changes[0]
+    first = min(changes, key=badness)
     first.instances = len(changes)
-    for change in changes[1:]:
+    for change in changes:
         first.gaps = change.gaps | first.gaps
     return first
 
@@ -464,22 +379,23 @@ def find_same_change(changes):
 
     def unqualified(term):  # the caller has the function in front of a variable of what it calls
         parts = Counter()
-        for f in term.factors:
+        for f in term:
             parts[re.sub(r"(?:\boperator\W{1,3}|[~\w@]+)::", "", f.symbol)] += f.exponent
         return parts
 
-    parts = [(c, [unqualified(t) for t in c.parts]) for c in changes]
-    by_length = sorted(parts, key=lambda p: p[0].length)
-    for change, terms in parts:
-        if change.level == "terms":
-            continue
-        for other, other_terms in by_length:
-            if change.level == "worse":
-                same = other.level == "worse" and any(a <= b for a in other_terms for b in terms)
+    by_length = sorted(((c, [unqualified(t) for t in c.terms]) for c in changes), key=lambda p: p[0].length)
+    for change, terms in by_length:
+        for other, others in by_length:
+            if other is change:
+                break
+            if not other.certain:  # it may only look like a change
+                continue
+            if change.level == other.level == "worse":
+                same = any(a <= b for a in others for b in terms)
             else:
-                same = bool(other.gaps.keys() & change.gaps.keys())
-            if same or other is change:
-                change.same_change = other if other is not change else None
+                same = change.level == "unknown" and other.gaps.keys() & change.gaps.keys()
+            if same:
+                change.same_change = other
                 break
 
 
@@ -501,63 +417,71 @@ class Report:
         return int(bool(self.alarms("worse") or (self.alarms("unknown") and not yellow_passes)))
 
 
+def lost_functions(before, after, config):
+    """a name that has disappeared must not end the check"""
+    last = lambda source: source.rpartition("::")[2]
+    for pattern in config.functions or []:
+        lost = sorted(s for s in before.keys() - after.keys() if matches(pattern, s))
+        for source in lost:
+            alike = sorted(s for s in after.keys() - before.keys() if last(s) == last(source))[:3]
+            hint = f". New with the same last name: {', '.join(alike)}" if alike else ""
+            yield f"the chosen function {source} does not exist any more{hint}"
+        if not lost and not any(matches(pattern, s) for s in after):
+            yield f"no function has the chosen name {pattern} (written without template arguments)"
+
+
+def describe_matching(source, old, new, matching):
+    """what is not certain about the entries of a function, or None"""
+    parts = []
+    if matching.added:
+        parts.append(f"{matching.added} new without a counterpart, compared with the most expensive old one")
+    if matching.lost:
+        parts.append(f"{matching.lost} old without a counterpart, which may be gone")
+    if matching.renamed:
+        parts.append(f"{matching.renamed} with another name or other parameters, matched by cost")
+    return parts and f"{source} has {len(old)} old and {len(new)} new overloads or instances: {'; '.join(parts)}"
+
+
 def compare(old, new, config):
     report = Report()
-    for name, result in (("old", old), ("new", new)):
-        if result.compile_errors:
-            report.problems.append(f"the {name} version has compile errors, so functions and costs can be missing")
-        elif result.compile_errors is None:
-            report.notes.append(f"the {name} result does not say whether the code compiled")
-        for source in sorted(set(result.unreadable)):
-            where = report.problems if config.is_chosen(source) else report.notes
-            where.append(f"a formula of {source} in the {name} result is not understood, and not compared")
-
-    before, after = defaultdict(list), defaultdict(list)
-    for functions, result in ((before, old), (after, new)):
-        for entry in result.entries:
-            functions[entry.source].append(entry)
+    for name, (_, complete) in (("old", old), ("new", new)):
+        if not complete:
+            report.problems.append(
+                f"not all code of the {name} version was analyzed: it has compile errors, or a file is missing. "
+                "csa-complexity names the files"
+            )
+    before, after = (grouped(entries, lambda e: e.source) for entries, _ in (old, new))
     both = before.keys() & after.keys()
-    report.new, report.removed = len(after.keys() - both), len(before.keys() - both)
+    report.new, report.removed = len(after) - len(both), len(before) - len(both)
     if 2 * len(both) < max(len(before), len(after)):
         report.problems.append(
             f"only {len(both)} functions are in both results, of {len(before)} old and {len(after)} new ones"
         )
+    report.problems += lost_functions(before, after, config)
+    if config.functions:
+        for source in sorted(after.keys() - both):
+            if config.is_chosen(source):
+                report.notes.append(f"the chosen function {source} is new, so there is nothing to compare it with")
 
-    # a name that has disappeared must not end the check
-    for pattern in config.functions or []:
-        lost = sorted(s for s in before.keys() - after.keys() if matches(pattern, s))
-        for source in lost:
-            last = source.rpartition("::")[2]
-            alike = sorted(s for s in after.keys() - before.keys() if s.rpartition("::")[2] == last)[:3]
-            hint = f". New with the same last name: {', '.join(alike)}" if alike else ""
-            report.problems.append(f"the chosen function {source} does not exist any more{hint}")
-        if not lost and not any(matches(pattern, s) for s in after):
-            report.problems.append(f"no function has the chosen name {pattern} (written without template arguments)")
-
-    uncertain = []
+    others = 0
     for source in sorted(both):
         chosen = config.is_chosen(source)
         report.checked += chosen
-        pairs = match(before[source], after[source])
-        if changes := [c for a, b, _ in pairs if (c := difference(a, b, config))]:
+        matching = match(before[source], after[source])
+        if changes := [c for pair in matching.pairs if (c := difference(*pair, config))]:
             report.changes.append(merged(changes))
-        if not all(certain for _, _, certain in pairs):
-            uncertain.append((source, chosen))
-    for source in after.keys() - both if config.functions else ():
-        if config.is_chosen(source):
-            report.notes.append(f"the chosen function {source} is new, so there is nothing to compare it with")
-    for source in [s for s, chosen in uncertain if chosen and config.functions]:
+        if not (chosen and config.functions):
+            others += bool(matching.added)
+        elif note := describe_matching(source, before[source], after[source], matching):
+            report.notes.append(note)
+    if others:
         report.notes.append(
-            f"{source} has {len(before[source])} old and {len(after[source])} new overloads or instances: "
-            "those without a counterpart are compared with the most expensive old one"
-        )
-    if others := sum(not (chosen and config.functions) for _, chosen in uncertain):
-        report.notes.append(
-            f"{others} {'other ' if config.functions else ''}functions have overloads or instances without a "
+            f"{others} {'other ' if config.functions else ''}functions have new overloads or instances without a "
             "counterpart, compared with the most expensive old one"
         )
     find_same_change(report.changes)
-    report.changes.sort(key=lambda c: (not c.is_alarm, LEVELS.index(c.level), not c.chosen, c.length, c.function))
+    order = list(LEVELS)
+    report.changes.sort(key=lambda c: (not c.is_alarm, order.index(c.level), not c.chosen, c.length, c.function))
     return report
 
 
@@ -566,15 +490,11 @@ def compare(old, new, config):
 
 def describe(cost, other):
     at_least = "at least " if cost.incomplete else ""
-    name = class_name(cost.known)
+    name = cost.class_name
     # the class does not show everything: `polynomial`, or loops of which the size is not known
-    if name == class_name(other.known):
+    if name == other.class_name:
         name += f" of degree {cost.total[0]}" + (f" with {cost.total[1]} logarithms" if cost.total[1] else "")
     return at_least + name
-
-
-def shorten(items):
-    return items if len(items) <= 4 else [*items[:3], f"and {len(items) - 3} more"]
 
 
 def as_text(report, yellow_passes, show_all):
@@ -590,10 +510,10 @@ def as_text(report, yellow_passes, show_all):
         if change.level == "worse":
             shift = f"  {describe(change.old, change.new)} -> {describe(change.new, change.old)}"
         times = f"  ({change.instances} instances)" if change.instances > 1 else ""
-        label = COLORS[change.level] if change.is_alarm else "     -"
+        label = LEVELS[change.level] if change.is_alarm else "     -"
         lines.append(f"{label:<8}{change.function}  {change.place()}{shift}{times}")
-        lines.extend(f"          new: {term}" for term in shorten(change.terms))
-        for why in ("new", "more often"):
+        lines.extend(f"          new: {term}" for term in shorten([*change.terms.values()]))
+        for why in ("new", "multiplied by more sizes"):
             if gaps := sorted(g for g, w in change.gaps.items() if w == why):
                 lines.append(f"          {why}, not counted or unknown: {', '.join(shorten(gaps))}")
         if change.gaps and change.gone:
@@ -641,11 +561,11 @@ def as_json(report, yellow_passes, _):
             "line": c.line,
             "change": c.level,
             "chosen": c.chosen,
-            "old_class": class_name(c.old.known),
-            "new_class": class_name(c.new.known),
+            "old_class": c.old.class_name,
+            "new_class": c.new.class_name,
             "old_degree": c.old.total[0],
             "new_degree": c.new.total[0],
-            "new_terms": c.terms,
+            "new_terms": [*c.terms.values()],
             "new_unknown": c.gaps,
             "gone_unknown": c.gone,
             "instances": c.instances,
@@ -686,14 +606,16 @@ def main(arguments=None):
     )
     options = parser.parse_args(arguments)
     try:
-        config = read_config(options.config) if options.config else Config()
-        report = compare(read_result(options.old), read_result(options.new), config)
-    except NotComparable as error:
-        report = Report(problems=[str(error)])
-    except Exception as error:  # Python would exit with 1, which means worse
-        report = Report(problems=[f"internal error: {error!r}"])
-    print(FORMATS[options.format](report, options.yellow_passes, options.all))
-    return report.exit_status(options.yellow_passes)
+        try:
+            config = read_config(options.config) if options.config else Config()
+            report = compare(read_result(options.old), read_result(options.new), config)
+        except NotComparable as error:
+            report = Report(problems=[str(error)])
+        print(FORMATS[options.format](report, options.yellow_passes, options.all), flush=True)
+        return report.exit_status(options.yellow_passes)
+    except Exception:  # Python would exit with 1, which means worse
+        traceback.print_exc()
+        return 2
 
 
 if __name__ == "__main__":
