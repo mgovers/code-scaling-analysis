@@ -68,6 +68,9 @@ Names const containers{"vector",
 // one block of memory: elements are found by index, and freeing it takes one step if the elements need none
 Names const contiguous{"vector", "array", "basic_string", "basic_string_view", "span", "initializer_list", "bitset"};
 Names const views{"basic_string_view", "span"};
+// these can add an element at the end, and use one of those
+Names const growing{"vector", "basic_string", "deque", "list"};
+Names const adaptors{"stack", "queue"};
 
 // Views that compute each element in one step, if what they are a view of does. A `single_view` holds its element.
 Names const plainViews{"iota_view",     "subrange",  "ref_view",    "zip_view",    "enumerate_view",
@@ -164,7 +167,8 @@ Names const atomicOperations{"load",
 Names const valueMembers{"count", "real",  "imag",     "zero",  "min",     "max", "now", "time_since_epoch",
                          "swap",  "value", "value_or", "reset", "emplace", "flip"};
 // constant on average over many calls, if adding or removing one element is
-Names const amortized{"push_back", "pop_back"};
+Names const amortized{"push_back", "pop_back", "push_front", "pop_front"};
+Names const adaptorMembers{"push", "pop", "top", "front", "back", "empty", "size"};
 
 // ---- free functions and function objects ----
 
@@ -333,6 +337,9 @@ bool hasStandardPolicies(CXXRecordDecl const *record) {
     bool const isMap = record->getName().contains("map");
     return std::ranges::all_of(arguments | std::views::drop(isMap ? 2 : 1), [](QualType type) {
         auto const *policy = standardClass(type);
+        // these only call the constructors and destructor of the elements, which do not depend on them
+        if (isOneOf(policy, {"allocator", "default_delete"}))
+            return true;
         return policy && std::ranges::all_of(typeArguments(policy), [](QualType argument) {
                    return isPlain(argument) || standardClass(argument);
                });
@@ -351,11 +358,13 @@ export QualType elementType(QualType type, ASTContext const &ctx) {
     auto const *record = type->getAsCXXRecordDecl();
     if (!record || !record->hasDefinition() || !isInStd(record))
         return {};
+    if (auto const arguments = typeArguments(record);
+        (isIterator(type) || isOneOf(record, {"back_insert_iterator"})) && !arguments.empty())
+        if (auto const element = elementType(arguments.front(), ctx); !element.isNull())
+            return element;
     for (auto const *member : record->getDefinition()->lookup(DeclarationName(&ctx.Idents.get("value_type"))))
         if (auto const *alias = dyn_cast<TypedefNameDecl>(member))
             return alias->getUnderlyingType();
-    if (auto const arguments = typeArguments(record); isIterator(type) && !arguments.empty())
-        return elementType(arguments.front(), ctx);
     return {};
 }
 
@@ -491,6 +500,43 @@ export class Library {
                });
     }
 
+    static bool isSame(QualType a, QualType b) { return withoutReference(a) == withoutReference(b); }
+
+    // Whether making a `type` from the parameters of `fd` is constant. A number can say how large it has to be, unless
+    // it is a number itself; a copy of another one is as large as its type says.
+    bool isCheapToMake(QualType type, FunctionDecl const *fd) const {
+        if (type->isDependentType() || type->isArrayType())
+            return false;
+        if (isPlain(type))
+            return allParameters(fd, isPlain);
+        auto const *record = type->getAsCXXRecordDecl();
+        if (fd->getNumParams() == 0)
+            return record && record->hasDefinition() && record->hasTrivialDefaultConstructor();
+        return fd->getNumParams() == 1 && isSame(fd->getParamDecl(0)->getType(), type) &&
+               type.isTriviallyCopyableType(ctx_);
+    }
+
+    // whether a pair, tuple or optional is made of copies of the parameters of `fd`
+    bool isMadeOfCopies(CXXRecordDecl const *record, FunctionDecl const *fd) const {
+        auto const elements = typeArguments(record);
+        auto const isElement = [&](QualType type) {
+            return std::ranges::any_of(elements, [&](QualType element) { return isSame(type, element); });
+        };
+        return isCheapValue(record) && fd->getNumParams() == elements.size() &&
+               allParameters(fd, [&](QualType type) { return isPlain(type) || isElement(type); }) &&
+               std::ranges::all_of(elements, [&](QualType element) {
+                   return isPlain(element) || !allParameters(fd, [&](QualType type) { return !isSame(type, element); });
+               });
+    }
+
+    // whether destroying a `unique_ptr` only frees memory
+    static bool isCheapPointer(CXXRecordDecl const *record) {
+        auto const elements = typeArguments(record);
+        return isOneOf(record, {"unique_ptr"}) && !elements.empty() && hasStandardPolicies(record) &&
+               !elements.front()->isDependentType() && !elements.front()->isIncompleteType() &&
+               elements.front().isDestructedType() == QualType::DK_none;
+    }
+
     static std::string nameOf(FunctionDecl const *fd) { return fd->getDeclName().getAsString(); }
 
     // adds to the end of a container that only has to copy the element
@@ -500,9 +546,7 @@ export class Library {
         if (!isOneOf(record, {"back_insert_iterator"}) || arguments.empty())
             return false;
         auto const *container = standardClass(arguments.front());
-        auto const elements = typeArguments(container);
-        return isOneOf(container, contiguous) && hasStandardPolicies(container) && !elements.empty() &&
-               isPlain(elements.front());
+        return isOneOf(container, growing) && hasStandardPolicies(container);
     }
 
     bool isConstantBuiltin(FunctionDecl const *fd) const {
@@ -531,7 +575,7 @@ export class Library {
     }
 
     // `parameters`: those of `fd`, which can be a call operator
-    static bool isConstantFunction(FunctionDecl const *fd, std::string const &name) {
+    bool isConstantFunction(FunctionDecl const *fd, std::string const &name) const {
         if (casts.contains(name))
             return name != "move" || fd->getNumParams() == 1; // the other one is an algorithm
         if (accessors.contains(name))
@@ -548,6 +592,17 @@ export class Library {
         // `min({a, b, c})`: the list is written out
         if ((name == "min" || name == "max" || name == "minmax") && fd->getNumParams() == 1)
             return allParameters(fd, isListOfPlain);
+        if (name == "make_unique" || name == "make_shared") {
+            auto const made = typeArguments(standardClass(fd->getReturnType()));
+            return !made.empty() && isCheapToMake(made.front(), fd);
+        }
+        if (isMaker(fd))
+            return fd->getNumParams() > 0 &&
+                   allParameters(fd,
+                                 [&](QualType type) {
+                                     return isPlain(type) || withoutReference(type).isTriviallyCopyableType(ctx_);
+                                 }) &&
+                   (name != "make_optional" || isMadeOfCopies(standardClass(fd->getReturnType()), fd));
         bool const compares = name == "min" || name == "max" || name == "minmax" || name == "clamp";
         if (arithmetic.contains(name) || fd->getLiteralIdentifier())
             return fd->getNumParams() > 0 &&
@@ -575,7 +630,7 @@ export class Library {
     }
 
     // a call of an object of the class `record`
-    static bool isConstantObject(CXXMethodDecl const *method, CXXRecordDecl const *record) {
+    bool isConstantObject(CXXMethodDecl const *method, CXXRecordDecl const *record) const {
         if (!record->getIdentifier())
             return false;
         if (record->getName() == "identity")
@@ -620,12 +675,7 @@ export class Library {
                 return true;
             if (isOneOf(record, contiguous))
                 return hasStandardPolicies(record) && !elements.empty() && areTrivial(elements | std::views::take(1));
-            if (isOneOf(record, {"unique_ptr"})) { // what it points to is not in its type
-                auto const *pointer = elements.empty() ? nullptr : elements.front().getTypePtr();
-                return pointer && hasStandardPolicies(record) && !pointer->isIncompleteType() &&
-                       areTrivial(elements | std::views::take(1));
-            }
-            return isCheapValue(record) ||
+            return isCheapPointer(record) || isCheapValue(record) ||
                    (isOneOf(record, {"optional", "variant", "tuple", "pair"}) && areTrivial(elements));
         }
         auto const *constructor = cast<CXXConstructorDecl>(method);
@@ -637,7 +687,9 @@ export class Library {
         } else if (isPlainView(record) && isOneOf(record, {"iota_view", "subrange", "ref_view"})) {
             return true;
         }
-        if (isInserter(type))
+        if (isInserter(type) || isMadeOfCopies(record, method))
+            return true;
+        if (isOneOf(record, atomics) && std::ranges::all_of(elements, isPlain) && allParameters(method, isPlain))
             return true;
         if (isPlain(type))
             return allParameters(method, [](QualType t) { return isPlain(t) || isTag(t); });
@@ -702,8 +754,14 @@ export class Library {
             return true;
         if (isOneOf(record, {"type_info"}))
             return name == "name";
-        if (isIterator(type) || isOneOf(record, nodeIterators) || isInserter(type))
+        if (isIterator(type) || isOneOf(record, nodeIterators))
             return method->isOverloadedOperator() || name == "base";
+        if (isInserter(type)) // assigning to it adds an element
+            return name != "operator=" || isCheapElement(elementType(type, ctx_), false);
+        if (isOneOf(record, adaptors))
+            return elements.size() > 1 && isOneOf(standardClass(elements[1]), growing) &&
+                   hasStandardPolicies(standardClass(elements[1])) && adaptorMembers.contains(name) &&
+                   isCheapElement(elements.front(), false);
         if (isOneOf(record, containers)) {
             if (containerObservers.contains(name) && method->getNumParams() == 0)
                 return true;
@@ -725,14 +783,18 @@ export class Library {
                 return isTrivial && isOneOf(record, contiguous) && !isOneOf(record, {"array", "bitset"});
             if (amortized.contains(name))
                 return !elements.empty() && isCheapElement(elements.front(), false);
+            if (isOneOf(record, {"list"}) && name == "erase") // of one element
+                return isTrivial && method->getNumParams() == 1;
             // with more freedom in how the element is made
-            return name == "emplace_back" && !elements.empty() && isPlain(elements.front()) &&
-                   allParameters(method, isPlain);
+            return (name == "emplace_back" || name == "emplace_front") && !elements.empty() &&
+                   isCheapToMake(elements.front(), method);
         }
         if (isOneOf(record, holders) && ((holderObservers.contains(name) && method->getNumParams() == 0) ||
                                          (isa<CXXConversionDecl>(method) && !isOneOf(record, {"expected"}))))
             return true;
-        if (isOneOf(record, pointers) && name == "swap")
+        if (isOneOf(record, pointers) && (name == "swap" || name == "operator[]"))
+            return true;
+        if (isCheapPointer(record) && (name == "reset" || name == "operator="))
             return true;
         if (isOneOf(record, atomics))
             return (atomicOperations.contains(name) || method->isOverloadedOperator() ||

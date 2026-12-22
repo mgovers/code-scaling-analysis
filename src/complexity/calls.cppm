@@ -150,6 +150,26 @@ const std::set<std::string> callsOnly = {
 // these add everything to a value that they are given, which they may copy each time
 const std::set<std::string> folds = {"accumulate",       "reduce",    "inner_product",
                                      "transform_reduce", "fold_left", "fold_right"};
+// These only move or copy elements, as they are.
+const std::set<std::string> copiesOnly = {
+    "copy",
+    "copy_backward",
+    "move",
+    "move_backward",
+    "reverse",
+    "reverse_copy",
+    "rotate",
+    "fill",
+    "rotate_copy",
+    "to",
+    "swap_ranges",
+    "shuffle",
+    "sample",
+    "shift_left",
+    "shift_right",
+    "uninitialized_copy",
+    "uninitialized_move",
+};
 // these are only linear if they are given a range: `min(v)`, but not `min(a, b)` or `min({a, b})`
 const std::set<std::string> linearRangeCalls = {"min", "max", "minmax"};
 const std::set<std::string> nlognCalls = {"sort", "stable_sort", "partial_sort", "nth_element"};
@@ -628,17 +648,29 @@ export class CallAnalyzer {
     bool isCovered(Expr const *call, Expr const *piped, bool callsCode) const {
         if (!resolveCallee(call))
             return false;
-        bool const callsOnlyCode = callsCode && callsOnly.contains(calleeName(call));
+        std::string const name = calleeName(call);
+        bool const callsOnlyCode = callsCode && callsOnly.contains(name);
+        bool const areCompared = !callsCode && !copiesOnly.contains(name);
+        std::set<void const *> elements;
+        bool areNumbers = true;
         auto isRange = [&](QualType type) {
-            return Library::isPlainRange(type) &&
-                   (callsOnlyCode || library_.isCheapElement(elementType(type, ctx_), !callsCode));
+            if (!Library::isPlainRange(type))
+                return false;
+            if (callsOnlyCode)
+                return true;
+            QualType const element = elementType(type, ctx_);
+            if (!library_.isCheapElement(element, areCompared))
+                return false;
+            elements.insert(element.getCanonicalType().getUnqualifiedType().getAsOpaquePtr());
+            areNumbers = areNumbers && Library::isPlainValue(element);
+            return true;
         };
         if (auto const *range = piped ? piped : objectOf(call); range && !isRange(range->getType()))
             return false;
         auto const args = arguments(call);
-        return std::ranges::all_of(args, [&](Expr const *arg) {
+        bool const isCovered = std::ranges::all_of(args, [&](Expr const *arg) {
             QualType const type = arg->getType();
-            if (folds.contains(calleeName(call)) && (piped || arg != args.front()) && isContainer(type))
+            if (folds.contains(name) && (piped || arg != args.front()) && isContainer(type))
                 return false;
             if (Library::isPlainRange(type) && !isCallable(type))
                 return isRange(type);
@@ -646,6 +678,8 @@ export class CallAnalyzer {
             return isCallable(type) || Library::isPlainValue(type) || Library::isTag(type) ||
                    Library::isOperatorObject(record);
         });
+        // an element that is made from something else has a constructor for that, which can do anything
+        return isCovered && (name != "to" || isRange(call->getType())) && (areNumbers || elements.size() == 1);
     }
 
     // whether `call`, to a function that takes either values or a range of them, is given a range

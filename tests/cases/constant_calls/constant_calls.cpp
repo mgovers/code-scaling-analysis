@@ -13,6 +13,15 @@
 // CHECK: ex::c_arithmetic O(1) complete
 // CHECK: ex::small_values O(1) complete
 // CHECK: ex::empty_optional O(1) complete
+// CHECK: ex::own_values O(1) complete
+// CHECK: ex::own_elements O(1) complete
+// CHECK: ex::copies_own_elements O(count(v)) complete
+// CHECK: ex::copies_to_end O(count(v)) complete
+// CHECK: ex::transforms_to_end O(count(v)) complete
+// CHECK: ex::unique_pointers O(1) complete
+// CHECK: ex::atomics O(1) complete
+// CHECK: ex::queues O(1) complete
+// CHECK: ex::both_ends O(1) complete
 // CHECK: ex::complex_numbers O(1) complete
 // CHECK: ex::pointers O(1) complete
 // CHECK: ex::views O(1) complete
@@ -38,6 +47,17 @@
 // CHECK: ex::map_element O(1) incomplete
 // CHECK: ex::destroys_elements O(1) incomplete
 // CHECK: ex::sorts_strings O(count(v)*log(count(v))) incomplete
+// CHECK: ex::converts_elements O(count(v)) incomplete
+// CHECK: ex::converts_to_end O(count(v)) incomplete
+// CHECK: ex::collects_converted O(count(v)) incomplete
+// CHECK: ex::copies_texts_to_end O(count(v)) incomplete
+// CHECK: ex::emplaces_from_size O(1) incomplete
+// CHECK: ex::unique_from_size O(1) incomplete
+// CHECK: ex::unique_array O(1) incomplete
+// CHECK: ex::unique_texts O(1) incomplete
+// CHECK: ex::pair_from_size O(1) incomplete
+// CHECK: ex::queue_of_texts O(1) incomplete
+// CHECK: ex::erases_range O(1) incomplete
 // CHECK: ex::optional_of_size O(1) incomplete
 // CHECK: ex::optional_in_place O(1) incomplete
 // CHECK: ex::optional_converted O(1) incomplete
@@ -62,6 +82,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -73,8 +94,10 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <queue>
 #include <ranges>
 #include <span>
+#include <stack>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -123,6 +146,53 @@ struct Grid {
     int sum = 0;
 };
 std::optional<Grid> empty_optional() { return std::nullopt; }
+struct Point {
+    double x;
+    double y;
+};
+double own_values(Point const &point) {
+    std::optional<Point> const o = point;
+    std::pair<Point, int> const p{point, 1};
+    auto const q = std::make_pair(point, 2);
+    return o->x + p.first.x + q.first.y;
+}
+void own_elements() {
+    std::vector<Point> points;
+    points.push_back({1, 2});
+    points.emplace_back(Point{1, 2});
+    points.clear();
+}
+void copies_own_elements(std::vector<Point> const &v, std::vector<Point> &w) {
+    std::copy(v.begin(), v.end(), w.begin());
+}
+void copies_to_end(std::vector<int> const &v, std::vector<int> &w) {
+    std::copy(v.begin(), v.end(), std::back_inserter(w));
+}
+void transforms_to_end(std::vector<int> const &v, std::vector<int> &w) {
+    std::transform(v.begin(), v.end(), std::back_inserter(w), [](int x) { return x + 1; });
+}
+void unique_pointers(std::unique_ptr<Point> &p) {
+    auto q = std::make_unique<Point>(Point{1, 2});
+    p.reset();
+    p = nullptr;
+    p = std::move(q);
+}
+int atomics() {
+    std::atomic<int> x{0};
+    return ++x;
+}
+int queues(std::queue<int> &q, std::stack<int, std::vector<int>> &s) {
+    q.push(1);
+    s.push(q.front());
+    q.pop();
+    s.pop();
+    return s.top() + (q.empty() ? 1 : 0);
+}
+void both_ends(std::list<int> &l) {
+    l.push_front(1);
+    l.pop_front();
+    l.erase(l.begin());
+}
 double complex_numbers(std::complex<double> a, std::complex<double> b) {
     a *= b;
     return std::abs(a * b + 1.0) + a.real() + std::real(std::conj(b));
@@ -200,6 +270,21 @@ std::size_t length_of_text(char const *text) { return std::string_view{text}.siz
 int map_element(std::map<int, int> &m) { return m[1]; }
 void destroys_elements(std::vector<std::vector<int>> &v) { std::vector<std::vector<int>> gone = std::move(v); }
 void sorts_strings(std::vector<std::string> &v) { std::sort(v.begin(), v.end()); }
+void converts_elements(std::vector<int> const &v, std::vector<Grid> &w) { std::copy(v.begin(), v.end(), w.begin()); }
+void converts_to_end(std::vector<int> const &v, std::vector<Grid> &w) {
+    std::transform(v.begin(), v.end(), std::back_inserter(w), [](int x) { return x + 1; });
+}
+void collects_converted(std::vector<int> const &v) { v | std::ranges::to<std::vector<Grid>>(); }
+void copies_texts_to_end(std::vector<std::string> const &v, std::vector<std::string> &w) {
+    std::copy(v.begin(), v.end(), std::back_inserter(w));
+}
+void emplaces_from_size(std::vector<Grid> &v, int n) { v.emplace_back(n); }
+void unique_from_size(int n) { std::make_unique<Grid>(n); }
+void unique_array(int n) { std::make_unique<int[]>(n); }
+void unique_texts(std::unique_ptr<std::vector<std::string>> &p) { p.reset(); }
+void pair_from_size(int n) { std::pair<Grid, int> p{n, 1}; }
+void queue_of_texts(std::queue<std::string> &q, std::string const &s) { q.push(s); }
+void erases_range(std::list<int> &l) { l.erase(l.begin(), l.end()); }
 void optional_of_size(int n) { std::optional<std::vector<double>> work(std::in_place, n); }
 void optional_in_place(int n) { std::optional<Grid> grid(std::in_place, n); }
 std::optional<Grid> optional_converted(int n) { return n; }
