@@ -18,6 +18,7 @@ module;
 #include <algorithm>
 #include <initializer_list>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -70,15 +71,64 @@ Expr const *subjectOf(Expr const *e, std::initializer_list<char const *> names) 
     return nullptr;
 }
 
-// whether `e` is a local variable that starts at a constant that is not negative, as the counter of a loop does
-bool isCounter(Expr const *e, ASTContext const &ctx) {
-    auto const *ref = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts());
-    auto const *var = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
-    if (!var || isa<ParmVarDecl>(var) || !var->hasInit() || var->getInit()->isValueDependent())
-        return false;
-    auto const start = var->getInit()->getIntegerConstantExpr(ctx);
-    return start && !start->isNegative();
-}
+// what is known about the sign of variables
+export class Signs {
+  public:
+    // Look for variables that only count up from a constant that is not negative, in `f`: those never are negative. A
+    // variable that is declared before the loop can have been anything since.
+    void addCounters(ForStmt const *f, ASTContext const &ctx) {
+        auto const *init = dyn_cast_or_null<DeclStmt>(f->getInit());
+        if (!init)
+            return;
+        for (auto const *decl : init->decls()) {
+            auto const *variable = dyn_cast<VarDecl>(decl);
+            if (!variable || !variable->hasInit() || variable->getType()->isReferenceType() ||
+                variable->getInit()->isValueDependent())
+                continue;
+            auto const start = variable->getInit()->getIntegerConstantExpr(ctx);
+            Symbol const value{SizeKind::plain, {variable->getNameAsString()}};
+            auto isOnlyRead = [&](Stmt const *s) { return !mayChange(value, variable, s); };
+            if (start && !start->isNegative() && isOnlyRead(f->getCond()) && isOnlyRead(f->getBody()) &&
+                std::ranges::all_of(init->decls(),
+                                    [&](Decl const *other) {
+                                        auto const *next = dyn_cast<VarDecl>(other);
+                                        return !next || isOnlyRead(next->getInit());
+                                    }) &&
+                countsUp(f->getInc(), variable, isOnlyRead, ctx))
+                counters_.insert(variable);
+        }
+    }
+    bool isCounter(Expr const *e) const {
+        auto const *ref = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts());
+        return ref && counters_.contains(ref->getDecl());
+    }
+
+  private:
+    std::set<ValueDecl const *> counters_;
+
+    // whether `e`, the last part of a `for`, does not do anything else to `variable`: `++i`, `i += 2, ++j`
+    static bool countsUp(Expr const *e, VarDecl const *variable, auto const &isOnlyRead, ASTContext const &ctx) {
+        if (isOnlyRead(e))
+            return true;
+        e = e->IgnoreParens();
+        auto isVariable = [&](Expr const *operand) {
+            auto const *ref = dyn_cast<DeclRefExpr>(operand->IgnoreParens());
+            return ref && ref->getDecl() == variable;
+        };
+        if (auto const *unary = dyn_cast<UnaryOperator>(e))
+            return unary->isIncrementOp() && isVariable(unary->getSubExpr());
+        auto const *bin = dyn_cast<BinaryOperator>(e);
+        if (!bin)
+            return false;
+        if (bin->getOpcode() == BO_Comma)
+            return countsUp(bin->getLHS(), variable, isOnlyRead, ctx) &&
+                   countsUp(bin->getRHS(), variable, isOnlyRead, ctx);
+        if (bin->getOpcode() != BO_AddAssign || !isVariable(bin->getLHS()) || bin->getRHS()->isValueDependent())
+            return false;
+        auto const step = bin->getRHS()->getIntegerConstantExpr(ctx);
+        return step && !step->isNegative();
+    }
+};
 
 namespace {
 
@@ -182,11 +232,10 @@ export std::optional<long> constantSize(Expr const *e, ASTContext const &ctx) {
 // The size of a bound or an argument, up to a constant offset: an arithmetic expression becomes a polynomial, in which
 // `sizeOf` gives the size of everything that is not arithmetic. What is subtracted makes a value smaller, so a
 // difference is at most what is subtracted from, unless the code shows that it subtracts something negative.
-// `isCounter` tells whether something never is negative.
-template <class SizeOf, class IsCounter> class ValueSize {
+template <class SizeOf> class ValueSize {
   public:
-    ValueSize(ASTContext const &ctx, SizeOf const &sizeOf, IsCounter const &isCounter)
-        : ctx_(ctx), sizeOf_(sizeOf), isCounter_(isCounter) {}
+    ValueSize(ASTContext const &ctx, SizeOf const &sizeOf, Signs const &signs)
+        : ctx_(ctx), sizeOf_(sizeOf), signs_(signs) {}
 
     Poly size(Expr const *e) const {
         e = e->IgnoreParenImpCasts();
@@ -213,7 +262,7 @@ template <class SizeOf, class IsCounter> class ValueSize {
                 if (added)
                     return *added;
                 // it scales with the input only if this is a way to negate (`0 - first`)
-                return size(isCounter_(rhs->IgnoreParenImpCasts()) ? lhs : rhs);
+                return size(signs_.isCounter(rhs) ? lhs : rhs);
             }
             case BO_Mul: {
                 if (isNegativeConstant(lhs))
@@ -243,7 +292,7 @@ template <class SizeOf, class IsCounter> class ValueSize {
   private:
     ASTContext const &ctx_;
     SizeOf const &sizeOf_;
-    IsCounter const &isCounter_;
+    Signs const &signs_;
 
     bool isConstant(Expr const *e) const { return constantSize(e->IgnoreParenImpCasts(), ctx_).has_value(); }
 
@@ -320,9 +369,9 @@ template <class SizeOf, class IsCounter> class ValueSize {
     }
 };
 
-export template <class SizeOf> Poly sizeOfValue(Expr const *e, ASTContext const &ctx, SizeOf const &sizeOf) {
-    auto const counts = [&](Expr const *value) { return isCounter(value, ctx); };
-    return ValueSize<SizeOf, decltype(counts)>{ctx, sizeOf, counts}.size(e);
+export template <class SizeOf>
+Poly sizeOfValue(Expr const *e, ASTContext const &ctx, SizeOf const &sizeOf, Signs const &signs) {
+    return ValueSize<SizeOf>{ctx, sizeOf, signs}.size(e);
 }
 
 // The expression that a local variable has the value of, or refers to, as long as it exists: its initializer, unless

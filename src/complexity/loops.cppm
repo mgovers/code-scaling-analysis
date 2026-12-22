@@ -146,8 +146,12 @@ export class LoopNest {
     LoopNest(ASTContext const &ctx, Symbols &symbols, std::vector<std::string> const &partitioned)
         : ctx_(ctx), symbols_(symbols), partitioned_(partitioned) {}
 
+    // of the variables in the loops described so far
+    Signs const &signs() const { return signs_; }
+
     // Describe a loop inside the current nest. It only becomes part of the nest with enter().
     Loop describe(ForStmt const *f) {
+        signs_.addCounters(f, ctx_);
         Loop loop{idOf(f), placeholder(f)};
         if (auto const *decls = dyn_cast_or_null<DeclStmt>(f->getInit()); decls && decls->isSingleDecl())
             loop.variable = dyn_cast<VarDecl>(decls->getSingleDecl());
@@ -296,6 +300,7 @@ export class LoopNest {
     Symbols &symbols_;
     std::vector<std::string> const &partitioned_;
     std::vector<Loop> enclosing_;
+    Signs signs_;
     std::size_t functionStart_ = 0;      // the first of `enclosing_` that is in the current function
     std::map<Stmt const *, LoopId> ids_; // also of calls to algorithms
 
@@ -354,8 +359,8 @@ export class LoopNest {
     // The size of a bound. A product with a part is not a part.
     Size boundSize(Expr const *bound) {
         Combined all;
-        Poly value =
-            sizeOfValue(bound, ctx_, [&](Range const &range) { return all.add(sizeOf(range, PartRule::mentioned)); });
+        Poly value = sizeOfValue(
+            bound, ctx_, [&](Range const &range) { return all.add(sizeOf(range, PartRule::mentioned)); }, signs_);
         bool const isSum = std::ranges::all_of(
             value.terms, [](auto const &term) { return term.first.size() == 1 && term.first.begin()->second == 1; });
         return {std::move(value), isSum ? all.partitionOf() : std::nullopt};
@@ -364,9 +369,10 @@ export class LoopNest {
     // the iteration count of a while/do loop: its cap if it has one, else a placeholder named after the line
     Poly whileIterations(Stmt const *loop, Stmt const *cond, Stmt const *body) {
         if (Expr const *cap = iterationCap(cond, body)) {
-            return sizeOfValue(cap, ctx_, [&](Range const &range) {
-                return Poly::symbol(Symbol{range.kind, symbols_.name(range.what)});
-            });
+            return sizeOfValue(
+                cap, ctx_,
+                [&](Range const &range) { return Poly::symbol(Symbol{range.kind, symbols_.name(range.what)}); },
+                signs_);
         }
         return placeholder(loop);
     }

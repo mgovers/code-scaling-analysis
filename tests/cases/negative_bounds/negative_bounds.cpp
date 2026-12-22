@@ -11,6 +11,15 @@
 // CHECK: ex::up_to_ten O(first)
 // CHECK: ex::minus_negated O(m + n)
 //
+// A minimum starts at a constant too, but that says nothing about what it becomes. The same for a variable in a `for`
+// that does more than count.
+//
+// CHECK: ex::below_zero O(count(values) + lowest)
+// CHECK: ex::below_zero_argument O(count(values) + lowest)
+// CHECK: ex::below_one O(count(values) + lowest)
+// CHECK: ex::lowest_in_for O(count(values)*lowest)
+// CHECK: ex::counts_down O(n + total(level))
+//
 // Under a minus sign the sides of a difference swap: -(lo - hi) is hi - lo, which is at most hi.
 //
 // CHECK: ex::negated_difference O(hi)
@@ -40,6 +49,10 @@
 // CHECK: ex::minus_almost O(n)
 // CHECK: ex::minus_sum O(n)
 // CHECK: ex::constant_triangle O(1)
+// CHECK: ex::constant_triangle_in_steps O(1)
+
+#include <cstddef>
+#include <vector>
 
 namespace ex {
 void count_to(int n) {
@@ -144,6 +157,53 @@ void minus_almost(int n, int m) {
 }
 void minus_sum(int n, int m, int k) {
     for (int i = 0; i < n - (m + k); ++i) {
+    }
+}
+int lowest_of(int a, int b) { return b < a ? b : a; }
+void below_zero(std::vector<int> const &values) {
+    int lowest = 0;
+    for (int x : values) {
+        lowest = lowest_of(lowest, x);
+    }
+    for (int i = 0; i < 0 - lowest; ++i) {
+    }
+}
+void below_zero_argument(std::vector<int> const &values) {
+    int lowest = 0;
+    for (int x : values) {
+        lowest = lowest_of(lowest, x);
+    }
+    count_to(0 - lowest);
+}
+void below_one(std::vector<int> const &values) {
+    int lowest = 0;
+    for (int x : values) {
+        if (x < lowest) {
+            lowest = x;
+        }
+    }
+    for (int i = 0; i < 1 - lowest; ++i) {
+    }
+}
+void lowest_in_for(std::vector<int> const &values) {
+    for (std::size_t k = 0, lowest = 0; k < values.size(); ++k) {
+        lowest = lowest_of(lowest, values[k]);
+        for (int i = 0; i < 0 - lowest; ++i) {
+        }
+    }
+}
+void counts_down(int n) {
+    for (int level = 0; level > -n; --level) {
+        for (int i = 0; i < 0 - level; ++i) {
+        }
+    }
+}
+void constant_triangle_in_steps() {
+    for (int i = 0, k = 0; i < 8; i += 2, ++k) {
+        for (int j = 0; j < 8 - i; ++j) {
+        }
+        for (int j = 0; j < 4 - k; ++j) {
+        }
     }
 }
 } // namespace ex
