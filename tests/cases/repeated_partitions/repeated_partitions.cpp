@@ -24,10 +24,14 @@
 // CHECK: ex::sort_rows_inline O(count(groups) + log(max(groups))*total(groups))
 //
 // controls: three levels of parts. Every row is in one plane and every element in one row, so nothing is repeated;
-// `total(plane)` is the number of elements of all planes, called `total(planes[...])` outside of the loop over them. A
-// loop around it repeats everything CHECK: ex::planes_once O(count(planes) + total(plane) + total(planes)) CHECK:
-// ex::planes_via_call O(count(planes) + total(plane) + total(planes)) CHECK: ex::planes_repeated O(T*count(planes) +
-// T*total(planes[...]) + T*total(planes))
+// `total(plane)` is the number of elements of all planes, called `total(planes[...])` outside of the loop over them.
+//
+// CHECK: ex::planes_once O(count(planes) + total(plane) + total(planes))
+// CHECK: ex::planes_via_call O(count(planes) + total(plane) + total(planes))
+//
+// a loop around it repeats everything
+//
+// CHECK: ex::planes_repeated O(T*count(planes) + T*total(planes[...]) + T*total(planes))
 //
 // a loop that visits more than its own part (n entries besides those of row i) can visit the same entries for every
 // row, and so repeats what is inside: at most all of `b`, for each of the n rows
