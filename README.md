@@ -50,10 +50,11 @@ file or one of its parents.
 - **`--trust-compile-flags` passes on all of them.** Only use it for code that you would also build. It is needed for code
   that imports C++20 modules, because the compiled modules (`-fmodule-file=`) are binary files that Clang trusts.
 - **Flags after `--` are all passed on.** You typed them, like the command itself. Do not copy them from code that you do
-  not trust. If they do not compile anything, such as `-E`, the tool stops with exit status 2. Flags given with `--extra-arg` are added to the database, and are filtered with it.
+  not trust. If they do not compile anything, such as `-E`, the tool stops with exit status 2. Flags given
+  with `--extra-arg` are added to the database, and are filtered with it.
 
-Files are read as C++, also headers named `.h` and files with an unknown extension. Only `.c` files are read as C, and
-files of which the flags say so with `-x c`.
+Files are read as C++, also headers named `.h` and files with an unknown extension. Read as C are only `.c` files, files of
+which the flags say so with `-x c`, and headers that are not in the database and get the flags of a similar `.c` file.
 
 ### Partitions (sparse structures)
 
