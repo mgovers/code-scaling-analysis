@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdio>
 #include <exception>
 #include <format>
 #include <ranges>
@@ -64,9 +63,7 @@ std::string jsonEscape(std::string const &s) {
             o += '\\';
             o += c;
         } else if (static_cast<unsigned char>(c) < 0x20) {
-            char buf[8];
-            std::snprintf(buf, sizeof buf, "\\u%04x", static_cast<unsigned>(c));
-            o += buf;
+            o += std::format("\\u{:04x}", static_cast<unsigned>(c));
         } else {
             o += c;
         }
