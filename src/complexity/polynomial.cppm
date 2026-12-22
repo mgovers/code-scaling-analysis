@@ -207,7 +207,7 @@ export class Symbol {
     std::optional<PlaceId> place_;
 
     static std::string prefix(SizeKind kind, bool isLog) {
-        std::string const log = isLog ? "log(" : "";
+        std::string log = isLog ? "log(" : "";
         switch (kind) {
         case SizeKind::plain:
             return log;
