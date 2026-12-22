@@ -17,6 +17,7 @@ module;
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -300,7 +301,8 @@ export class CallAnalyzer {
         return inCallerTerms(summary.cost, def, arguments);
     }
 
-    using Arguments = std::map<VariableId, Expr const *>; // by parameter
+    // By parameter. There can be more than one for the parameters of a function that made several closures.
+    using Arguments = std::map<VariableId, std::vector<Expr const *>>;
 
     Poly inCallerTerms(Poly const &cost, FunctionDecl const *callee, Arguments const &arguments, int depth = 0) {
         return cost.substitute([&](Symbol const &s) -> std::optional<Poly> {
@@ -311,7 +313,7 @@ export class CallAnalyzer {
             auto const *function = owner(variable);
             if (size.name().length > 0) {
                 if (auto it = arguments.find(*size.variable()); it != arguments.end() && !isChanged(size, variable))
-                    if (auto value = argumentSize(size, it->second))
+                    if (auto value = argumentsSize(size, it->second))
                         return value;
                 if (function && isWithin(function, callee) && depth < 8)
                     if (auto const value = derivedSize(size, variable, callee))
@@ -372,7 +374,7 @@ export class CallAnalyzer {
             isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction() ? 1 : 0;
         for (unsigned i = 0; i < summary.params.size() && i + offset < call->getNumArgs(); ++i)
             if (summary.params[i])
-                arguments.emplace(*summary.params[i], call->getArg(i + offset));
+                arguments[*summary.params[i]].push_back(call->getArg(i + offset));
     }
 
     // A closure that is called or passed on here, but was made by another function (`make(values)(n)`, or
@@ -391,6 +393,20 @@ export class CallAnalyzer {
             if (auto const *def = definition(maker->getDirectCallee()))
                 bindArguments(arguments, evaluator_.summary(def), def, maker);
         }
+    }
+
+    // `size`, which depends on a parameter, for any of `args`: it is not known which of them it is about, so at most
+    // the sum of all that differ
+    std::optional<Poly> argumentsSize(Symbol const &size, std::vector<Expr const *> const &args) {
+        std::vector<Poly> values;
+        for (auto const *arg : args) {
+            auto value = argumentSize(size, arg);
+            if (!value)
+                return std::nullopt;
+            if (!std::ranges::contains(values, value->terms, &Poly::terms))
+                values.push_back(*std::move(value));
+        }
+        return std::ranges::fold_left(values, Poly{}, std::plus{});
     }
 
     // `size`, which depends on a parameter, for the argument `arg`; nothing if the argument has no name
