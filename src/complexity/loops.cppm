@@ -27,6 +27,7 @@ export module csa.loops;
 
 import csa.polynomial;
 import csa.symbols;
+import csa.changes;
 import csa.ranges;
 
 using namespace clang;
@@ -131,6 +132,7 @@ export struct Loop {
     ValueDecl const *variable = nullptr;    // the loop variable, if it declares one
     std::optional<Name> range = {};         // what `variable` is an element of, if it is one
     std::optional<LoopId> partitionOf = {}; // set if this loop walks a partition of that enclosing loop
+    Stmt const *body = nullptr;             // what uses `variable`, if it is an element
     bool passesOnce = true;                 // whether each element is passed (about) once, unlike in a sort
 };
 
@@ -144,8 +146,12 @@ export class LoopNest {
     LoopNest(ASTContext const &ctx, Symbols &symbols, std::vector<std::string> const &partitioned)
         : ctx_(ctx), symbols_(symbols), partitioned_(partitioned) {}
 
+    // of the variables in the loops described so far
+    Signs &signs() { return signs_; }
+
     // Describe a loop inside the current nest. It only becomes part of the nest with enter().
     Loop describe(ForStmt const *f) {
+        signs_.addCounters(f, ctx_);
         Loop loop{idOf(f), placeholder(f)};
         if (auto const *decls = dyn_cast_or_null<DeclStmt>(f->getInit()); decls && decls->isSingleDecl())
             loop.variable = dyn_cast<VarDecl>(decls->getSingleDecl());
@@ -163,7 +169,7 @@ export class LoopNest {
         Name name = symbols_.name(range.what);
         if (!isa<DecompositionDecl>(f->getLoopVariable()))
             symbols_.setElementOf(f->getLoopVariable(), name);
-        return {idOf(f), std::move(size.value), f->getLoopVariable(), std::move(name), size.partitionOf};
+        return {idOf(f), std::move(size.value), f->getLoopVariable(), std::move(name), size.partitionOf, f->getBody()};
     }
 
     Loop describe(WhileStmt const *w) { return {idOf(w), whileIterations(w, w->getCond(), w->getBody())}; }
@@ -178,8 +184,10 @@ export class LoopNest {
         Name name = symbols_.name(range.what);
         if (element)
             symbols_.setElementOf(element, name);
+        auto const *lambda = element ? dyn_cast<FunctionDecl>(element->getDeclContext()) : nullptr;
+        Stmt const *body = lambda ? lambda->getBody() : nullptr;
         bool const passesOnce = callsPerElement.terms == Poly::constant(1).terms;
-        return {idOf(call), size.value * callsPerElement, element, std::move(name), size.partitionOf, passesOnce};
+        return {idOf(call), size.value * callsPerElement, element, std::move(name), size.partitionOf, body, passesOnce};
     }
 
     // an algorithm over a range that is not known
@@ -242,9 +250,14 @@ export class LoopNest {
             outer = mentionsEnclosing(range.what, &via);
         else
             outer = elementOfEnclosing(range.what, &via);
+        Name name = symbols_.name(range.what);
+        if (outer && enclosing_[*outer].body) // an element that is changed is no longer the one of the range
+            if (auto const *root = rootVariable(range.what);
+                root && (via ? root == via : root == enclosing_[*outer].variable) &&
+                mayChange(Symbol{range.kind, name}, root, enclosing_[*outer].body))
+                outer.reset();
         if (outer)
             return {Poly::symbol(part(*outer, partName(range.what, *outer, via))), enclosing_[*outer].id};
-        Name name = symbols_.name(range.what);
         if (rule == PartRule::mentioned)
             for (auto const &hint : partitioned_)
                 if (name.text.contains(hint)) { // which loop the parts belong to is not known: assume the nearest one
@@ -287,6 +300,7 @@ export class LoopNest {
     Symbols &symbols_;
     std::vector<std::string> const &partitioned_;
     std::vector<Loop> enclosing_;
+    Signs signs_;
     std::size_t functionStart_ = 0;      // the first of `enclosing_` that is in the current function
     std::map<Stmt const *, LoopId> ids_; // also of calls to algorithms
 
@@ -345,8 +359,8 @@ export class LoopNest {
     // The size of a bound. A product with a part is not a part.
     Size boundSize(Expr const *bound) {
         Combined all;
-        Poly value =
-            sizeOfValue(bound, ctx_, [&](Range const &range) { return all.add(sizeOf(range, PartRule::mentioned)); });
+        Poly value = sizeOfValue(
+            bound, ctx_, [&](Range const &range) { return all.add(sizeOf(range, PartRule::mentioned)); }, signs_);
         bool const isSum = std::ranges::all_of(
             value.terms, [](auto const &term) { return term.first.size() == 1 && term.first.begin()->second == 1; });
         return {std::move(value), isSum ? all.partitionOf() : std::nullopt};
@@ -355,9 +369,10 @@ export class LoopNest {
     // the iteration count of a while/do loop: its cap if it has one, else a placeholder named after the line
     Poly whileIterations(Stmt const *loop, Stmt const *cond, Stmt const *body) {
         if (Expr const *cap = iterationCap(cond, body)) {
-            return sizeOfValue(cap, ctx_, [&](Range const &range) {
-                return Poly::symbol(Symbol{range.kind, symbols_.name(range.what)});
-            });
+            return sizeOfValue(
+                cap, ctx_,
+                [&](Range const &range) { return Poly::symbol(Symbol{range.kind, symbols_.name(range.what)}); },
+                signs_);
         }
         return placeholder(loop);
     }

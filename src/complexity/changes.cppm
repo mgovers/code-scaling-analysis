@@ -2,12 +2,15 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Whether a size that depends on a variable can still be taken for what it was at the start of the function: how the
-// function uses the variable. This does not look at the order of the statements.
+// Whether a size that depends on a variable can still be taken for what it was at the start of the function. That is
+// only so if every use of the variable is one that is known to leave the size alone: anything that is not recognized
+// here counts as a change. This does not look at the order of the statements, nor at other names for the same object.
 module;
 
+#include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/OperationKinds.h"
@@ -18,10 +21,11 @@ module;
 
 #include <algorithm>
 #include <cstddef>
-#include <ranges>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 export module csa.changes;
 
@@ -32,186 +36,384 @@ using namespace clang;
 
 namespace csa {
 
+// whether an object of this type has a size of its own; a reference is another name for something that has
+export bool isContainer(QualType type) {
+    auto const *record = type->getAsCXXRecordDecl();
+    if (!record || !record->hasDefinition())
+        return false;
+    DeclarationName const begin = &record->getASTContext().Idents.get("begin");
+    auto hasBegin = [&](CXXRecordDecl const *r) { return !r->lookup(begin).empty(); };
+    return hasBegin(record) || !record->forallBases([&](CXXRecordDecl const *base) { return !hasBegin(base); });
+}
+
+// `x` in `std::move(x)`, `std::forward<T>(x)` and `std::as_const(x)`, which are `x` itself, or null
+export Expr const *movedFrom(Expr const *e) {
+    auto const *call = dyn_cast<CallExpr>(e);
+    auto const *callee = call ? call->getDirectCallee() : nullptr;
+    if (!callee || call->getNumArgs() != 1 || !callee->isInStdNamespace() || !callee->getIdentifier())
+        return nullptr;
+    StringRef const name = callee->getName();
+    return name == "move" || name == "forward" || name == "as_const" ? call->getArg(0) : nullptr;
+}
+
 namespace {
 
-// Where a name is found, starting from its variable: `*p`, `p->n` and `p[0]` are behind one pointer
-struct Place {
-    std::string path; // `p`, `p.n`
-    int pointers = 0;
+bool isOneOf(NamedDecl const *decl, std::initializer_list<std::string_view> names) {
+    return decl->getIdentifier() && std::ranges::contains(names, std::string_view{decl->getName()});
+}
 
-    explicit Place(std::string_view name) {
-        while (!name.empty() && (name.front() == '*' || name.front() == '&')) {
-            pointers += name.front() == '*' ? 1 : -1;
-            name.remove_prefix(1);
+// Whether nothing can be written through a constant of this type: it has no pointers or references to something that is
+// not constant, and nothing mutable.
+bool isConstantAllTheWay(QualType type, int depth = 0) {
+    type = type.getCanonicalType();
+    if (type->isDependentType() || depth > 8)
+        return false;
+    if (type->isPointerType() || type->isReferenceType()) {
+        QualType const pointee = type->getPointeeType();
+        return pointee->isFunctionType() || (pointee.isConstQualified() && isConstantAllTheWay(pointee, depth + 1));
+    }
+    if (auto const *array = type->getAsArrayTypeUnsafe())
+        return isConstantAllTheWay(array->getElementType(), depth + 1);
+    auto const *record = type->getAsCXXRecordDecl();
+    if (!record)
+        return type->isArithmeticType() || type->isEnumeralType();
+    if (!record->hasDefinition())
+        return false;
+    if (record->isInStdNamespace()) {
+        auto const *container = dyn_cast<ClassTemplateSpecializationDecl>(record);
+        if (container && isOneOf(container, {"span", "shared_ptr", "unique_ptr"})) { // like a pointer
+            QualType const pointee = container->getTemplateArgs().get(0).getAsType();
+            return pointee.isConstQualified() && isConstantAllTheWay(pointee, depth + 1);
         }
-        path = name;
-        for (std::size_t pos; (pos = path.find("->")) != std::string::npos; ++pointers)
-            path.replace(pos, 2, ".");
-        pointers += static_cast<int>(std::ranges::count(path, '['));
+        return container && // these own their elements
+               isOneOf(container, {"vector", "array", "deque", "list", "forward_list", "basic_string",
+                                   "basic_string_view", "map", "multimap", "set", "multiset", "unordered_map",
+                                   "unordered_multimap", "unordered_set", "unordered_multiset", "pair", "optional"}) &&
+               std::ranges::all_of(container->getTemplateArgs().asArray(), [&](TemplateArgument const &argument) {
+                   if (argument.getKind() != TemplateArgument::Type)
+                       return true;
+                   auto const *policy = argument.getAsType()->getAsCXXRecordDecl();
+                   return (policy && policy->isInStdNamespace() &&
+                           isOneOf(policy, {"allocator", "less", "greater", "hash", "equal_to", "char_traits"})) ||
+                          isConstantAllTheWay(argument.getAsType(), depth + 1);
+               });
     }
-    bool isElement() const { return path.find_first_of("[(") != std::string::npos; }
+    return std::ranges::all_of(record->bases(),
+                               [&](auto const &base) { return isConstantAllTheWay(base.getType(), depth + 1); }) &&
+           std::ranges::all_of(record->fields(), [&](FieldDecl const *field) {
+               return !field->isMutable() && isConstantAllTheWay(field->getType(), depth + 1);
+           });
+}
 
-    // whether changing this changes `other`: it is the same, or a member or an element of this
-    bool contains(Place const &other) const {
-        return pointers <= other.pointers && other.path.starts_with(path) &&
-               (other.path.size() == path.size() || !isAsciiIdentifierContinue(other.path[path.size()]));
-    }
-};
-
-class Search {
+class Uses {
   public:
-    Search(Symbol const &size, VarDecl const *variable, Symbols &symbols)
-        : isNumber_(size.withoutLogarithm().kind() == SizeKind::plain), place_(size.name().text), variable_(variable),
-          symbols_(symbols) {}
+    Uses(Symbol const &size, ValueDecl const *variable) : variable_(variable), type_(typeOf(variable)) {
+        std::string const text = size.name().text;
+        std::string_view name = text;
+        bool const isDirect = name.find_first_of("*&[(") == std::string_view::npos && !name.contains("->");
+        name.remove_prefix(std::min(name.find_first_not_of("*&"), name.size()));
+        std::string const spelled = variable->getNameAsString();
+        isVariable_ = isDirect && name == spelled;
+        SizeKind const kind = size.withoutLogarithm().kind();
+        if (kind == SizeKind::plain)
+            subject_ = isDirect ? Subject::number : Subject::content;
+        else if (type_->isRecordType() && !isIterator() &&
+                 (kind != SizeKind::count || name.find_first_of("[(") != std::string_view::npos))
+            subject_ = Subject::content; // the sizes of the elements of a copy
+        else
+            subject_ = Subject::container;
+        if (name.starts_with(spelled))
+            for (name.remove_prefix(spelled.size()); name.starts_with('.');) {
+                name.remove_prefix(1);
+                auto const end = std::ranges::find_if_not(name, isAsciiIdentifier);
+                std::string field{name.begin(), end};
+                name.remove_prefix(field.size());
+                if (name.starts_with('('))
+                    break; // a member function
+                members_.push_back(std::move(field));
+            }
+    }
 
-    // whether something in `s` may change the size
-    bool isChangedIn(Stmt const *s) {
+    // whether all uses of the variable in `s` leave the size alone
+    bool areReads(Stmt const *s) {
         if (!s)
-            return false;
+            return true;
+        if (isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr>(s)) // not evaluated
+            return true;
+        // A container is known by the same name for the caller whatever happens to it, unless it is a copy.
+        if (subject_ == Subject::container && type_->isReferenceType() && !type_->getPointeeType()->isPointerType())
+            return true;
         if (auto const *lambda = dyn_cast<LambdaExpr>(s)) // capturing a variable is not a use of it
-            return isChangedIn(lambda->getBody()) ||
-                   std::ranges::any_of(lambda->captures(), [&](LambdaCapture const &capture) {
+            return areReads(lambda->getBody()) &&
+                   std::ranges::all_of(lambda->captures(), [&](LambdaCapture const &capture) {
                        auto const *init =
                            capture.capturesVariable() ? dyn_cast<VarDecl>(capture.getCapturedVar()) : nullptr;
-                       return init && init->isInitCapture() && isChangedIn(init->getInit());
+                       return !init || !init->isInitCapture() || areReads(init->getInit());
                    });
-        auto const *e = dyn_cast<Expr>(s);
-        if (!e)
-            return isChangedInside(s);
-        if (auto const *bin = dyn_cast<BinaryOperator>(e)) {
-            if (bin->isAssignmentOp() && isPath(bin->getLHS()))
-                return isAssigned(bin->getLHS(), bin->getOpcode() == BO_Assign) || isChangedIn(bin->getRHS());
-            if (bin->isComparisonOp()) // does not do anything with a pointer either
-                return isChangedByComparing(bin->getLHS()) || isChangedByComparing(bin->getRHS());
-        }
-        if (auto const *unary = dyn_cast<UnaryOperator>(e);
-            unary && unary->isIncrementDecrementOp() && isPath(unary->getSubExpr()))
-            return isAssigned(unary->getSubExpr(), false);
-        if (auto const *op = dyn_cast<CXXOperatorCallExpr>(e); op && op->getNumArgs() > 0 && isPath(op->getArg(0))) {
-            bool const isStep = op->getOperator() == OO_PlusPlus || op->getOperator() == OO_MinusMinus;
-            if (isStep || op->isAssignmentOp())
-                return isAssigned(op->getArg(0), op->getOperator() == OO_Equal) ||
-                       (op->getNumArgs() > 1 && isChangedIn(op->getArg(1)));
-        }
-        if (auto const *call = dyn_cast<CXXMemberCallExpr>(e); call && !isPath(e))
-            return isChangedIn(call->getCallee()) ||
-                   std::ranges::any_of(std::views::iota(0U, call->getNumArgs()), [&](unsigned i) {
-                       auto const *argument = call->getArg(i);
-                       return isPath(argument) && makesElement(call->getMethodDecl(), i) ? isChangedOnTheWay(argument)
-                                                                                         : isChangedIn(argument);
-                   });
-        if (!isPath(e))
-            return isChangedInside(e);
-        return (isWritable(e) && isHandedOver(e)) || isChangedOnTheWay(e);
+        if (auto const *ref = dyn_cast<DeclRefExpr>(s); ref && ref->getDecl() == variable_)
+            return isRead(ref);
+        parents_.push_back(s);
+        bool result = false;
+        if (auto const *loop = dyn_cast<CXXForRangeStmt>(s)) // as it is written
+            result = areReads(loop->getInit()) && areReads(loop->getRangeInit()) && areReads(loop->getBody());
+        else
+            result = std::ranges::all_of(s->children(), [&](Stmt const *child) { return areReads(child); });
+        parents_.pop_back();
+        return result;
     }
 
   private:
-    bool isNumber_; // or else the size of a container
-    Place place_;
-    VarDecl const *variable_;
-    Symbols &symbols_;
+    enum class Subject {
+        number,    // the value of the variable, or of a member of it
+        content,   // something else that can be found from it: behind a pointer, or an element
+        container, // the number of elements of a container
+    };
+    ValueDecl const *variable_;
+    QualType type_;
+    Subject subject_;
+    bool isVariable_;                   // the size is that of the variable itself
+    std::vector<std::string> members_;  // or else that of this member
+    std::vector<Stmt const *> parents_; // of the statement that is looked at, the nearest last
 
-    bool isPath(Expr const *e) const { return rootVariable(e) == variable_; }
-
-    bool isChangedInside(Stmt const *s) {
-        return std::ranges::any_of(s->children(), [&](Stmt const *child) { return isChangedIn(child); });
+    // a structured binding of a reference is a reference too, although its type does not say so
+    static QualType typeOf(ValueDecl const *variable) {
+        QualType const type = variable->getType();
+        auto const *binding = dyn_cast<BindingDecl>(variable);
+        bool const isReference = binding && binding->getDecomposedDecl()->getType()->isReferenceType();
+        return isReference && !type->isReferenceType() ? variable->getASTContext().getLValueReferenceType(type) : type;
     }
 
-    bool isChangedByComparing(Expr const *e) { return isPath(e) ? isChangedOnTheWay(e) : isChangedIn(e); }
+    static bool isAsciiIdentifier(char c) { return isAsciiIdentifierContinue(c); }
 
-    // Whether what `e` is used for may write to it: not if its value is read, or if it is only visible as a constant.
-    static bool isWritable(Expr const *e) {
-        if (auto const *cast = dyn_cast<ImplicitCastExpr>(e);
-            cast && (cast->getCastKind() == CK_PointerToBoolean || cast->getCastKind() == CK_UserDefinedConversion))
+    // the part of the variable that is looked at, while following an expression from the variable outwards
+    struct Part {
+        std::vector<std::string> members = {};
+        bool isKnown = true;    // whether `members` is all there is to know
+        bool isBehind = false;  // behind a pointer
+        bool isElement = false; // of a standard container
+    };
+
+    bool isIterator() const {
+        return isVariable_ && (type_->isPointerType() || (type_->isRecordType() && !isContainer(type_)));
+    }
+
+    // a member next to the one that the size is about
+    bool isElsewhere(Part const &part) const {
+        auto const [mine, other] = std::ranges::mismatch(members_, part.members);
+        return part.isKnown && mine != members_.end() && other != part.members.end();
+    }
+
+    // whether nothing can be done with a value of this type, or with a constant reference to one, that changes the size
+    bool isHarmless(QualType type) const {
+        if (type->isDependentType())
             return false;
-        QualType const type = e->getType();
-        if (type->isDependentType()) // in a template, what happens to it may not be known: assume nothing special
-            return false;
-        if (type->isPointerType())
-            return !type->getPointeeType().isConstQualified();
-        return e->isGLValue() && !type.isConstQualified();
+        if (subject_ == Subject::content)
+            return isConstantAllTheWay(type);
+        auto const *record = type->getAsCXXRecordDecl();
+        return !record || (record->hasDefinition() && !record->hasMutableFields());
     }
 
-    // `path` gets another value; if not `isReplaced`, one that depends on its old value
-    bool isAssigned(Expr const *path, bool isReplaced) {
-        Place const changed{symbols_.name(path).text};
-        // An iterator that moves stays in its container. A container that is changed is still known by the same name
-        // for the caller, unless it is a copy.
-        bool const isCaller = variable_->getType()->isReferenceType() || changed.pointers > 0;
-        if (isNumber_ || (isReplaced && !isCaller && !changed.isElement()))
-            if (changed.contains(place_))
-                return true;
-        return isChangedOnTheWay(path);
-    }
-
-    // a reference or pointer to `path` goes to something that may change it
-    bool isHandedOver(Expr const *path) {
-        if (!isNumber_)
-            return false;
-        Place changed{symbols_.name(path).text};
-        if (path->getType()->isPointerType())
-            ++changed.pointers; // only what it points to
-        return changed.contains(place_);
-    }
-
-    // whether something is changed in selecting `path` from its variable: by an index or a member function
-    bool isChangedOnTheWay(Expr const *path) {
-        for (Expr const *e = path; e;) {
-            e = e->IgnoreImplicit()->IgnoreParenCasts();
-            Expr const *from = selectedFrom(e);
-            if (auto const *call = dyn_cast<CallExpr>(e)) {
-                if (from && !onlySelects(call) && isHandedOver(from->IgnoreImplicit()))
-                    return true;
-                for (auto const *argument : call->arguments())
-                    if (argument != from && isChangedIn(argument))
-                        return true;
-            } else if (auto const *subscript = dyn_cast<ArraySubscriptExpr>(e)) {
-                if (isChangedIn(subscript->getIdx()))
-                    return true;
-            }
-            e = from;
-        }
-        return false;
-    }
-
-    // whether argument `i` of a member function of a standard container is only forwarded to construct an element, as
-    // in `threads.emplace_back(job, n)`
-    static bool makesElement(CXXMethodDecl const *method, unsigned i) {
-        auto const *pattern =
-            method && method->getParent()->isInStdNamespace() ? method->getTemplateInstantiationPattern() : nullptr;
-        if (!pattern || pattern->getNumParams() == 0)
-            return false;
-        QualType type = pattern->getParamDecl(std::min(i, pattern->getNumParams() - 1))->getType();
-        if (auto const *pack = type->getAs<PackExpansionType>())
-            type = pack->getPattern();
-        return type->isRValueReferenceType();
-    }
-
-    // whether calling this member function does not change its object, although the result may give access to it
-    static bool onlySelects(CallExpr const *call) {
-        auto const *method = dyn_cast_or_null<CXXMethodDecl>(call->getDirectCallee());
-        if (!method || method->isConst() || method->isStatic())
+    // whether the size is safe whatever is done with `e`; `parents` are the ones around it
+    bool isSafe(Expr const *e, Part const &part, std::size_t parents) const {
+        if (isElsewhere(part))
             return true;
+        if (subject_ == Subject::number && part.isBehind)
+            return true;
+        if (subject_ == Subject::container && (part.isBehind || part.isElement))
+            return true;
+        while (parents > 0 && isa<ParenExpr, ImplicitCastExpr>(parents_[parents - 1]))
+            --parents;
+        bool const isCast = parents > 0 && isa<ExplicitCastExpr>(parents_[parents - 1]); // can remove a `const`
+        if (!e->isGLValue())
+            return isHarmless(e->getType()) && !(isCast && e->getType()->isPointerType());
+        return e->getType().isConstQualified() && !isCast && isHarmless(e->getType());
+    }
+
+    // Whether the use `e` of the variable leaves the size alone: follow what becomes of it.
+    bool isRead(Expr const *e) const {
+        Part part;
+        for (std::size_t i = parents_.size();; --i) {
+            if (isSafe(e, part, i))
+                return true;
+            if (i == 0)
+                return false;
+            Stmt const *parent = parents_[i - 1];
+            if (isa<CompoundStmt>(parent)) // not used
+                return true;
+            if (auto const *loop = dyn_cast<CXXForRangeStmt>(parent))
+                return isReadByLoop(loop, e);
+            auto const *outer = dyn_cast<Expr>(parent);
+            if (!outer)
+                return false;
+            if (auto const *member = dyn_cast<MemberExpr>(outer)) {
+                auto const *field = dyn_cast<FieldDecl>(member->getMemberDecl());
+                if (!field) {
+                    auto const *call = i > 1 ? dyn_cast<CXXMemberCallExpr>(parents_[i - 2]) : nullptr;
+                    if (!call || !onlySelects(call->getMethodDecl()))
+                        return false;
+                    part.isElement = true;
+                    e = call;
+                    --i;
+                    continue;
+                }
+                if (member->isArrow())
+                    part.isBehind = true;
+                if (field->getParent()->isUnion() || !field->getIdentifier())
+                    part.isKnown = false;
+                if (part.isKnown && !part.isBehind && !part.isElement)
+                    part.members.push_back(field->getNameAsString());
+                part.isKnown = part.isKnown && !part.isBehind && !part.isElement;
+            } else if (auto const *call = dyn_cast<CallExpr>(outer)) {
+                if (isReadByCall(call, e))
+                    return true;
+                auto const *op = dyn_cast<CXXOperatorCallExpr>(call);
+                if (op && op->getArg(0) == e && onlySelects(dyn_cast_or_null<CXXMethodDecl>(op->getDirectCallee())))
+                    part.isElement = true;
+                else if (movedFrom(call) != e)
+                    return false;
+            } else if (auto const *unary = dyn_cast<UnaryOperator>(outer)) {
+                if (unary->isIncrementDecrementOp())
+                    return subject_ == Subject::container && isIterator();
+                if (unary->getOpcode() == UO_AddrOf)
+                    return isAddressOfConstant(i - 1);
+                if (unary->getOpcode() != UO_Deref)
+                    return false;
+                part.isBehind = true;
+            } else if (auto const *binary = dyn_cast<BinaryOperator>(outer)) {
+                if (binary->isAssignmentOp()) // an iterator that moves stays in its container
+                    return binary->isCompoundAssignmentOp() && subject_ == Subject::container && isIterator() &&
+                           binary->getLHS() == e;
+                if (e->isGLValue())
+                    return false;
+                if (binary->isComparisonOp() || (binary->isAdditiveOp() && !binary->getType()->isPointerType()))
+                    return true;
+                if (!binary->isAdditiveOp())
+                    return false;
+            } else if (isa<ArraySubscriptExpr>(outer)) {
+                part.isBehind = true;
+            } else if (auto const *conditional = dyn_cast<ConditionalOperator>(outer)) {
+                if (conditional->getCond() == e)
+                    return false;
+            } else if (auto const *cast = dyn_cast<CastExpr>(outer)) {
+                if (cast->getCastKind() == CK_ToVoid)
+                    return true;
+                if (!isa<ImplicitCastExpr>(cast) || !isKnownCast(cast))
+                    return false;
+            } else if (!isa<ParenExpr, FullExpr, MaterializeTemporaryExpr, CXXBindTemporaryExpr>(outer)) {
+                return false;
+            }
+            e = outer;
+        }
+    }
+
+    bool isKnownCast(CastExpr const *cast) const {
+        switch (cast->getCastKind()) {
+        case CK_LValueToRValue:
+        case CK_NoOp:
+        case CK_DerivedToBase:
+        case CK_UncheckedDerivedToBase:
+            return true;
+        case CK_ArrayToPointerDecay:
+            return subject_ == Subject::content;
+        default:
+            return false;
+        }
+    }
+
+    // whether a loop over `e` only reads its elements, if they matter
+    bool isReadByLoop(CXXForRangeStmt const *loop, Expr const *e) const {
+        if (subject_ == Subject::container)
+            return true;
+        auto const *record = e->getType()->getAsCXXRecordDecl();
+        QualType const element = loop->getLoopVariable()->getType();
+        return (e->getType()->isArrayType() || (record && record->isInStdNamespace())) &&
+               (!element->isReferenceType() || element->getPointeeType().isConstQualified()) &&
+               isHarmless(element.getNonReferenceType());
+    }
+
+    // whether the address that is taken by parent `i` is only used as that of a constant
+    bool isAddressOfConstant(std::size_t i) const {
+        while (i > 0 && isa<ParenExpr>(parents_[i - 1]))
+            --i;
+        auto const *cast = i > 0 ? dyn_cast<ImplicitCastExpr>(parents_[i - 1]) : nullptr;
+        if (!cast || cast->getCastKind() != CK_NoOp || !cast->getType()->isPointerType())
+            return false;
+        QualType const pointee = cast->getType()->getPointeeType();
+        for (--i; i > 0 && isa<ParenExpr>(parents_[i - 1]);)
+            --i;
+        return pointee.isConstQualified() && isHarmless(pointee) && !(i > 0 && isa<ExplicitCastExpr>(parents_[i - 1]));
+    }
+
+    // whether `call` takes `e` without changing the size
+    bool isReadByCall(CallExpr const *call, Expr const *e) const {
+        if (subject_ == Subject::container && isIterator()) {
+            if (auto const *op = dyn_cast<CXXOperatorCallExpr>(call); op && op->getArg(0) == e)
+                return op->getOperator() == OO_PlusPlus || op->getOperator() == OO_MinusMinus ||
+                       op->getOperator() == OO_PlusEqual || op->getOperator() == OO_MinusEqual;
+            if (movedFrom(call) == e) // moving from an iterator is copying it
+                return true;
+            auto const *callee = call->getDirectCallee();
+            return callee && callee->isInStdNamespace() && isOneOf(callee, {"advance"});
+        }
+        if (isRangeAccess(call, e))
+            return true;
+        auto const *member = dyn_cast<CXXMemberCallExpr>(call);
+        return member && isHarmless(e->getType()) && copiesIntoElement(member->getMethodDecl());
+    }
+
+    // Whether `call` is to a standard function that takes any range, but can only read or write its elements:
+    // `std::ranges::size(v)`, `std::begin(v)`, `std::ranges::sort(v)`.
+    bool isRangeAccess(CallExpr const *call, Expr const *e) const {
+        NamedDecl const *callee = call->getDirectCallee();
+        bool isInRanges = false;
+        if (auto const *op = dyn_cast<CXXOperatorCallExpr>(call); op && op->getOperator() == OO_Call) {
+            auto const *object = dyn_cast<DeclRefExpr>(op->getArg(0)->IgnoreParenImpCasts());
+            callee = object && op->getArg(0) != e ? object->getDecl() : nullptr;
+            for (auto const *dc = callee ? callee->getDeclContext() : nullptr; dc; dc = dc->getParent())
+                if (auto const *space = dyn_cast<NamespaceDecl>(dc); space && isOneOf(space, {"ranges"}))
+                    isInRanges = isInRanges || space->isInStdNamespace();
+        }
+        if (!callee || !(isInRanges || callee->isInStdNamespace()) || isa<CXXMethodDecl>(callee))
+            return false;
+        if (isOneOf(callee, {"size", "ssize", "empty"}))
+            return true;
+        return subject_ == Subject::container &&
+               (isInRanges ? !isOneOf(callee, {"swap"}) : isOneOf(callee, {"begin", "end", "data"}));
+    }
+
+    // Whether the arguments of a member function of a standard container are only copied into a new element. That is so
+    // for numbers and for the arguments of a thread; the constructor of another type can do anything with them.
+    static bool copiesIntoElement(CXXMethodDecl const *method) {
+        auto const *container = method ? dyn_cast<ClassTemplateSpecializationDecl>(method->getParent()) : nullptr;
+        if (!container || !container->isInStdNamespace() || !isOneOf(container, {"vector", "deque", "list"}) ||
+            !isOneOf(method, {"emplace", "emplace_back", "emplace_front"}))
+            return false;
+        QualType const element = container->getTemplateArgs().get(0).getAsType();
+        auto const *record = element->getAsCXXRecordDecl();
+        return element->isArithmeticType() ||
+               (record && record->isInStdNamespace() && isOneOf(record, {"thread", "jthread"}));
+    }
+
+    // whether a member function of a standard class gives access to elements, and does nothing else
+    static bool onlySelects(CXXMethodDecl const *method) {
+        if (!method || !method->getParent()->isInStdNamespace())
+            return false;
         switch (method->getOverloadedOperator()) {
         case OO_Subscript:
         case OO_Arrow:
         case OO_Star:
             return true;
         default:
-            break;
+            return isOneOf(method, {"begin", "end", "rbegin", "rend", "data", "at", "front", "back", "get", "value"});
         }
-        static constexpr std::string_view selectors[] = {"begin", "end", "data", "at", "front", "back", "get", "value"};
-        return method->getIdentifier() && std::ranges::contains(selectors, std::string_view{method->getName()});
     }
 };
 
 } // namespace
 
-// Whether `size`, which depends on `variable`, may differ in `body`, the body of the function of the variable, from
-// what it is at the start of it. A container that gets other contents counts as the same one, unless it is a copy or a
-// pointer that is assigned to: sizes are named after a container whatever happens to it.
-export bool mayChange(Symbol const &size, VarDecl const *variable, Stmt const *body, Symbols &symbols) {
-    return Search{size, variable, symbols}.isChangedIn(body);
+// Whether `size`, which depends on `variable`, may differ in `body` from what it is at the start of it.
+export bool mayChange(Symbol const &size, ValueDecl const *variable, Stmt const *body) {
+    return !Uses{size, variable}.areReads(body);
 }
 
 } // namespace csa

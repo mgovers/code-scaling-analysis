@@ -310,6 +310,17 @@ export class Symbols {
         return it == elements_.end() ? nullptr : &it->second;
     }
 
+    // The same variable, in a call of its function that is not known: nothing can be filled in for it. `inThisCall` is
+    // the opposite, for inside that function.
+    VariableId inUnknownCall(VariableId id) {
+        auto const *variable = declaration(id);
+        auto const [it, isNew] = unknownIds_.try_emplace(variable, VariableId{static_cast<int>(variables_.size())});
+        if (isNew)
+            variables_.push_back(variable);
+        return it->second;
+    }
+    VariableId inThisCall(VariableId id) const { return ids_.at(declaration(id)); }
+
     ValueDecl const *declaration(VariableId id) const { return variables_[static_cast<std::size_t>(id)]; }
 
     // `name` as it should read inside `reader`. A variable of another function gets the name of that function in
@@ -341,7 +352,8 @@ export class Symbols {
     ASTContext const &ctx_;
     PrintingPolicy pp_;
     std::map<ValueDecl const *, VariableId> ids_;
-    std::vector<ValueDecl const *> variables_; // by id
+    std::map<ValueDecl const *, VariableId> unknownIds_; // see inUnknownCall
+    std::vector<ValueDecl const *> variables_;           // by id
     std::map<VariableId, Name> elements_;
 
     VariableId id(ValueDecl const *variable) {
