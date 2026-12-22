@@ -306,6 +306,19 @@ expect("${err}" "passes them on): -\\033x\n")
 run(1 "escape/${escape}.cpp")
 expect("${err}" "not analyzed: escape/\\033.cpp")
 
+# nor can the name of a file in the results, which is also in the name of a lambda; other characters stay readable
+string(ASCII 194 155 control) # U+009B in UTF-8, which some terminals take for the start of a command
+file(
+    WRITE "${WORK_DIR}/escape/ö${escape}c${control}.cpp"
+    "template <class F> void call(F f) { f(); }\nvoid größe() { call([] {}); }\n"
+)
+run(0 "escape/ö${escape}c${control}.cpp" --)
+expect("${out}" "/ö\\033c\\302\\233.cpp:2: größe\n")
+expect("${out}" "call<(lambda at ö\\033c\\302\\233.cpp:2:")
+if(out MATCHES "${escape}|${control}")
+    message(FATAL_ERROR "a control character in the text output:\n${out}")
+endif()
+
 # --- exit status
 file(WRITE "${WORK_DIR}/good.cpp" "void good() {}\n")
 file(
@@ -322,6 +335,48 @@ run(1 --hide-diagnostics good.cpp -- --target=nonsense)
 expect("${err}" "not analyzed: good.cpp")
 run(2 --bound=nonsense good.cpp --)
 run(2 --no-such-option good.cpp --)
+
+# a file without functions has no results, but the output is still complete
+file(WRITE "${WORK_DIR}/nothing.cpp" "int nothing;\n")
+run(0 nothing.cpp --)
+if(NOT "${out}${err}" STREQUAL "")
+    message(FATAL_ERROR "text without results:\n${out}${err}")
+endif()
+run(0 --json nothing.cpp --)
+if(NOT out STREQUAL "[\n]\n")
+    message(FATAL_ERROR "JSON without results:\n${out}")
+endif()
+
+# results that cannot be written, both when the output fits in a buffer and when it does not
+if(EXISTS /dev/full)
+    set(many "")
+    foreach(i RANGE 500)
+        string(APPEND many "void f${i}() {}\n")
+    endforeach()
+    file(WRITE "${WORK_DIR}/many.cpp" "${many}")
+    foreach(
+        arguments
+        IN
+        ITEMS
+            "good.cpp"
+            "many.cpp"
+            "--json;nothing.cpp"
+            "--json;good.cpp"
+            "--json;many.cpp"
+    )
+        execute_process(
+            COMMAND "${CSA}" ${arguments} --
+            WORKING_DIRECTORY "${WORK_DIR}"
+            RESULT_VARIABLE rc
+            OUTPUT_FILE /dev/full
+            ERROR_VARIABLE err
+        )
+        if(NOT rc STREQUAL "1")
+            message(FATAL_ERROR "${arguments}: full disk, status ${rc}: ${err}")
+        endif()
+        expect("${err}" "csa-complexity: ")
+    endforeach()
+endif()
 
 # a directory that does not exist, as in an outdated database, does not end the run
 file(WRITE "${WORK_DIR}/stale/a.cpp" "void stale() {}\n")

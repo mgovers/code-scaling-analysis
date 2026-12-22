@@ -109,8 +109,9 @@ The formatters in pre-commit decide on the layout. In addition, prefer the patte
   `std::vector<int> zeros(n)` and `std::string line(80, '-')`. Existing code has both: check the meaning if you convert it.
 
 Use LLVM's streams only where LLVM or Clang needs one, such as for printing a type, or for `write_escaped`: text from the
-analyzed code or its compiler flags must not reach the terminal unescaped. Older code still uses `llvm::outs()` and
-`llvm::errs()`. Do not mix them with `std::print` for the same output: each has its own buffer, so the order can change.
+analyzed code or its compiler flags must not reach the terminal unescaped. The tool prints its results with
+`std::print`, and its messages with `llvm::errs()`. Do not mix the two for the same output: each has its own buffer, so
+the order can change.
 
 [clang-tidy](.clang-tidy) 23 looks for mistakes and for part of this style. Every warning is an error, and the "Build and
 test" check runs it. To run it yourself, build first, after every change to a module, and then:
