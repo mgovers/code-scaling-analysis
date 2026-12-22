@@ -221,6 +221,65 @@ result is linear in the radial part. That follows from the tree argument above, 
 On power-grid-model itself, the same kind of hints rename the solver's symbols, for example
 `--bound 'total(row_indptr_[...])=nnz' --bound 'size_=n_tree + n_cycle'`. Spell each pattern as that run prints it.
 
+## Comparing two versions of the code
+
+`src/compare/compare.py` takes the JSON output for two versions of a code base, and reports which functions got worse.
+Analyze both with the same version of the tool and the same options, and check that its exit status is 0. The example is in
+`tests/compare`:
+
+```bash
+csa-complexity --json old/grid.cpp -- -std=c++23 > old.json
+csa-complexity --json new/grid.cpp -- -std=c++23 > new.json
+uv run src/compare/compare.py old.json new.json --config grid.toml
+```
+
+```text
+WORSE  3 functions compared, 1 worse, 1 with a new unknown cost (0 functions are new, 0 are gone)
+
+RED     grid::solve  grid.cpp:24  linear -> quadratic
+          new: count(loads)*count(voltage)
+
+YELLOW  grid::report  grid.cpp:29
+          new, not counted or unknown: std::vector::vector
+```
+
+The configuration names the functions to check, and what may appear in them without an alarm, with the reason. Without
+`--config`, all functions are checked.
+
+```toml
+functions = ["grid::solve", "grid::report", "grid::upd*"] # without template arguments; `*` is any text
+
+[harmless]
+"std::format" = "only makes the text of errors"
+```
+
+- **Red:** the class goes up, or the degree: how many sizes are multiplied, including loops of an unknown size.
+- **Yellow:** a cost that is [not known or not counted](#what-is-not-known) is new, or a call of unknown cost is now
+  multiplied with more sizes, for example because it moved into a loop.
+- **Only listed:** other new terms, and all changes in functions that are not chosen.
+- **Ignored:** moved lines, other names for sizes, constant factors, new and removed functions, and terms that are gone.
+
+The exit status is 0 if nothing is worse, 1 if something is, and 2 if the results cannot be compared, or not completely:
+compile errors, a result that cannot be read, less than half of the functions in both results, or a chosen function that
+does not exist any more. Yellow counts as worse, because an unknown cost can be anything, and a check that passes is not
+read. `--yellow-passes` changes that. `--format` can also be `markdown` or `json`, and `--all` lists everything.
+
+Template instances are compared one by one, and reported as one function. The results do not have the types of parameters,
+so overloads are matched by their order in the file. If their number changed, those without a counterpart are compared with
+the most expensive old one, and a note says so. The start of `compare.py` has the exact rule.
+
+"Nothing worse" does not mean "not slower". These changes do not raise an alarm:
+
+- more of a cost that was not counted before, such as a second copy of a vector, also if it is in a loop;
+- another size in the place of the old one, such as all rows instead of one row: this looks like another name;
+- a new term of the same degree, also if its size is much larger in practice;
+- a function that got worse while its number of overloads changed, or while its overloads changed places, if an old one was
+  as expensive;
+- an expensive new function, unless a chosen function calls it.
+
+An unknown function with another name is yellow, although it can be the same one. "Not there any more" in the report helps
+to see that.
+
 ## Tests
 
 Test cases live in `tests/cases/<name>/<name>.cpp`. Each carries `// CHECK: <function> O(...)` expectations that are

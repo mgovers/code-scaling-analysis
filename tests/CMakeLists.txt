@@ -48,4 +48,14 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_input.cmake
 )
 
+# comparing two results. tomllib came with Python 3.11
+find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+add_test(
+    NAME csa_compare
+    COMMAND
+        ${CMAKE_COMMAND} -E env CSA=$<TARGET_FILE:csa-complexity>
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_compare.py
+)
+
 add_subdirectory(cases)
