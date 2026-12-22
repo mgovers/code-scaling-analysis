@@ -345,4 +345,36 @@ export tooling::CommandLineArguments allowedFlags(tooling::CommandLineArguments 
     return result;
 }
 
+// whether the name of `file` tells Clang its language: it reads `.h` as C, and does not know other extensions
+bool tellsLanguage(llvm::StringRef file) {
+    auto const type = driver::types::lookupTypeForExtension(llvm::sys::path::extension(file).ltrim('.'));
+    return type != driver::types::TY_CHeader && type != driver::types::TY_INVALID;
+}
+
+// `commandLine`, which Clang derived from `original`, the command of the similar file `similar`, without a language
+// that is only Clang's guess from the name of that file: it writes `-x c-header` if that is a `.h` file.
+export tooling::CommandLineArguments withoutGuessedLanguage(tooling::CommandLineArguments commandLine,
+                                                            llvm::StringRef similar,
+                                                            tooling::CommandLineArguments const &original) {
+    if (tellsLanguage(similar) || parse(original).hasArg(options::OPT_x))
+        return commandLine;
+    std::vector<std::string> const guess{"-x", "c-header"};
+    if (auto const found = std::ranges::find_end(commandLine, guess); !found.empty())
+        commandLine.erase(found.begin(), found.end());
+    return commandLine;
+}
+
+// `commandLine`, with C++ as the language of `file` if its name does not tell. A `-x` that is already in `commandLine`
+// comes later, so it wins. This is not done with
+// `--driver-mode`, which also applies to C files and is part of the name of the configuration file that Clang reads.
+export tooling::CommandLineArguments preferCxx(tooling::CommandLineArguments commandLine, llvm::StringRef file) {
+    if (commandLine.empty() || tellsLanguage(file))
+        return commandLine;
+    if (llvm::is_contained(commandLine, "--driver-mode=cl")) // only with trusted flags
+        commandLine.insert(commandLine.begin() + 1, "/TP");
+    else
+        commandLine.insert(commandLine.begin() + 1, {"-x", "c++-header"});
+    return commandLine;
+}
+
 } // namespace csa

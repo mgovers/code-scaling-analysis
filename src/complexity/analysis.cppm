@@ -35,6 +35,7 @@ module;
 #include "clang/Tooling/CompilationDatabase.h"
 #include "clang/Tooling/Tooling.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
@@ -216,6 +217,8 @@ class UsableCommands : public tooling::CompilationDatabase {
             return !command.Directory.empty() && !llvm::sys::fs::is_directory(command.Directory + "/.");
         });
         complete_ = found > 0 && commands_.size() == found;
+        for (auto &command : commands_)
+            removeGuess(all, command);
     }
     std::vector<tooling::CompileCommand> getCompileCommands(StringRef) const override { return commands_; }
 
@@ -223,6 +226,17 @@ class UsableCommands : public tooling::CompilationDatabase {
     bool complete() const { return complete_; } // there are commands, and none was left out
 
   private:
+    // the command of a file that is not in the database comes from a similar file
+    static void removeGuess(CompilationDatabase const &all, tooling::CompileCommand &command) {
+        StringRef similar = command.Heuristic;
+        if (!similar.consume_front("inferred from "))
+            return;
+        SmallString<128> path = similar;
+        llvm::sys::path::make_absolute(command.Directory, path);
+        for (auto const &original : all.getCompileCommands(tooling::getAbsolutePath(path)))
+            command.CommandLine = withoutGuessedLanguage(std::move(command.CommandLine), similar, original.CommandLine);
+    }
+
     std::vector<tooling::CompileCommand> commands_;
     bool complete_ = false;
 };
@@ -243,6 +257,8 @@ export Analysis analyze(tooling::CompilationDatabase const &compilations, std::v
             tool.appendArgumentsAdjuster([&](tooling::CommandLineArguments const &args, StringRef file) {
                 return allowedFlags(args, file.str(), CSA_CLANG_COMPILER, analysis.droppedFlags);
             });
+        tool.appendArgumentsAdjuster(
+            preferCxx); // after the filter, which it does not need: it adds nothing of the database
         tool.appendArgumentsAdjuster(tooling::getInsertArgumentAdjuster(
             {"-fsyntax-only", "-resource-dir", CSA_CLANG_RESOURCE_DIR, "-ferror-limit=0"},
             tooling::ArgumentInsertPosition::END));
