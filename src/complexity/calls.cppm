@@ -150,6 +150,13 @@ const std::set<std::string> callsOnly = {
 // these add everything to a value that they are given, which they may copy each time
 const std::set<std::string> folds = {"accumulate",       "reduce",    "inner_product",
                                      "transform_reduce", "fold_left", "fold_right"};
+// these set elements to a value that they are given
+const std::set<std::string> fills = {"fill", "replace_if", "replace_copy_if"};
+// these set elements to what a function returns
+const std::set<std::string> makesElements = {
+    "generate",       "transform",      "adjacent_difference",      "partial_sum",
+    "inclusive_scan", "exclusive_scan", "transform_inclusive_scan", "transform_exclusive_scan",
+};
 // These only move or copy elements, as they are.
 const std::set<std::string> copiesOnly = {
     "copy",
@@ -753,6 +760,26 @@ export class CallAnalyzer {
             for (auto const *fd : functions)
                 given.push_back(fd->getReturnType());
         if (!std::ranges::all_of(called, [&](auto const &functions) { return takesAsIs(functions, given); }))
+            return false;
+        // what a function returns is used as it is: as an element, or else as a number or a condition
+        auto returnsAsIs = [&](FunctionDecl const *fd) {
+            QualType const type = fd->getReturnType().getNonReferenceType().getCanonicalType().getUnqualifiedType();
+            bool const makes = makesElements.contains(name);
+            return name == "for_each" ||
+                   (Library::isPlainValue(type) ? areNumbers || !makes
+                                                : makes && elements.contains(type.getAsOpaquePtr()));
+        };
+        // `[](int sum, int x) {...}` converts elements of an own class, although it is also given a number
+        auto takesElements = [&](std::vector<FunctionDecl const *> const &functions) {
+            return std::ranges::any_of(functions, [&](FunctionDecl const *fd) {
+                return std::ranges::any_of(fd->parameters(), [](ParmVarDecl const *parameter) {
+                    return !Library::isPlainValue(parameter->getType());
+                });
+            });
+        };
+        if (!std::ranges::all_of(called, [&](auto const &all) { return std::ranges::all_of(all, returnsAsIs); }) ||
+            (folds.contains(name) && !areNumbers && !std::ranges::any_of(called, takesElements)) ||
+            (fills.contains(name) && !areNumbers))
             return false;
         // an element that is made from something else has a constructor for that, which can do anything
         return isCovered && (name != "to" || (Library::isGrowing(call->getType()) && isRange(call->getType()))) &&
