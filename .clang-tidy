@@ -18,9 +18,6 @@
 #   performance-enum-size, and the other checks of misc-, readability- and cppcoreguidelines-, of which only those
 #   listed below are on (for example misc-include-cleaner, misc-const-correctness, readability-redundant-member-init and
 #   cppcoreguidelines-special-member-functions)
-#
-# Not yet: existing code has findings. Turn each on together with the fix:
-#   performance-use-std-move
 
 Checks: >
   -*,
@@ -38,7 +35,6 @@ Checks: >
   -modernize-use-trailing-return-type,
   performance-*,
   -performance-enum-size,
-  -performance-use-std-move,
   cppcoreguidelines-avoid-reference-coroutine-parameters,
   cppcoreguidelines-interfaces-global-init,
   cppcoreguidelines-misleading-capture-default-by-value,

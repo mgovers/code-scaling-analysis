@@ -476,7 +476,7 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
                 Poly power = Poly::constant(1);
                 for (int k = 0; k < e; ++k)
                     power = power * base;
-                base = power;
+                base = std::move(power);
             }
             return base;
         };
