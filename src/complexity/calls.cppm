@@ -582,8 +582,12 @@ export class CallAnalyzer {
         auto const *callee = dyn_cast<MemberExpr>(cast<CallExpr>(call)->getCallee()->IgnoreParenImpCasts());
         if (callee && callee->hasQualifier()) // `Base::run()`
             return method;
-        Expr const *object = callee ? callee->getBase() : cast<CallExpr>(call)->getArg(0);
-        return method->getDevirtualizedMethod(object, false);
+        Expr const *object = objectOf(call); // also inside a template
+        if (auto const *op = dyn_cast<CXXOperatorCallExpr>(call))
+            object = op->getArg(0);
+        else if (auto const *member = dyn_cast<CXXMemberCallExpr>(call)) // `(object.*&Base::run)()` as well
+            object = member->getImplicitObjectArgument();
+        return method->getDevirtualizedMethod(object, false); // null if there is no object, unless `method` is final
     }
 
     // the cost of a call that does not tell which function it calls
