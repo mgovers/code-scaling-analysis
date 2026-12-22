@@ -125,6 +125,10 @@ export class CostAnalyzer final : private CostEvaluator {
         }
         case Stmt::DoStmtClass: {
             auto const *w = cast<DoStmt>(s);
+            // `do {...} while (false)`, as in many macros, is not a loop; but `f(v) && false` calls `f`
+            bool again = true;
+            if (!w->getCond()->isValueDependent() && w->getCond()->EvaluateAsBooleanCondition(again, ctx_) && !again)
+                return cost(w->getBody()) + cost(w->getCond());
             return repeated(loops_.describe(w), {w->getCond(), w->getBody()});
         }
         case Stmt::LambdaExprClass: { // body is accounted for where it is called
