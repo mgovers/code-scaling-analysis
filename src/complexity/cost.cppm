@@ -77,6 +77,8 @@ export class CostAnalyzer final : private CostModel {
     Poly cost(Stmt const *s) override {
         if (!s)
             return {};
+        if (auto call = calls_.tryCost(s))
+            return *std::move(call);
 
         switch (s->getStmtClass()) {
         case Stmt::ForStmtClass: {
@@ -99,13 +101,6 @@ export class CostAnalyzer final : private CostModel {
         }
         case Stmt::LambdaExprClass: // body is accounted for where it is called
             return {};
-        case Stmt::CallExprClass:
-        case Stmt::CXXMemberCallExprClass:
-        case Stmt::CXXOperatorCallExprClass:
-        case Stmt::RecoveryExprClass:
-            if (auto const *e = dyn_cast<Expr>(s); e && isCall(e))
-                return calls_.cost(e);
-            break;
         case Stmt::BinaryOperatorClass:
         case Stmt::CompoundAssignOperatorClass:
         case Stmt::UnaryOperatorClass:
