@@ -147,7 +147,7 @@ export class LoopNest {
         : ctx_(ctx), symbols_(symbols), partitioned_(partitioned) {}
 
     // of the variables in the loops described so far
-    Signs const &signs() const { return signs_; }
+    Signs &signs() { return signs_; }
 
     // Describe a loop inside the current nest. It only becomes part of the nest with enter().
     Loop describe(ForStmt const *f) {

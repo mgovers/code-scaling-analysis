@@ -392,7 +392,7 @@ export class CallAnalyzer {
                 known = known && isSelection(range.what);
                 return Poly::symbol(Symbol{range.kind, symbols_.name(range.what)});
             },
-            loops_.signs());
+            loops_.signs(), loops_.signs().isNegated(variable));
         return known ? std::optional(result) : std::nullopt;
     }
 
@@ -559,7 +559,9 @@ export class CallAnalyzer {
         bool const isParameter = size.name().isJustVariable();
         auto const sizeOf = [&](Range const &range) { return loops_.sizeOf(range, LoopNest::PartRule::element); };
         if (isParameter && size.kind() == SizeKind::plain)
-            return sizeOfValue(arg, ctx_, [&](Range const &range) { return sizeOf(range).value; }, loops_.signs());
+            return sizeOfValue(
+                arg, ctx_, [&](Range const &range) { return sizeOf(range).value; }, loops_.signs(),
+                loops_.signs().isNegated(symbols_.declaration(*size.variable())));
 
         Range const range = describeRange(arg);
         Name const argument = symbols_.name(range.what);

@@ -103,8 +103,19 @@ export class Signs {
         return ref && counters_.contains(ref->getDecl());
     }
 
+    // A size that stands for the negative of `e`: what is filled in for the variables in it can have either sign.
+    void addNegated(Stmt const *e) {
+        if (auto const *ref = dyn_cast_or_null<DeclRefExpr>(e))
+            negated_.insert(ref->getDecl());
+        if (e)
+            for (auto const *child : e->children())
+                addNegated(child);
+    }
+    bool isNegated(ValueDecl const *variable) const { return negated_.contains(variable); }
+
   private:
     std::set<ValueDecl const *> counters_;
+    std::set<ValueDecl const *> negated_;
 
     // whether `e`, the last part of a `for`, does not do anything else to `variable`: `++i`, `i += 2, ++j`
     static bool countsUp(Expr const *e, VarDecl const *variable, auto const &isOnlyRead, ASTContext const &ctx) {
@@ -234,8 +245,7 @@ export std::optional<long> constantSize(Expr const *e, ASTContext const &ctx) {
 // difference is at most what is subtracted from, unless the code shows that it subtracts something negative.
 template <class SizeOf> class ValueSize {
   public:
-    ValueSize(ASTContext const &ctx, SizeOf const &sizeOf, Signs const &signs)
-        : ctx_(ctx), sizeOf_(sizeOf), signs_(signs) {}
+    ValueSize(ASTContext const &ctx, SizeOf const &sizeOf, Signs &signs) : ctx_(ctx), sizeOf_(sizeOf), signs_(signs) {}
 
     Poly size(Expr const *e) const {
         e = e->IgnoreParenImpCasts();
@@ -262,7 +272,9 @@ template <class SizeOf> class ValueSize {
                 if (added)
                     return *added;
                 // it scales with the input only if this is a way to negate (`0 - first`)
-                return size(signs_.isCounter(rhs) ? lhs : rhs);
+                if (signs_.isCounter(rhs))
+                    return size(lhs);
+                return sizeOfNegative(rhs);
             }
             case BO_Mul: {
                 if (isNegativeConstant(lhs))
@@ -289,10 +301,17 @@ template <class SizeOf> class ValueSize {
         return sizeOf_(Range{SizeKind::plain, e});
     }
 
+    // the size of `e` or `-e`, whichever is larger
+    Poly sizeOfEither(Expr const *e) const {
+        signs_.addNegated(e);
+        auto const other = negative(e);
+        return other ? size(e) + *other : size(e);
+    }
+
   private:
     ASTContext const &ctx_;
     SizeOf const &sizeOf_;
-    Signs const &signs_;
+    Signs &signs_;
 
     bool isConstant(Expr const *e) const { return constantSize(e->IgnoreParenImpCasts(), ctx_).has_value(); }
 
@@ -322,8 +341,10 @@ template <class SizeOf> class ValueSize {
 
     // the size of `-e`, if that is all there is: then `e` has to be negative for it to matter
     Poly sizeOfNegative(Expr const *e) const {
-        auto value = negative(e);
-        return value ? *std::move(value) : size(e);
+        if (auto value = negative(e))
+            return *std::move(value);
+        signs_.addNegated(e);
+        return size(e);
     }
 
     // The size of `-e` as far as the code shows that it can be positive, up to a constant: at most `hi` for the
@@ -369,9 +390,11 @@ template <class SizeOf> class ValueSize {
     }
 };
 
+// `isNegated`: it is filled in for a variable that is negated, see Signs::addNegated
 export template <class SizeOf>
-Poly sizeOfValue(Expr const *e, ASTContext const &ctx, SizeOf const &sizeOf, Signs const &signs) {
-    return ValueSize<SizeOf>{ctx, sizeOf, signs}.size(e);
+Poly sizeOfValue(Expr const *e, ASTContext const &ctx, SizeOf const &sizeOf, Signs &signs, bool isNegated = false) {
+    ValueSize<SizeOf> const value{ctx, sizeOf, signs};
+    return isNegated ? value.sizeOfEither(e) : value.size(e);
 }
 
 // The expression that a local variable has the value of, or refers to, as long as it exists: its initializer, unless

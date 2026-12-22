@@ -41,6 +41,15 @@
 // CHECK: ex::product_of_negated O(hi*k + k*lo)
 // CHECK: ex::negated_minus_one O(m)
 //
+// The minus sign can be in another function than the difference: what the function negates can have either sign, so
+// both sides are kept.
+//
+// CHECK: ex::negated_in_callee O(hi + lo)
+// CHECK: ex::negated_in_callee_of_callee O(hi + lo)
+// CHECK: ex::negated_local O(hi + lo)
+// CHECK: ex::subtracted_in_callee O(hi + lo)
+// CHECK: ex::negative_argument O(m)
+//
 // controls: otherwise a difference is at most what is subtracted from
 //
 // CHECK: ex::difference O(n)
@@ -206,4 +215,15 @@ void constant_triangle_in_steps() {
         }
     }
 }
+void negated_in_callee(int lo, int hi) { before_zero_negated(lo - hi); }
+void pass_on(int n) { before_zero_negated(n); }
+void negated_in_callee_of_callee(int lo, int hi) { pass_on(lo - hi); }
+void difference_first(int lo, int hi) {
+    int const d = lo - hi;
+    for (int i = 0; i < -d; ++i) {
+    }
+}
+void negated_local(int lo, int hi) { difference_first(lo, hi); }
+void subtracted_in_callee(int lo, int hi) { before_zero(lo - hi); }
+void negative_argument(int m) { before_zero(-m); }
 } // namespace ex
