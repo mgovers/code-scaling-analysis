@@ -37,6 +37,10 @@ The exit status is 0 if every source file was analyzed, also if it has compile e
 example because it, or the directory of its compile command, does not exist (stderr names it, the other files are still
 reported); and 2 for invalid options.
 
+A function that does not compile can be missing from the results. If any file has compile errors, stderr names it, and
+`"compile_errors"` is true in every entry of the JSON output, also in those of other files. A file without any function
+left has no entry of its own that could say so.
+
 ### Compiler flags
 
 The tool parses the code with the compiler flags after `--`. Without `--`, it takes them from the

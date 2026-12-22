@@ -95,8 +95,9 @@ export struct Result {
 
 export struct Analysis {
     std::vector<Result> results;
-    std::vector<std::string> notAnalyzed;  // the source files that could not be read or have no usable compile command
-    std::vector<std::string> droppedFlags; // the compiler flags that were not passed on, sorted and without duplicates
+    std::vector<std::string> notAnalyzed;   // the source files that could not be read or have no usable compile command
+    std::vector<std::string> compileErrors; // the source files that do not compile: their results may miss functions
+    std::vector<std::string> droppedFlags;  // the compiler flags that were not passed on, sorted and without duplicates
 };
 
 namespace {
@@ -212,29 +213,37 @@ class Consumer : public ASTConsumer {
 
 class Action : public ASTFrontendAction {
   public:
-    Action(Options const &opts, std::vector<Result> &results, std::size_t &analyzed)
-        : opts_(opts), results_(results), analyzed_(analyzed) {}
+    Action(Options const &opts, std::vector<Result> &results, std::size_t &analyzed, bool &hasErrors)
+        : opts_(opts), results_(results), analyzed_(analyzed), hasErrors_(hasErrors) {}
     std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &, StringRef) override {
         return std::make_unique<Consumer>(opts_, results_, analyzed_);
+    }
+    void EndSourceFileAction() override {
+        // not for a warning that `-Werror` makes an error: that leaves nothing out
+        hasErrors_ |= getCompilerInstance().getDiagnostics().hasUncompilableErrorOccurred();
     }
 
   private:
     Options const &opts_;
     std::vector<Result> &results_;
     std::size_t &analyzed_;
+    bool &hasErrors_;
 };
 
 class Factory : public tooling::FrontendActionFactory {
   public:
     // `analyzed` counts the translation units that were parsed, with or without errors
-    Factory(Options const &opts, std::vector<Result> &results, std::size_t &analyzed)
-        : opts_(opts), results_(results), analyzed_(analyzed) {}
-    std::unique_ptr<FrontendAction> create() override { return std::make_unique<Action>(opts_, results_, analyzed_); }
+    Factory(Options const &opts, std::vector<Result> &results, std::size_t &analyzed, bool &hasErrors)
+        : opts_(opts), results_(results), analyzed_(analyzed), hasErrors_(hasErrors) {}
+    std::unique_ptr<FrontendAction> create() override {
+        return std::make_unique<Action>(opts_, results_, analyzed_, hasErrors_);
+    }
 
   private:
     Options const &opts_;
     std::vector<Result> &results_;
     std::size_t &analyzed_;
+    bool &hasErrors_;
 };
 
 // The commands of one file. Clang ends the program if it cannot enter the directory of a command, which is common in an
@@ -298,11 +307,14 @@ export Analysis analyze(tooling::CompilationDatabase const &compilations, std::v
             tool.setDiagnosticConsumer(&ignore);
 
         std::size_t analyzed = 0;
-        Factory factory(options, analysis.results, analyzed);
+        bool hasErrors = false;
+        Factory factory(options, analysis.results, analyzed, hasErrors);
         tool.run(&factory); // return code ignored: it is also an error if the input does not compile
         // a database can have several commands for one file
         if (!commands.complete() || analyzed < commands.size())
             analysis.notAnalyzed.push_back(path);
+        if (hasErrors)
+            analysis.compileErrors.push_back(path);
     }
     std::ranges::sort(analysis.results, [](Result const &a, Result const &b) {
         return std::tie(a.file, a.line) < std::tie(b.file, b.line);

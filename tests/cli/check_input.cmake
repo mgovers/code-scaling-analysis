@@ -376,3 +376,35 @@ file(
 run(1 --hide-diagnostics several/a.cpp)
 expect("${out}" "several")
 expect("${err}" "not analyzed: several/a.cpp")
+
+# --- compile errors: still analyzed, but the result says so, also in the entries of a file without errors. A warning
+# that is made an error is not one, because it leaves nothing out.
+file(WRITE "${WORK_DIR}/good.cpp" "int good() { return 1; }\n")
+file(WRITE "${WORK_DIR}/bad.cpp" "missing_type bad() { return 1; }\n")
+file(
+    WRITE "${WORK_DIR}/include.cpp"
+    "#include \"missing.hpp\"\nint f() { return 1; }\n"
+)
+file(WRITE "${WORK_DIR}/warning.cpp" "int f() { int unused; return 1; }\n")
+set(typed --hide-diagnostics --json)
+foreach(files IN ITEMS "bad.cpp;good.cpp" "good.cpp;bad.cpp" "include.cpp")
+    run(0 ${typed} ${files} --)
+    string(JSON errors GET "${out}" 0 compile_errors)
+    if(NOT errors)
+        message(FATAL_ERROR "${files}: no compile errors in:\n${out}")
+    endif()
+    expect("${err}" "csa-complexity: compile errors")
+endforeach()
+foreach(files IN ITEMS "good.cpp" "warning.cpp")
+    run(0
+        ${typed}
+        ${files}
+        --
+        -Wall
+        -Werror
+    )
+    string(JSON errors GET "${out}" 0 compile_errors)
+    if(errors OR err MATCHES "compile errors")
+        message(FATAL_ERROR "${files}: compile errors in:\n${out}${err}")
+    endif()
+endforeach()

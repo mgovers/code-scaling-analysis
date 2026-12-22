@@ -121,7 +121,7 @@ int main(int argc, char const **argv) {
         }
         options.bounds.push_back(std::move(*parsed));
     }
-    auto const [results, notAnalyzed, droppedFlags] =
+    auto const [results, notAnalyzed, compileErrors, droppedFlags] =
         csa::analyze(parser->getCompilations(), parser->getSourcePathList(), options, hideDiagnostics);
 
     // the names come from the analyzed code: escaped, so that they cannot control the terminal
@@ -133,6 +133,8 @@ int main(int argc, char const **argv) {
     }
     for (auto const &path : notAnalyzed)
         llvm::errs().write_escaped("csa-complexity: not analyzed: " + path) << "\n";
+    for (auto const &path : compileErrors)
+        llvm::errs().write_escaped("csa-complexity: compile errors, so results can be missing: " + path) << "\n";
 
     using csa::bigO, csa::complexityClass, csa::toString;
     if (json) {
@@ -144,8 +146,10 @@ int main(int argc, char const **argv) {
                          << "\", \"big_o\": \"" << jsonEscape(bigO(r.cost)) << "\", \"class\": \""
                          << complexityClass(r.cost) << "\", \"recursive\": " << (r.recursive ? "true" : "false")
                          << ", \"incomplete\": " << (r.isIncomplete() ? "true" : "false")
-                         << ", \"unknown\": " << jsonList(csa::placeholders(r.cost))
-                         << ", \"not_counted\": " << jsonList(r.notCounted) << "}"
+                         << ", \"unknown\": " << jsonList(csa::placeholders(r.cost)) << ", \"not_counted\": "
+                         << jsonList(r.notCounted)
+                         // of the whole run, because a file with errors may have no entry of its own
+                         << ", \"compile_errors\": " << (compileErrors.empty() ? "false" : "true") << "}"
                          << (i + 1 < results.size() ? "," : "") << "\n";
         }
         llvm::outs() << "]\n";
