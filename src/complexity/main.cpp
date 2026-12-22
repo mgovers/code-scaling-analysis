@@ -98,6 +98,26 @@ std::string jsonList(auto const &strings) {
     return o + "]";
 }
 
+// Text from the analyzed code, or the name of one of its files, without control characters: these could change what the
+// terminal shows. Like LLVM's `write_escaped`, but letters that are not ASCII stay as they are.
+std::string terminalEscape(std::string_view s) {
+    std::string o;
+    bool afterC2 = false; // in UTF-8, the control characters U+0080 to U+009F are C2 and a byte from 80 to 9F
+    for (char const c : s) {
+        auto const byte = static_cast<unsigned char>(c);
+        if (afterC2 && byte >= 0x80 && byte < 0xa0) {
+            o.pop_back();
+            o += std::format("\\302\\{:03o}", byte);
+        } else if (byte < 0x20 || byte == 0x7f) {
+            o += std::format("\\{:03o}", byte);
+        } else {
+            o += c;
+        }
+        afterC2 = byte == 0xc2;
+    }
+    return o;
+}
+
 // the first few names; the JSON output has all of them
 std::string shortList(std::set<std::string> const &names) {
     std::size_t const shown = names.size() > 4 ? 3 : names.size();
@@ -186,11 +206,11 @@ void printJson(csa::Analysis const &analysis) {
 
 void printText(std::vector<csa::Result> const &results) {
     for (auto const &r : results) {
-        std::print("{}:{}: {}\n    cost  = {}\n    class = {}{} {}{}\n", r.file, r.line, r.name, toString(r.cost),
-                   r.isIncomplete() ? "at least " : "", complexityClass(r.cost), bigO(r.cost),
-                   r.recursive ? " (recursive)" : "");
+        std::print("{}:{}: {}\n    cost  = {}\n    class = {}{} {}{}\n", terminalEscape(r.file), r.line,
+                   terminalEscape(r.name), terminalEscape(toString(r.cost)), r.isIncomplete() ? "at least " : "",
+                   complexityClass(r.cost), terminalEscape(bigO(r.cost)), r.recursive ? " (recursive)" : "");
         if (!r.notCounted.empty())
-            std::println("    not counted = {}", shortList(r.notCounted));
+            std::println("    not counted = {}", terminalEscape(shortList(r.notCounted)));
     }
 }
 
