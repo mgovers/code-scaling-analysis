@@ -46,9 +46,12 @@
 //
 // CHECK: ex::negated_in_callee O(hi + lo)
 // CHECK: ex::negated_in_callee_of_callee O(hi + lo)
-// CHECK: ex::negated_local O(hi + lo)
 // CHECK: ex::subtracted_in_callee O(hi + lo)
 // CHECK: ex::negative_argument O(m)
+//
+// The initializer of a local variable shows what is negated: -(lo - hi) again.
+//
+// CHECK: ex::negated_local O(hi)
 //
 // controls: otherwise a difference is at most what is subtracted from
 //

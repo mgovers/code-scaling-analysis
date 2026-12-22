@@ -33,6 +33,13 @@
 // CHECK: ex::call_constant_view O(constant_view::v.n[...])
 // CHECK: ex::call_constant_cast O(constant_cast::p[...])
 //
+// a constant that is written after all: its `const` is cast away somewhere else in the function
+//
+// CHECK: ex::call_constant_reference O(constant_reference::n)
+// CHECK: ex::call_constant_pointer O(constant_pointer::n)
+// CHECK: ex::call_constant_c_cast O(constant_c_cast::n)
+// CHECK: ex::call_constant_object O(constant_object::s.size)
+//
 // a copied container that gets another size is not the caller's any more
 //
 // CHECK: ex::call_resized O(count(resized::v))
@@ -60,6 +67,7 @@
 //
 // CHECK: ex::call_reads O(m)
 // CHECK: ex::call_pointer_reads O(t->size)
+// CHECK: ex::call_other_constant O(m)
 // CHECK: ex::call_container_reads O(count(w)*log(count(w)))
 
 #include <algorithm>
@@ -356,4 +364,48 @@ void container_reads(std::vector<int> v) {
     }
 }
 void call_container_reads(std::vector<int> const &w) { container_reads(w); }
+
+void constant_reference(int k) {
+    int n = 1;
+    int const &r = n;
+    const_cast<int &>(r) = k;
+    for (int i = 0; i < n; ++i) {
+    }
+}
+void call_constant_reference(int m) { constant_reference(m); }
+
+void constant_pointer(int k) {
+    int n = 1;
+    int const *p = &n;
+    *const_cast<int *>(p) = k;
+    for (int i = 0; i < n; ++i) {
+    }
+}
+void call_constant_pointer(int m) { constant_pointer(m); }
+
+void constant_c_cast(int k) {
+    int n = 1;
+    int const &r = n;
+    (int &)r = k;
+    for (int i = 0; i < n; ++i) {
+    }
+}
+void call_constant_c_cast(int m) { constant_c_cast(m); }
+
+void constant_object(Sized s, int k) {
+    Sized const &r = s;
+    const_cast<Sized &>(r).size = k;
+    for (int i = 0; i < s.size; ++i) {
+    }
+}
+void call_constant_object(Sized t, int m) { constant_object(t, m); }
+
+// what is cast is text, so it cannot be n
+void other_constant(int n, char const *text) {
+    int const &r = n;
+    *const_cast<char *>(text) = 'x';
+    for (int i = 0; i < r; ++i) {
+    }
+}
+void call_other_constant(int m, char const *text) { other_constant(m, text); }
 } // namespace ex
