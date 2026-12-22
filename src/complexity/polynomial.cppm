@@ -613,7 +613,7 @@ export std::string bigO(Poly const &p) {
 }
 
 // The class of the known part: what the class would be if everything that could not be derived were constant.
-export std::string complexityClass(Poly const &p) {
+export std::string_view complexityClass(Poly const &p) {
     std::pair<int, int> highest{0, 0};
     for (auto const &[m, c] : p.terms)
         if (c != 0)

@@ -20,7 +20,7 @@
 #   cppcoreguidelines-special-member-functions)
 #
 # Not yet: existing code has findings. Turn each on together with the fix:
-#   modernize-use-string-view, performance-inefficient-string-concatenation, performance-no-automatic-move,
+#   performance-inefficient-string-concatenation, performance-no-automatic-move,
 #   performance-prefer-single-char-overloads (and its old name performance-faster-string-find),
 #   performance-unnecessary-value-param, performance-use-std-move
 
@@ -37,7 +37,6 @@ Checks: >
   -modernize-raw-string-literal,
   -modernize-use-designated-initializers,
   -modernize-use-nodiscard,
-  -modernize-use-string-view,
   -modernize-use-trailing-return-type,
   performance-*,
   -performance-enum-size,
