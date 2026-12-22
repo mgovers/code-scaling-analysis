@@ -525,10 +525,14 @@ export class CallAnalyzer {
             return result + unknownCall(symbols_.print(deletion), deletion);
         result += destructionCost(type);
         auto const *record = type->getAsCXXRecordDecl();
-        if (auto const *destructor = record ? record->getDestructor() : nullptr;
-            destructor && destructor->isVirtual() && !record->isEffectivelyFinal())
-            for (auto const *overrider : overridersOf(destructor))
-                result += hiddenCallCost(overrider);
+        auto const *destructor = record ? record->getDestructor() : nullptr;
+        if (!destructor || !destructor->isVirtual() || record->isEffectivelyFinal())
+            return result;
+        auto const overriders = overridersOf(destructor);
+        for (auto const *overrider : overriders)
+            result += hiddenCallCost(overrider);
+        if (overriders.empty() && !library_.isConstant(destructor)) // see functionCallCost
+            result += unknownCall(destructor);
         return result;
     }
 
@@ -537,13 +541,14 @@ export class CallAnalyzer {
         return it == overriders_.end() ? std::vector<CXXMethodDecl const *>{} : it->second;
     }
 
-    // whether `call` runs the overrider of the object that it is called on, which is not known
-    static bool isDispatched(Expr const *call, CXXMethodDecl const *method) {
+    // The function that `call`, to the virtual function `method`, runs. Null if that depends on an object of which the
+    // class is not known.
+    static CXXMethodDecl const *functionThatRuns(Expr const *call, CXXMethodDecl const *method) {
         auto const *callee = dyn_cast<MemberExpr>(cast<CallExpr>(call)->getCallee()->IgnoreParenImpCasts());
         if (callee && callee->hasQualifier()) // `Base::run()`
-            return false;
+            return method;
         Expr const *object = callee ? callee->getBase() : cast<CallExpr>(call)->getArg(0);
-        return !method->getDevirtualizedMethod(object, false);
+        return method->getDevirtualizedMethod(object, false);
     }
 
     // the cost of a call that does not tell which function it calls
@@ -823,16 +828,16 @@ export class CallAnalyzer {
         auto const *method = dyn_cast<CXXMethodDecl>(fd);
         if (!method || !method->isVirtual())
             return c + costFor(fd, cast<CallExpr>(call));
+        if (auto const *function = functionThatRuns(call, method))
+            return c + costFor(function, cast<CallExpr>(call));
         if (!method->isPureVirtual())
             c += costFor(fd, cast<CallExpr>(call));
         // A virtual call may reach any overrider: add them all (an upper bound; usually there is one). Without any,
         // there probably is one in another source file.
-        bool const dispatched = isDispatched(call, method);
         auto const overriders = overridersOf(method);
         for (auto const *overrider : overriders)
-            if (dispatched || definition(overrider))
-                c += costFor(overrider, cast<CallExpr>(call));
-        if (dispatched && overriders.empty() && !library_.isConstant(fd))
+            c += costFor(overrider, cast<CallExpr>(call));
+        if (overriders.empty() && !library_.isConstant(fd))
             c += unknownCall(fd);
         return c;
     }
