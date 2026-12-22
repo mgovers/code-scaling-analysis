@@ -61,7 +61,8 @@
 // CHECK: ex::optional_of_size O(1) incomplete
 // CHECK: ex::optional_in_place O(1) incomplete
 // CHECK: ex::optional_converted O(1) incomplete
-// CHECK: ex::filters O(count(v | views::filter(...)) + unknown(std::ranges::views::filter)) incomplete
+// making the filter is constant, but not going through it: `begin` and `++` search for the next element
+// CHECK: ex::filters O(count(v | views::filter(...))) incomplete
 //
 // The same names, but not in the standard library.
 // CHECK: ex::own_size O(unknown(ex::Own::size)) incomplete
