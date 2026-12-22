@@ -152,12 +152,13 @@ export class Signs {
     bool isCounter(Expr const *e, int depth = 0) {
         auto const *ref = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts());
         auto const *variable = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
-        if (!variable || isa<ParmVarDecl>(variable) || !variable->hasInit() || !owner(variable) || depth > 8 ||
-            variable->getInit()->isValueDependent())
+        if (!variable || isa<ParmVarDecl>(variable) || !owner(variable) || depth > 8)
             return false;
-        auto const start = variable->getInit()->getIntegerConstantExpr(variable->getASTContext());
-        return (start ? !start->isNegative() : isCounter(variable->getInit(), depth + 1)) &&
-               changeOf(ref) == Change::countsUp;
+        auto const *init = initialValue(variable);
+        if (!init || init->isValueDependent())
+            return false;
+        auto const start = init->getIntegerConstantExpr(variable->getASTContext());
+        return (start ? !start->isNegative() : isCounter(init, depth + 1)) && changeOf(ref) == Change::countsUp;
     }
 
     // A size that stands for the negative of `e`: what is filled in for the variables in it can have either sign.
@@ -311,8 +312,9 @@ export Expr const *iteratedContainer(Expr const *e, int depth = 0) {
         return withoutCopies(container);
     if (auto const *ref = dyn_cast<DeclRefExpr>(e))
         if (auto const *var = dyn_cast<VarDecl>(ref->getDecl());
-            var && !isa<ParmVarDecl>(var) && var->hasInit() && !isContainer(var->getType()))
-            return iteratedContainer(var->getInit(), depth + 1);
+            var && !isa<ParmVarDecl>(var) && !isContainer(var->getType()))
+            if (auto const *init = initialValue(var))
+                return iteratedContainer(init, depth + 1);
     return nullptr;
 }
 
@@ -510,9 +512,9 @@ template <class SizeOf> class ValueSize {
         return a && b ? std::optional(*a + *b) : a ? a : b;
     }
 
-    // `x` in `int n = x`, `int n(x)` and `int n{x}`
+    // `x` in `int n = x`, `int n(x)` and `int n{x}`, or null (see initialValue)
     static Expr const *initializer(VarDecl const *variable) {
-        Expr const *init = variable->getInit();
+        Expr const *init = initialValue(variable);
         if (auto const *list = dyn_cast_or_null<InitListExpr>(init); list && list->getNumInits() == 1)
             init = list->getInit(0);
         return init;
@@ -531,7 +533,7 @@ template <class SizeOf> class ValueSize {
                 auto const *variable =
                     dyn_cast_or_null<VarDecl>(binding ? binding->getDecomposedDecl() : ref->getDecl());
                 return variable && !isa<ParmVarDecl>(variable) && owner(variable) && variable->hasInit() &&
-                       !variable->isCXXForRangeDecl() && isSmallestElement(variable->getInit(), depth + 1);
+                       !variable->isCXXForRangeDecl() && isSmallestElement(initialValue(variable), depth + 1);
             }
         }
         return false;
@@ -620,13 +622,14 @@ template <class SizeOf> class ValueSize {
             return std::nullopt;
         if (!variable->hasInit())
             return change == Signs::Change::none ? std::nullopt : std::optional(kept());
-        if (depth_ > 64)
+        auto const *init = initializer(variable);
+        if (!init || depth_ > 64)
             return kept();
         if (auto const it = initial_.find(variable); it != initial_.end())
             return it->second;
         ++depth_;
         bool const outer = std::exchange(hasNoName_, false);
-        auto result = negative(initializer(variable));
+        auto result = negative(init);
         --depth_;
         if (std::exchange(hasNoName_, outer) || (result && !result->isSmall()))
             result = kept();
@@ -726,6 +729,25 @@ Poly sizeOfDistance(std::vector<Expr const *> const &starts, Expr const *end, AS
     return result;
 }
 
+// Whether `variable`, which starts with `value`, has the sizes of it. An object that is made from another one can have
+// any size: a matrix from its diagonal, or a vector from a number. That can also be if the type is not known yet.
+bool keepsSizes(VarDecl const *variable, Expr const *value) {
+    auto const &ctx = variable->getASTContext();
+    QualType const type = variable->getType().getNonReferenceType().getUnqualifiedType();
+    auto const *record = type->getAsCXXRecordDecl();
+    if (isa<AutoType>(type.getTypePtr()) || type->isPointerType() || (!type->isDependentType() && !record))
+        return true;
+    QualType const from = value->getType().getNonReferenceType();
+    if (ctx.hasSameUnqualifiedType(type, from) || constantSize(value, ctx))
+        return true;
+    auto const *source = from->getAsCXXRecordDecl();
+    if (!record || !source)
+        return false;
+    if (record->isInStdNamespace() && (record->getName() == "span" || record->getName() == "basic_string_view"))
+        return source->isInStdNamespace();
+    return source->hasDefinition() && record->hasDefinition() && source->isDerivedFrom(record); // it is a part of it
+}
+
 // The expression that a local variable has the value of, or refers to, as long as it exists: its initializer, unless
 // the variable may change in `body`, the body of its function. What the initializer depends on may still change.
 export Expr const *fixedValue(VarDecl const *variable, Stmt const *body, Symbols &symbols) {
@@ -735,7 +757,11 @@ export Expr const *fixedValue(VarDecl const *variable, Stmt const *body, Symbols
     bool const fixed = type->isReferenceType() || type.isConstQualified() ||
                        (type->isIntegralOrEnumerationType() &&
                         !mayChange(Symbol{SizeKind::plain, symbols.name(variable)}, variable, body));
-    return fixed ? withoutCopies(variable->getInit()) : nullptr;
+    auto const *init = initialValue(variable);
+    if (!fixed || !init)
+        return nullptr;
+    auto const *value = withoutCopies(init);
+    return keepsSizes(variable, value) ? value : nullptr;
 }
 
 } // namespace csa

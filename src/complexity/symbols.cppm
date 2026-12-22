@@ -256,6 +256,16 @@ export bool isSelection(Expr const *e) {
     return false;
 }
 
+// `x` in `T n = x` and `T n(x)`. Null if there is none, or if it is not known which value `n` gets: in a template that
+// is not instantiated, `T n(x, y)` can construct anything, and Clang leaves the list of values as it is, without a
+// type.
+export Expr const *initialValue(VarDecl const *variable) {
+    Expr const *init = variable->getInit();
+    if (auto const *list = dyn_cast_or_null<ParenListExpr>(init))
+        init = list->getNumExprs() == 1 && !isa<PackExpansionExpr>(list->getExpr(0)) ? list->getExpr(0) : nullptr;
+    return init;
+}
+
 // the function that `variable` is a parameter or local variable of, or null
 export FunctionDecl const *owner(ValueDecl const *variable) {
     return dyn_cast_or_null<FunctionDecl>(variable->getParentFunctionOrMethod());

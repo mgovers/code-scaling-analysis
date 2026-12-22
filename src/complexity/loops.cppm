@@ -101,7 +101,11 @@ export class LoopNest {
     }
 
     Loop describe(CXXForRangeStmt const *f) {
-        Range const range = describeRange(f->getRangeInit());
+        auto const *looped = withoutCopies(f->getRangeInit());
+        // an object is itself, also if it looks like an iterator because its type is not known yet
+        auto const *ref = dyn_cast<DeclRefExpr>(looped);
+        bool const isObject = ref && !ref->getDecl()->getType()->isReferenceType();
+        Range const range = isObject ? Range{SizeKind::count, looped} : describeRange(looped);
         Size size =
             addsTo(range.what, f->getBody(), symbols_) ? Size{placeholder(f)} : sizeOf(range, PartRule::mentioned);
         Name name = symbols_.name(range.what);
