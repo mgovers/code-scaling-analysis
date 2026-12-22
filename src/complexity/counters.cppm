@@ -314,6 +314,90 @@ class Changed {
     }
 };
 
+// Whether adding an element to this container makes its iterators invalid. Then a loop to an iterator from before
+// cannot add any. The end of a list, on the other hand, stays the end.
+bool losesEnd(Expr const *container) {
+    auto const *record = container->getType().getNonReferenceType()->getAsCXXRecordDecl();
+    return container->getType()->isArrayType() ||
+           (record && record->isInStdNamespace() && record->getIdentifier() &&
+            llvm::is_contained({"vector", "basic_string", "array", "deque", "span", "basic_string_view"},
+                               record->getName()));
+}
+
+// Whether a loop may add elements to a container: it does anything with it, or with what it is a part of, other than
+// reading it. Other names for it are not followed.
+class MayGrow {
+  public:
+    MayGrow(Expr const *container, Symbols const &symbols) : symbols_(symbols) {
+        for (Expr const *e = container->IgnoreParenImpCasts(); e;) {
+            names_.insert(symbols_.print(e));
+            auto const *member = dyn_cast<MemberExpr>(e);
+            e = member ? member->getBase()->IgnoreParenImpCasts() : nullptr;
+            if (e && isa<CXXThisExpr>(e)) {
+                isOwnMember_ = true;
+                break;
+            }
+        }
+    }
+
+    bool in(std::vector<Stmt const *> const &parts) const {
+        return std::ranges::any_of(parts, [&](Stmt const *part) { return in(part); });
+    }
+
+  private:
+    Symbols const &symbols_;
+    std::set<std::string> names_;
+    bool isOwnMember_ = false; // of the object that `this` points to
+
+    bool isPart(Expr const *e) const {
+        e = e->IgnoreParenImpCasts();
+        return isa<CXXThisExpr>(e) ? isOwnMember_
+                                   : isa<DeclRefExpr, MemberExpr, UnaryOperator, ArraySubscriptExpr>(e) &&
+                                         names_.contains(symbols_.print(e));
+    }
+
+    static bool onlyReads(FunctionDecl const *fd) {
+        auto const *method = dyn_cast_or_null<CXXMethodDecl>(fd);
+        if (method && (method->isConst() || method->isStatic()))
+            return true;
+        return fd && (method ? method->getParent()->isInStdNamespace() : fd->isInStdNamespace()) &&
+               fd->getIdentifier() &&
+               llvm::is_contained({"begin", "end", "rbegin", "rend", "front", "back", "find", "lower_bound",
+                                   "upper_bound", "equal_range", "at", "erase", "pop_front", "pop_back", "clear"},
+                                  fd->getName());
+    }
+
+    bool in(Stmt const *s) const {
+        if (!s)
+            return false;
+        if (auto const *cast = dyn_cast<ImplicitCastExpr>(s)) { // read, or passed as a constant
+            QualType const type = cast->getType();
+            bool const isRead = cast->getCastKind() == CK_LValueToRValue || type.isConstQualified() ||
+                                (type->isPointerType() && type->getPointeeType().isConstQualified());
+            if (isRead && isPart(cast->getSubExpr()))
+                return false;
+        } else if (auto const *member = dyn_cast<MemberExpr>(s);
+                   member && !isa<CXXMethodDecl>(member->getMemberDecl())) {
+            if (!isPart(member) && isPart(member->getBase())) // another part of the same object
+                return false;
+        } else if (auto const *call = dyn_cast<CallExpr>(s); call && onlyReads(call->getDirectCallee())) {
+            auto const *method = dyn_cast<CXXMemberCallExpr>(call);
+            auto const *object = method ? method->getImplicitObjectArgument() : nullptr;
+            if (object && !isPart(object) && in(object))
+                return true;
+            return std::ranges::any_of(call->arguments(),
+                                       [&](Expr const *argument) { return !isPart(argument) && in(argument); });
+        } else if (auto const *range = dyn_cast<CXXForRangeStmt>(s)) {
+            return (!isPart(range->getRangeInit()) && in(range->getRangeInit())) || in(range->getBody());
+        }
+        if (auto const *e = dyn_cast<Expr>(s); e && isPart(e))
+            return true;
+        if (auto const *lambda = dyn_cast<LambdaExpr>(s))
+            return in(lambda->getBody());
+        return std::ranges::any_of(s->children(), [&](Stmt const *child) { return in(child); });
+    }
+};
+
 // The ways through a statement that do not pass one of the steps of a counter.
 class Progress {
   public:
@@ -532,6 +616,11 @@ std::optional<std::vector<Expr const *>> startsOf(VarDecl const *counter, LoopPa
 
 } // namespace
 
+// Whether `body`, which runs for every element of `container`, visibly adds elements to that.
+export bool addsTo(Expr const *container, Stmt const *body, Symbols const &symbols) {
+    return Changed{{body}, symbols}.contains(container, true);
+}
+
 // What `loop` counts up to, if every iteration brings it closer to that. A bound that grows in the loop, or that is not
 // the same thing in every iteration, is not one.
 export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symbols, ASTContext const &ctx) {
@@ -564,8 +653,13 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
                 continue;
             QualType const type = counter->getType().getNonReferenceType();
             // an iterator can only get to another one of the same container
-            if (auto const *container = type->isIntegerType() ? nullptr : iteratedContainer(rhs))
+            if (auto const *container = type->isIntegerType() ? nullptr : iteratedContainer(rhs)) {
+                bool const isKept = variableOf(rhs->IgnoreImplicit()) != nullptr; // from before the loop
+                if (changed->contains(container, true) ||
+                    (isKept && !losesEnd(container) && MayGrow{container, symbols}.in(loop.repeated())))
+                    continue;
                 return Count{.counter = counter, .bound = rhs, .container = container};
+            }
             if (type->isPointerType()) {
                 if (rhs->isValueDependent() ||
                     !rhs->isNullPointerConstant(const_cast<ASTContext &>(ctx), Expr::NPC_ValueDependentIsNotNull))

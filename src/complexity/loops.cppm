@@ -101,7 +101,8 @@ export class LoopNest {
 
     Loop describe(CXXForRangeStmt const *f) {
         Range const range = describeRange(f->getRangeInit());
-        Size size = sizeOf(range, PartRule::mentioned);
+        Size size =
+            addsTo(range.what, f->getBody(), symbols_) ? Size{placeholder(f)} : sizeOf(range, PartRule::mentioned);
         Name name = symbols_.name(range.what);
         if (!isa<DecompositionDecl>(f->getLoopVariable()))
             symbols_.setElementOf(f->getLoopVariable(), name);

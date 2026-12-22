@@ -17,6 +17,9 @@
 // CHECK: ex::guarded O(n) complete
 // CHECK: ex::guarded_after_work O(n) complete
 // CHECK: ex::guarded_by_else O(n) complete
+// a kept end of a list that does not grow
+// CHECK: ex::fills_other O(count(l)) complete
+// CHECK: ex::reads_list O(count(l)) complete
 // CHECK: ex::early_exit O(n) complete
 // CHECK: ex::on_every_path O(n) complete
 // CHECK: ex::in_the_condition O(n) complete
@@ -70,6 +73,16 @@
 // CHECK: ex::growing_container O(iter@N) incomplete
 // CHECK: ex::either_condition O(iter@N) incomplete
 // CHECK: ex::guard_after_continue O(iter@N) incomplete
+// The end of a list stays the end when elements are added, so the loop goes on with those.
+// CHECK: ex::grows_to_kept_end O(iter@N) incomplete
+// CHECK: ex::grows_to_copied_end O(iter@N) incomplete
+// CHECK: ex::grows_backwards O(iter@N) incomplete
+// CHECK: ex::grows_by_inserter O(iter@N) incomplete
+// CHECK: ex::grows_by_function O(iter@N) incomplete
+// CHECK: ex::grows_range O(iter@N) incomplete
+// CHECK: ex::Queue::grows_member O(iter@N) incomplete
+// CHECK: ex::Queue::grows_by_member O(iter@N) incomplete
+// CHECK: ex::Queue::reads_member O(count(items_)) complete
 // CHECK: ex::guard_that_continues O(iter@N) incomplete
 // CHECK: ex::guard_that_continues_in_while O(iter@N) incomplete
 // CHECK: ex::else_guard_that_continues O(iter@N) incomplete
@@ -80,6 +93,8 @@
 // XFAIL: ex::merge O(m + n)
 
 #include <cstddef>
+#include <iterator>
+#include <list>
 #include <map>
 #include <string>
 #include <vector>
@@ -151,6 +166,21 @@ void guarded_by_else(int n) {
             break;
         }
     }
+}
+void fills_other(std::list<int> const &l, std::list<int> &other) {
+    auto const end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        other.push_back(*it);
+    }
+}
+int length(std::list<int> const &l) { return l.empty() ? 0 : 1; }
+int reads_list(std::list<int> &l) {
+    int sum = 0;
+    auto const end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        sum += l.front() + length(l);
+    }
+    return sum;
 }
 int early_exit(int const *v, int n) {
     for (int i = 0; i < n && v[i] != 0; ++i) {
@@ -432,6 +462,74 @@ void guard_after_continue(int n, bool const &wait) {
         }
     }
 }
+void grows_to_kept_end(std::list<int> &l) {
+    auto end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        if (*it > 1) {
+            l.push_back(*it / 2);
+        }
+    }
+}
+void grows_to_copied_end(std::list<int> &l) {
+    auto const end = l.end();
+    auto const last = end;
+    auto it = l.begin();
+    while (it != last) {
+        l.emplace_back(*it / 2);
+        ++it;
+    }
+}
+void grows_backwards(std::list<int> &l) {
+    for (auto it = l.rbegin(), end = l.rend(); it != end; ++it) {
+        l.push_front(*it / 2);
+    }
+}
+void grows_by_inserter(std::list<int> &l) {
+    auto const end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        std::back_inserter(l) = 1;
+    }
+}
+void add_to(std::list<int> &l) { l.push_back(1); }
+void grows_by_function(std::list<int> &l) {
+    auto const end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        add_to(l);
+    }
+}
+void grows_range(std::list<int> &l) {
+    for (int x : l) {
+        if (x > 1) {
+            l.push_back(x / 2);
+        }
+    }
+}
+class Queue {
+  public:
+    void grows_member() {
+        auto const end = items_.end();
+        for (auto it = items_.begin(); it != end; ++it) {
+            this->items_.push_back(1);
+        }
+    }
+    void grows_by_member() {
+        auto const end = items_.end();
+        for (auto it = items_.begin(); it != end; ++it) {
+            add();
+        }
+    }
+    void reads_member() {
+        auto const end = items_.end();
+        for (auto it = items_.begin(); it != end; ++it) {
+            last_ = *it;
+        }
+    }
+
+  private:
+    std::list<int> items_;
+    int last_ = 0;
+    void add() { items_.push_back(1); }
+};
 void guard_that_continues(int n, bool const &more) {
     for (int i = 0;; ++i) {
         if (i >= n) {
