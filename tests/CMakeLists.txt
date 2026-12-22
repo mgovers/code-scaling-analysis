@@ -6,6 +6,8 @@ include(FetchContent)
 FetchContent_Declare(
     doctest
     URL https://github.com/doctest/doctest/archive/refs/tags/v2.4.11.tar.gz
+    URL_HASH
+        SHA256=632ed2c05a7f53fa961381497bf8069093f0d6628c5f26286161fbd32a560186
     FIND_PACKAGE_ARGS CONFIG
 )
 # doctest 2.4.11 still declares a CMake minimum version that CMake 4 no longer accepts
@@ -13,7 +15,13 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 FetchContent_MakeAvailable(doctest)
 unset(CMAKE_POLICY_VERSION_MINIMUM)
 
-add_executable(csa_tests test_main.cpp test_polynomial.cpp test_cases.cpp)
+add_executable(
+    csa_tests
+    test_main.cpp
+    test_polynomial.cpp
+    test_flags.cpp
+    test_cases.cpp
+)
 target_link_libraries(csa_tests PRIVATE csa_analysis doctest::doctest)
 target_compile_definitions(
     csa_tests
@@ -29,6 +37,15 @@ add_test(
         ${CMAKE_COMMAND} -DCSA=$<TARGET_FILE:csa-complexity>
         -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cli -P
         ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake
+)
+
+# untrusted input: compiler flags that run a program or write a file, and the exit status
+add_test(
+    NAME csa_complexity_input
+    COMMAND
+        ${CMAKE_COMMAND} -DCSA=$<TARGET_FILE:csa-complexity>
+        -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/input -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_input.cmake
 )
 
 add_subdirectory(cases)

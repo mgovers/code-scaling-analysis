@@ -4,33 +4,15 @@
 
 # Each test case is an OBJECT library, excluded from the default build: the cases are only parsed by the analysis
 # (they may not compile yet), but being targets they end up in compile_commands.json with the right flags.
-set(CSA_TEST_CASES
-    single_file
-    minimal
-    loops
-    recursion
-    extensive
-    broken
-    composition
-    partitioned
-    hinted
-    unhinted
-    iterations
-    virtual_dispatch
-    normalized
-    graph_bounds
-    cross_file
-    deferred_lambda
-    ranges_algorithms
-    algorithm_names
-    iterator_loops
-    shared_iterator
-    constant_ranges
-    slice_search
-    template_members
-    ordered_containers
-    graph_traversal
+# Like tests/test_cases.cpp, this takes every directory <name> as the case <name>/<name>.cpp.
+file(
+    GLOB CSA_TEST_CASES
+    CONFIGURE_DEPENDS
+    LIST_DIRECTORIES true
+    RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/*
 )
+list(FILTER CSA_TEST_CASES EXCLUDE REGEX "\\.") # files, such as this one
 set(CSA_ANALYSIS_TARGETS "")
 
 foreach(case IN LISTS CSA_TEST_CASES)

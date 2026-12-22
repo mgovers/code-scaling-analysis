@@ -1,0 +1,305 @@
+# SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# Regression test for untrusted input. A compilation database must not make csa-complexity run a program or write a
+# file, unless the user asks for it, and the exit status must tell whether every file was analyzed. The program is
+# harmless: it creates a marker file in WORK_DIR.
+# Invoked as `cmake -DCSA=<tool> -DWORK_DIR=<directory in the build tree> -P check_input.cmake`.
+
+if(NOT CSA OR NOT WORK_DIR)
+    message(
+        FATAL_ERROR
+        "usage: cmake -DCSA=<csa-complexity> -DWORK_DIR=<directory> -P check_input.cmake"
+    )
+endif()
+
+set(MARKER "${WORK_DIR}/marker")
+file(REMOVE_RECURSE "${WORK_DIR}")
+file(MAKE_DIRECTORY "${WORK_DIR}")
+
+# runs csa-complexity with the given arguments, and checks its exit status
+function(run expected_status)
+    execute_process(
+        COMMAND "${CSA}" ${ARGN}
+        WORKING_DIRECTORY "${WORK_DIR}"
+        RESULT_VARIABLE rc
+        OUTPUT_VARIABLE out
+        ERROR_VARIABLE err
+    )
+    if(NOT rc STREQUAL expected_status)
+        message(
+            FATAL_ERROR
+            "${ARGN}: exit status ${rc}, expected ${expected_status}\n${out}${err}"
+        )
+    endif()
+    set(out "${out}" PARENT_SCOPE)
+    set(err "${err}" PARENT_SCOPE)
+endfunction()
+
+function(expect text part)
+    string(FIND "${text}" "${part}" pos)
+    if(pos LESS 0)
+        message(FATAL_ERROR "'${part}' not found in:\n${text}")
+    endif()
+endfunction()
+
+function(write_tool path)
+    file(WRITE "${path}" "#!/bin/sh\necho ran > '${MARKER}'\n")
+    file(CHMOD "${path}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+endfunction()
+
+# --- flags that run a program
+set(run_tool
+    -fopenmp
+    --offload-arch=native
+    --offload-arch-tool=${WORK_DIR}/tool.sh
+    -nogpulib
+)
+write_tool("${WORK_DIR}/tool.sh")
+
+list(JOIN run_tool "\n" lines)
+file(WRITE "${WORK_DIR}/flags/a.cpp" "void f() {}\n")
+file(WRITE "${WORK_DIR}/flags/compile_flags.txt" "${lines}\n")
+
+list(JOIN run_tool "\", \"" arguments)
+file(WRITE "${WORK_DIR}/commands/a.cpp" "void f() {}\n")
+file(
+    WRITE "${WORK_DIR}/commands/compile_commands.json"
+    "[{\"directory\": \"${WORK_DIR}/commands\", \"file\": \"a.cpp\",
+       \"arguments\": [\"clang++\", \"${arguments}\", \"-c\", \"a.cpp\"]}]\n"
+)
+
+foreach(database IN ITEMS flags commands)
+    run(0 ${database}/a.cpp)
+    if(EXISTS "${MARKER}")
+        message(FATAL_ERROR "${database}: a compiler flag ran a program")
+    endif()
+    expect("${out}" "a.cpp:1: f")
+    expect("${err}" "--offload-arch-tool=${WORK_DIR}/tool.sh")
+
+    # the flags do run it when they are trusted: otherwise the check above proves nothing
+    run(0 --trust-compile-flags ${database}/a.cpp)
+    if(NOT EXISTS "${MARKER}")
+        message(FATAL_ERROR "${database}: --trust-compile-flags has no effect")
+    endif()
+    file(REMOVE "${MARKER}")
+endforeach()
+
+# flags after `--` are the user's own: all of them are passed on. This one is not on the list, and affects parsing.
+file(WRITE "${WORK_DIR}/typed.cpp" "#ifdef TYPED\nvoid typed() {}\n#endif\n")
+run(0 typed.cpp -- -Xclang -DTYPED)
+expect("${out}" "typed.cpp:2: typed")
+
+# Flags after `--` that compile nothing make Clang search for a database instead: it must not get their trust.
+foreach(
+    typed
+    IN
+    ITEMS
+        "-x;nonsense"
+        "-E"
+        "-M"
+        "-MM"
+        "--help"
+        "--version"
+        "-dumpversion"
+        "-print-search-dirs"
+)
+    foreach(database IN ITEMS flags commands)
+        run(2 ${database}/a.cpp -- ${typed})
+        if(EXISTS "${MARKER}")
+            message(FATAL_ERROR "-- ${typed}: ${database} was trusted")
+        endif()
+        expect("${err}" "the compiler flags after -- do not compile a file")
+    endforeach()
+endforeach()
+
+# --- a configuration file next to the compiler that the database names
+file(WRITE "${WORK_DIR}/config/a.cpp" "void f() {}\n")
+file(WRITE "${WORK_DIR}/config/bin/clang.cfg" "${lines}\n")
+file(WRITE "${WORK_DIR}/config/bin/clang++.cfg" "${lines}\n")
+file(
+    WRITE "${WORK_DIR}/config/compile_commands.json"
+    "[{\"directory\": \"${WORK_DIR}/config\", \"file\": \"a.cpp\",
+       \"arguments\": [\"${WORK_DIR}/config/bin/clang++\", \"-c\", \"a.cpp\"]}]\n"
+)
+run(0 config/a.cpp)
+if(EXISTS "${MARKER}")
+    message(FATAL_ERROR "a configuration file ran a program")
+endif()
+run(0 --trust-compile-flags config/a.cpp)
+if(NOT EXISTS "${MARKER}")
+    message(
+        FATAL_ERROR
+        "the configuration file is not read, so this test proves nothing"
+    )
+endif()
+file(REMOVE "${MARKER}")
+
+# --- a configuration file in the analyzed code, found through the name of the target
+foreach(
+    name
+    IN
+    ITEMS "x86_64-a/evil-linux-gnu" "./evil" "${WORK_DIR}/target/evil"
+)
+    file(REMOVE_RECURSE "${WORK_DIR}/target")
+    file(WRITE "${WORK_DIR}/target/a.cpp" "void f() {}\n")
+    cmake_path(
+        ABSOLUTE_PATH name
+        BASE_DIRECTORY "${WORK_DIR}/target"
+        OUTPUT_VARIABLE path
+    )
+    # the driver writes a triple of three parts in full: x86_64-a/evil-linux-gnu stays as it is
+    foreach(
+        suffix
+        IN
+        ITEMS ".cfg" "-clang.cfg" "-clang++.cfg" "-unknown-unknown.cfg"
+    )
+        file(WRITE "${path}${suffix}" "${lines}\n")
+    endforeach()
+    foreach(flag IN ITEMS "--target=${name}" "-target\n${name}")
+        file(WRITE "${WORK_DIR}/target/compile_flags.txt" "${flag}\n")
+        run(0 target/a.cpp)
+        if(EXISTS "${MARKER}")
+            message(FATAL_ERROR "${flag}: a configuration file ran a program")
+        endif()
+        expect("${err}" "${name}")
+
+        execute_process(
+            COMMAND "${CSA}" --trust-compile-flags target/a.cpp
+            WORKING_DIRECTORY "${WORK_DIR}"
+            OUTPUT_QUIET
+            ERROR_QUIET
+        )
+        if(NOT EXISTS "${MARKER}")
+            message(FATAL_ERROR "${flag}: not read, so this proves nothing")
+        endif()
+        file(REMOVE "${MARKER}")
+    endforeach()
+endforeach()
+
+# --- flags that overwrite a file
+set(precious "${WORK_DIR}/precious")
+file(WRITE "${WORK_DIR}/write/a.cpp" "void f() {}\n")
+foreach(
+    flags
+    IN
+    ITEMS
+        "--serialize-diagnostics\n${precious}"
+        "-Wp,-MD,${precious}"
+        "-Xclang\n-dependency-file\n-Xclang\n${precious}\n-Xclang\n-MT\n-Xclang\nx"
+)
+    file(WRITE "${WORK_DIR}/write/compile_flags.txt" "${flags}\n")
+    file(WRITE "${precious}" "precious")
+    run(0 write/a.cpp)
+    file(READ "${precious}" content)
+    if(NOT content STREQUAL "precious")
+        message(FATAL_ERROR "overwrote a file: ${flags}")
+    endif()
+
+    run(0 --trust-compile-flags write/a.cpp)
+    file(READ "${precious}" content)
+    if(content STREQUAL "precious")
+        message(FATAL_ERROR "does not write, so proves nothing: ${flags}")
+    endif()
+endforeach()
+
+# --- what parsing needs is kept, also when the value is a separate argument, and flags of GCC do no harm
+file(WRITE "${WORK_DIR}/keep/sys/header.hpp" "#define HEADER 1\n")
+file(WRITE "${WORK_DIR}/keep/forced.hpp" "#define FORCED 1\n")
+file(
+    WRITE "${WORK_DIR}/keep/a.cpp"
+    "#include <header.hpp>
+#if HEADER && FORCED && MACRO && __cplusplus > 202002L
+void all_flags() {}
+#endif
+"
+)
+file(
+    WRITE "${WORK_DIR}/keep/compile_flags.txt"
+    "-isystem\nsys\n-include\nforced.hpp\n-D\nMACRO=1\n-std=c++23\n-fgcc-only-flag\n"
+)
+run(0 keep/a.cpp)
+expect("${out}" "all_flags")
+expect("${err}" "(--trust-compile-flags passes them on): -fgcc-only-flag\n")
+
+# --- a C file is parsed as C, also when the compiler of the database is not used
+file(WRITE "${WORK_DIR}/c/a.c" "void c(int class) {}\n")
+file(WRITE "${WORK_DIR}/c/b.cpp" "template <class T> void cpp(T) {}\n")
+file(
+    WRITE "${WORK_DIR}/c/compile_commands.json"
+    "[{\"directory\": \"${WORK_DIR}/c\", \"file\": \"a.c\",
+       \"arguments\": [\"cc\", \"-std=gnu11\", \"-c\", \"a.c\"]},
+      {\"directory\": \"${WORK_DIR}/c\", \"file\": \"b.cpp\",
+       \"arguments\": [\"c++\", \"-std=c++23\", \"-c\", \"b.cpp\"]}]\n"
+)
+run(0 c/a.c c/b.cpp)
+expect("${out}" "a.c:1: c\n")
+expect("${out}" "b.cpp:1: cpp\n")
+if(err MATCHES "error|warning|ignored")
+    message(FATAL_ERROR "C and C++ files: unexpected messages:\n${err}")
+endif()
+
+# --- a file that is not in the database gets the flags of a similar one, without a message
+file(WRITE "${WORK_DIR}/c/other.hpp" "void header() {}\n")
+run(0 c/other.hpp)
+expect("${out}" "header")
+if(NOT err STREQUAL "")
+    message(FATAL_ERROR "a file that is not in the database:\n${err}")
+endif()
+
+# --- names from the database cannot control the terminal, and are printed once
+string(ASCII 27 escape)
+file(WRITE "${WORK_DIR}/escape/a.cpp" "void f() {}\n")
+file(WRITE "${WORK_DIR}/escape/compile_flags.txt" "-${escape}x\n-${escape}x\n")
+run(0 escape/a.cpp)
+expect("${err}" "passes them on): -\\033x\n")
+run(1 "escape/${escape}.cpp")
+string(FIND "${err}" "not analyzed: escape/\\033.cpp" pos)
+if(pos LESS 0)
+    message(FATAL_ERROR "the path is not escaped:\n${err}")
+endif()
+
+# --- exit status
+file(WRITE "${WORK_DIR}/good.cpp" "void good() {}\n")
+file(
+    WRITE "${WORK_DIR}/errors.cpp"
+    "#include \"missing.hpp\"\nvoid errors() { undeclared(); }\n"
+)
+run(0 good.cpp --)
+run(0 --hide-diagnostics errors.cpp --) # compile errors, but analyzed
+expect("${out}" "errors")
+run(1 --hide-diagnostics missing.cpp good.cpp --)
+expect("${out}" "good") # the other files are still reported
+expect("${err}" "not analyzed: missing.cpp")
+run(1 --hide-diagnostics good.cpp -- --target=nonsense)
+expect("${err}" "not analyzed: good.cpp")
+run(2 --bound=nonsense good.cpp --)
+run(2 --no-such-option good.cpp --)
+
+# a directory that does not exist, as in an outdated database, does not end the run
+file(WRITE "${WORK_DIR}/stale/a.cpp" "void stale() {}\n")
+file(WRITE "${WORK_DIR}/stale/b.cpp" "void fresh() {}\n")
+file(
+    WRITE "${WORK_DIR}/stale/compile_commands.json"
+    "[{\"directory\": \"${WORK_DIR}/gone\", \"file\": \"${WORK_DIR}/stale/a.cpp\",
+       \"arguments\": [\"c++\", \"-c\", \"${WORK_DIR}/stale/a.cpp\"]},
+      {\"directory\": \"${WORK_DIR}/stale\", \"file\": \"b.cpp\",
+       \"arguments\": [\"c++\", \"-c\", \"b.cpp\"]}]\n"
+)
+run(1 stale/a.cpp stale/b.cpp)
+expect("${out}" "fresh")
+expect("${err}" "not analyzed: stale/a.cpp")
+
+# a file with several commands is only analyzed if all of them work
+file(WRITE "${WORK_DIR}/several/a.cpp" "void several() {}\n")
+file(
+    WRITE "${WORK_DIR}/several/compile_commands.json"
+    "[{\"directory\": \"${WORK_DIR}/several\", \"file\": \"a.cpp\",
+       \"arguments\": [\"c++\", \"-c\", \"a.cpp\"]},
+      {\"directory\": \"${WORK_DIR}/several\", \"file\": \"a.cpp\",
+       \"arguments\": [\"c++\", \"--target=nonsense\", \"-c\", \"a.cpp\"]}]\n"
+)
+run(1 --hide-diagnostics several/a.cpp)
+expect("${out}" "several")
+expect("${err}" "not analyzed: several/a.cpp")

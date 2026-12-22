@@ -9,9 +9,10 @@
 //                                 fails as soon as it does, so that the fix turns the line into a CHECK.
 //
 // Instead of `O(...)`, `absent` expects that the function is not reported at all. In all other cases a function that is
-// not reported is a failure, also for XFAIL. A function name also matches its template instantiations (`f` matches
-// `f<int>`), and `@<line>` in a symbol is normalized to `@N`. Terms and factors of an expected `O(...)` may be written
-// in any order.
+// not reported is a failure, also for XFAIL. A function name stands for all its overloads and template instantiations
+// (`f` matches `f<int>` and `f<long>`), and the expectation must hold for each of them. When instantiations differ,
+// name them as the results do: `f<int>`. `@<line>` in a symbol is normalized to `@N`. Terms and factors of an expected
+// `O(...)` may be written in any order.
 //
 // `// OPTION: partitioned=<substring>` passes a partition hint to the analysis, `// OPTION:
 // bound=<pattern>=<expression>` a bound hint (in order, like `--bound`), and `// OPTION: source=<file>` analyzes
@@ -25,6 +26,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <regex>
 #include <string>
@@ -67,14 +69,20 @@ std::optional<Expectation> parseExpectation(std::string const &line) {
 std::optional<std::string> verify(Expectation const &expected, std::vector<csa::Result> const &results) {
     static std::regex const lineNumber{"@[0-9]+"};
     std::vector<std::string> got;
+    std::string analyzed;
     for (auto const &r : results)
-        if (r.name == expected.function || r.name.starts_with(expected.function + "<"))
+        if (r.name == expected.function || r.name.starts_with(expected.function + "<")) {
             got.push_back(std::regex_replace(csa::bigO(r.cost), lineNumber, "@N"));
+            analyzed += (analyzed.empty() ? "" : ", ") + got.back();
+            if (r.name != expected.function)
+                analyzed += " for " + r.name;
+        }
 
     if (expected.bigO && got.empty())
         return expected.function + " is not reported";
 
-    bool const met = expected.bigO ? std::ranges::find(got, *expected.bigO) != got.end() : got.empty();
+    // for every overload and instantiation: one right answer must not hide a wrong one, nor count as a closed gap
+    bool const met = std::ranges::all_of(got, [&](std::string const &g) { return g == expected.bigO; });
     std::string const answer = expected.bigO.value_or("absent");
     if (expected.xfail) {
         if (met)
@@ -83,9 +91,6 @@ std::optional<std::string> verify(Expectation const &expected, std::vector<csa::
     }
     if (met)
         return std::nullopt;
-    std::string analyzed;
-    for (auto const &g : got)
-        analyzed += (analyzed.empty() ? "" : ", ") + g;
     return expected.function + ": expected " + answer + ", analyzed " + analyzed;
 }
 
@@ -106,16 +111,31 @@ csa::Options parseOptions(fs::path const &file) {
     return options;
 }
 
+// Whether `line` seems to contain an expectation that is not checked: a formatter may join comment lines into running
+// text, or split them.
+bool hidesExpectation(std::string const &line) {
+    static std::regex const marker{"(CHECK|XFAIL):"};
+    auto const count = std::distance(std::sregex_iterator(line.begin(), line.end(), marker), std::sregex_iterator());
+    return count > 1 || (count == 1 && !parseExpectation(line));
+}
+
+// all files of a case, since an expectation outside the main one is not read
+void checkNoHiddenExpectations(fs::path const &main) {
+    for (auto const &entry : fs::directory_iterator(main.parent_path())) {
+        std::ifstream in(entry.path());
+        for (std::string line; std::getline(in, line);) {
+            bool const hidden = hidesExpectation(line) || (entry.path() != main && parseExpectation(line));
+            CHECK_MESSAGE(!hidden, entry.path().filename().string() << ": not read as an expectation: " << line);
+        }
+    }
+}
+
 std::vector<Expectation> parseExpectations(fs::path const &file) {
     std::ifstream in(file);
     std::vector<Expectation> expected;
-    for (std::string line; std::getline(in, line);) {
+    for (std::string line; std::getline(in, line);)
         if (auto e = parseExpectation(line))
             expected.push_back(std::move(*e));
-        else // a malformed line must not be skipped silently
-            REQUIRE_MESSAGE(!(line.starts_with("// CHECK:") || line.starts_with("// XFAIL:")),
-                            file.filename().string() << ": malformed line: " << line);
-    }
     return expected;
 }
 
@@ -155,16 +175,35 @@ TEST_CASE("Expectation lines") {
     CHECK(xfail->xfail);
     CHECK(xfail->bigO == "O(n)");
 
+    auto const instantiation = parseExpectation("// CHECK: ex::f<int, 3> O(n)");
+    REQUIRE(instantiation.has_value());
+    CHECK(instantiation->function == "ex::f<int, 3>");
+
     auto const absent = parseExpectation("// XFAIL: ex::S::f absent");
     REQUIRE(absent.has_value());
     CHECK_FALSE(absent->bigO.has_value());
 
     CHECK_FALSE(parseExpectation("// an ordinary comment").has_value());
+
+    // what a formatter can make of expectation lines must not pass unnoticed
+    CHECK_FALSE(hidesExpectation("// CHECK: ex::f O(n)"));
+    CHECK_FALSE(hidesExpectation("// an ordinary comment"));
+    CHECK(hidesExpectation("// some text. CHECK: ex::f O(n)"));
+    CHECK(hidesExpectation("// CHECK: ex::f O(n) CHECK: ex::g O(n)"));
+    CHECK(hidesExpectation("// CHECK: ex::f O(n) XFAIL: ex::g O(n)"));
+    CHECK(hidesExpectation("// CHECK: ex::f O(n +"));
+    CHECK(hidesExpectation("    // XFAIL: ex::f O(n)"));
+    CHECK(hidesExpectation("/* CHECK: ex::f O(n) */"));
 }
 
 TEST_CASE("Verification of expectations") {
-    std::vector<csa::Result> const results{
-        {.name = "ex::f<int>", .file = "", .line = 1, .cost = csa::Poly::symbol("n")}};
+    auto const result = [](std::string const &name, std::string const &symbol) {
+        return csa::Result{.name = name, .file = "", .line = 1, .cost = csa::Poly::symbol(symbol)};
+    };
+    std::vector<csa::Result> const results{result("ex::f<int>", "n"),        result("ex::overloaded", "n"),
+                                           result("ex::overloaded", "m"),    result("ex::differs<int>", "n"),
+                                           result("ex::differs<long>", "m"), result("ex::same<int>", "n"),
+                                           result("ex::same<long>", "n"),    result("ex::foo", "m")};
     auto const failure = [&](std::string const &line) {
         auto const expected = parseExpectation(line);
         REQUIRE(expected.has_value());
@@ -172,15 +211,29 @@ TEST_CASE("Verification of expectations") {
     };
 
     CHECK(failure("// CHECK: ex::f O(n)") == "");
-    CHECK(failure("// CHECK: ex::f O(m)") == "ex::f: expected O(m), analyzed O(n)");
+    CHECK(failure("// CHECK: ex::f O(m)") == "ex::f: expected O(m), analyzed O(n) for ex::f<int>");
     CHECK(failure("// CHECK: ex::g O(n)") == "ex::g is not reported");
     CHECK(failure("// XFAIL: ex::f O(m)") == "");
     CHECK(failure("// XFAIL: ex::f O(n)") == "ex::f now gives O(n): turn its XFAIL into a CHECK");
     CHECK(failure("// XFAIL: ex::g O(n)") == "ex::g is not reported");
     CHECK(failure("// CHECK: ex::g absent") == "");
-    CHECK(failure("// CHECK: ex::f absent") == "ex::f: expected absent, analyzed O(n)");
+    CHECK(failure("// CHECK: ex::f absent") == "ex::f: expected absent, analyzed O(n) for ex::f<int>");
     CHECK(failure("// XFAIL: ex::f absent") == "");
     CHECK(failure("// XFAIL: ex::g absent") == "ex::g now gives absent: turn its XFAIL into a CHECK");
+
+    // `ex::foo` is another function than `ex::f`, checked above
+    CHECK(failure("// CHECK: ex::foo O(m)") == "");
+
+    // every overload and instantiation counts, unless one is named
+    CHECK(failure("// CHECK: ex::same O(n)") == "");
+    CHECK(failure("// XFAIL: ex::same O(n)") == "ex::same now gives O(n): turn its XFAIL into a CHECK");
+    CHECK(failure("// CHECK: ex::overloaded O(n)") == "ex::overloaded: expected O(n), analyzed O(n), O(m)");
+    CHECK(failure("// XFAIL: ex::overloaded O(n)") == "");
+    CHECK(failure("// CHECK: ex::differs O(n)") ==
+          "ex::differs: expected O(n), analyzed O(n) for ex::differs<int>, O(m) for ex::differs<long>");
+    CHECK(failure("// CHECK: ex::differs<int> O(n)") == "");
+    CHECK(failure("// CHECK: ex::differs<long> O(m)") == "");
+    CHECK(failure("// XFAIL: ex::differs<long> O(n)") == "");
 }
 
 TEST_CASE("Complexity of the test cases") {
@@ -192,10 +245,13 @@ TEST_CASE("Complexity of the test cases") {
     for (auto const &file : files) {
         auto const name = file.parent_path().filename().string();
         SUBCASE(name.c_str()) {
+            checkNoHiddenExpectations(file);
             auto const expected = parseExpectations(file);
             REQUIRE_MESSAGE(!expected.empty(), name << " has no CHECK or XFAIL lines");
 
-            auto const results = csa::analyze(compilations, sourceFiles(file), parseOptions(file), true);
+            auto const [results, notAnalyzed, droppedFlags] =
+                csa::analyze(compilations, sourceFiles(file), parseOptions(file), true);
+            CHECK(notAnalyzed.empty());
             for (auto const &expectation : expected) {
                 auto const failure = verify(expectation, results);
                 CHECK_MESSAGE(!failure.has_value(), failure.value_or(""));

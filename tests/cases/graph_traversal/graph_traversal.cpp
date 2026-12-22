@@ -4,10 +4,11 @@
 
 // Gap G13: in Boost compressed sparse row graph code, a loop over all vertices with a loop over the out-edges of each
 // costs vertices + edges, and so does a depth-first search, which visits each vertex once (power-grid-model:
-// topology.hpp). `n_vertices` is the number of vertices and `total(g.out_edges(...))` the number of edges.
+// topology.hpp). `n_vertices` is the number of vertices and `total(...)` of the accessor that
+// the function walks, `g.out_edges(...)` or `g.edge_range(...)`, the number of edges.
 //
-// XFAIL: ex::all_edges_iterators O(n_vertices + total(g.out_edges(...)))
-// XFAIL: ex::all_edges_macro O(n_vertices + total(g.out_edges(...)))
+// XFAIL: ex::all_edges_iterators O(n_vertices + total(g.edge_range(...)))
+// XFAIL: ex::all_edges_macro O(n_vertices + total(g.edge_range(...)))
 // XFAIL: ex::depth_first_stack O(n_vertices + total(g.out_edges(...)))
 // XFAIL: ex::depth_first_recursive O(n_vertices + total(g.out_edges(...)))
 //

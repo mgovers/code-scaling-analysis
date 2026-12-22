@@ -19,6 +19,7 @@
 //  - csa.summary: what is known about a function
 //  - csa.calls: what calls cost
 //  - csa.cost: the recursion over statements and functions
+//  - csa.flags: which compiler flags are passed on
 //  - csa.analysis (this file): finds the functions to analyze, and drives Clang
 // The input may contain errors: Clang's error recovery still yields an AST that is analyzed as far as possible.
 module;
@@ -33,9 +34,11 @@ module;
 #include "clang/Tooling/ArgumentsAdjusters.h"
 #include "clang/Tooling/CompilationDatabase.h"
 #include "clang/Tooling/Tooling.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <memory>
 #include <set>
 #include <string>
@@ -49,6 +52,7 @@ import csa.polynomial;
 import csa.summary;
 import csa.calls;
 import csa.cost;
+import csa.flags;
 
 using namespace clang;
 
@@ -63,6 +67,9 @@ export struct Options {
     // Facts about the input that the code does not show, applied in order to every result: each monomial `pattern`
     // (e.g. `total(row_indptr_[...])`, or a product) is replaced by `bound` wherever it divides a term. See the README.
     std::vector<std::pair<Monomial, Poly>> bounds;
+    // Pass on every compiler flag, also those that make Clang run a program or write a file. Only for flags that the
+    // user wrote or trusts.
+    bool trustCompileFlags = false;
 };
 
 export struct Result {
@@ -71,6 +78,12 @@ export struct Result {
     unsigned line;
     Poly cost;
     bool recursive = false;
+};
+
+export struct Analysis {
+    std::vector<Result> results;
+    std::vector<std::string> notAnalyzed;  // the source files that could not be read or have no usable compile command
+    std::vector<std::string> droppedFlags; // the compiler flags that were not passed on, sorted and without duplicates
 };
 
 namespace {
@@ -148,8 +161,10 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
 
 class Consumer : public ASTConsumer {
   public:
-    Consumer(Options const &opts, std::vector<Result> &results) : opts_(opts), results_(results) {}
+    Consumer(Options const &opts, std::vector<Result> &results, std::size_t &analyzed)
+        : opts_(opts), results_(results), analyzed_(analyzed) {}
     void HandleTranslationUnit(ASTContext &ctx) override {
+        ++analyzed_;
         OverriderCollector collector;
         collector.TraverseDecl(ctx.getTranslationUnitDecl());
         CostAnalyzer an(ctx, opts_.partitioned, std::move(collector.overriders));
@@ -159,51 +174,95 @@ class Consumer : public ASTConsumer {
   private:
     Options const &opts_;
     std::vector<Result> &results_;
+    std::size_t &analyzed_;
 };
 
 class Action : public ASTFrontendAction {
   public:
-    Action(Options const &opts, std::vector<Result> &results) : opts_(opts), results_(results) {}
+    Action(Options const &opts, std::vector<Result> &results, std::size_t &analyzed)
+        : opts_(opts), results_(results), analyzed_(analyzed) {}
     std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &, StringRef) override {
-        return std::make_unique<Consumer>(opts_, results_);
+        return std::make_unique<Consumer>(opts_, results_, analyzed_);
     }
 
   private:
     Options const &opts_;
     std::vector<Result> &results_;
+    std::size_t &analyzed_;
 };
 
 class Factory : public tooling::FrontendActionFactory {
   public:
-    Factory(Options const &opts, std::vector<Result> &results) : opts_(opts), results_(results) {}
-    std::unique_ptr<FrontendAction> create() override { return std::make_unique<Action>(opts_, results_); }
+    // `analyzed` counts the translation units that were parsed, with or without errors
+    Factory(Options const &opts, std::vector<Result> &results, std::size_t &analyzed)
+        : opts_(opts), results_(results), analyzed_(analyzed) {}
+    std::unique_ptr<FrontendAction> create() override { return std::make_unique<Action>(opts_, results_, analyzed_); }
 
   private:
     Options const &opts_;
     std::vector<Result> &results_;
+    std::size_t &analyzed_;
+};
+
+// The commands of one file. Clang ends the program if it cannot enter the directory of a command, which is common in an
+// outdated database, so the commands for which that would happen are left out.
+class UsableCommands : public tooling::CompilationDatabase {
+  public:
+    UsableCommands(CompilationDatabase const &all, std::string const &path)
+        : commands_(all.getCompileCommands(tooling::getAbsolutePath(path))) {
+        auto const found = commands_.size();
+        std::erase_if(commands_, [](tooling::CompileCommand const &command) {
+            // the `/.` can only be found if the directory can be entered
+            return !command.Directory.empty() && !llvm::sys::fs::is_directory(command.Directory + "/.");
+        });
+        complete_ = found > 0 && commands_.size() == found;
+    }
+    std::vector<tooling::CompileCommand> getCompileCommands(StringRef) const override { return commands_; }
+
+    std::size_t size() const { return commands_.size(); }
+    bool complete() const { return complete_; } // there are commands, and none was left out
+
+  private:
+    std::vector<tooling::CompileCommand> commands_;
+    bool complete_ = false;
 };
 
 } // namespace
 
-// Analyze the given source files (compiled with the flags from the compilation database). The input need not compile:
-// the returned results cover whatever Clang's error recovery leaves of it.
-export std::vector<Result> analyze(tooling::CompilationDatabase const &compilations,
-                                   std::vector<std::string> const &sourcePaths, Options const &options,
-                                   bool hideDiagnostics = false) {
-    tooling::ClangTool tool(compilations, sourcePaths);
-    tool.appendArgumentsAdjuster(tooling::getInsertArgumentAdjuster(
-        {"-fsyntax-only", "-resource-dir", CSA_CLANG_RESOURCE_DIR, "-ferror-limit=0"},
-        tooling::ArgumentInsertPosition::END));
+// Analyze the given source files (compiled with the flags from the compilation database, see csa.flags). The input need
+// not compile: the returned results cover whatever Clang's error recovery leaves of it.
+export Analysis analyze(tooling::CompilationDatabase const &compilations, std::vector<std::string> const &sourcePaths,
+                        Options const &options, bool hideDiagnostics = false) {
+    Analysis analysis;
     IgnoringDiagConsumer ignore;
-    if (hideDiagnostics)
-        tool.setDiagnosticConsumer(&ignore);
+    // one tool per file: the status of a run does not say which file failed, nor whether it was analyzed nevertheless
+    for (auto const &path : sourcePaths) {
+        UsableCommands const commands(compilations, path);
+        tooling::ClangTool tool(commands, path);
+        if (!options.trustCompileFlags)
+            tool.appendArgumentsAdjuster([&](tooling::CommandLineArguments const &args, StringRef file) {
+                return allowedFlags(args, file.str(), CSA_CLANG_COMPILER, analysis.droppedFlags);
+            });
+        tool.appendArgumentsAdjuster(tooling::getInsertArgumentAdjuster(
+            {"-fsyntax-only", "-resource-dir", CSA_CLANG_RESOURCE_DIR, "-ferror-limit=0"},
+            tooling::ArgumentInsertPosition::END));
+        if (hideDiagnostics)
+            tool.setDiagnosticConsumer(&ignore);
 
-    std::vector<Result> results;
-    Factory factory(options, results);
-    tool.run(&factory); // return code ignored: input may not compile yet
-    std::ranges::sort(
-        results, [](Result const &a, Result const &b) { return std::tie(a.file, a.line) < std::tie(b.file, b.line); });
-    return results;
+        std::size_t analyzed = 0;
+        Factory factory(options, analysis.results, analyzed);
+        tool.run(&factory); // return code ignored: it is also an error if the input does not compile
+        // a database can have several commands for one file
+        if (!commands.complete() || analyzed < commands.size())
+            analysis.notAnalyzed.push_back(path);
+    }
+    std::ranges::sort(analysis.results, [](Result const &a, Result const &b) {
+        return std::tie(a.file, a.line) < std::tie(b.file, b.line);
+    });
+    std::ranges::sort(analysis.droppedFlags);
+    auto const duplicates = std::ranges::unique(analysis.droppedFlags);
+    analysis.droppedFlags.erase(duplicates.begin(), duplicates.end());
+    return analysis;
 }
 
 } // namespace csa

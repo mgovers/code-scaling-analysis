@@ -3,14 +3,18 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // csa-complexity: estimate the (pre-optimization) algorithmic complexity of functions from the Clang AST.
-// See analysis.cppm for the cost model.
+// See analysis.cppm for the cost model. Exit status: 0 if every file was analyzed, also with compile errors; 1 if one
+// was not; 2 for invalid options.
 
 #include "clang/Tooling/CommonOptionsParser.h"
+#include "clang/Tooling/CompilationDatabase.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -40,6 +44,13 @@ llvm::cl::list<std::string> bound(
     llvm::cl::cat(category));
 llvm::cl::opt<bool> hideDiagnostics("hide-diagnostics", llvm::cl::desc("Hide compiler diagnostics"),
                                     llvm::cl::cat(category));
+llvm::cl::opt<bool> trustCompileFlags(
+    "trust-compile-flags",
+    llvm::cl::desc(
+        "Pass on every flag of the compilation database, instead of only those that affect parsing. A flag can "
+        "make Clang run a program or overwrite a file: only use this for code that you would also build. "
+        "Flags after `--` are always passed on"),
+    llvm::cl::cat(category));
 
 std::string jsonEscape(std::string const &s) {
     std::string o;
@@ -61,12 +72,28 @@ std::string jsonEscape(std::string const &s) {
 } // namespace
 
 int main(int argc, char const **argv) {
+    // Flags after `--` replace the compilation database. The user typed them, like the command itself, so nothing is
+    // gained by dropping any. But if they do not compile anything (`-E`, `-x nonsense`), the parser below silently
+    // searches the analyzed code for a database instead, which must not be trusted: so read them here first, like it
+    // does.
+    bool const typedFlags = std::ranges::contains(argv, argv + argc, std::string_view("--"));
+    if (typedFlags) {
+        int count = argc; // the parser needs argc as it is
+        std::string error;
+        if (!tooling::FixedCompilationDatabase::loadFromCommandLine(count, argv, error)) {
+            llvm::errs() << "csa-complexity: the compiler flags after -- do not compile a file\n" << error;
+            return 2;
+        }
+    }
     auto parser = tooling::CommonOptionsParser::create(argc, argv, category);
     if (!parser) {
         llvm::errs() << parser.takeError();
         return 2;
     }
-    csa::Options options{.pathFilter = pathFilter, .partitioned = {partitioned.begin(), partitioned.end()}};
+    csa::Options options{.pathFilter = pathFilter,
+                         .partitioned = {partitioned.begin(), partitioned.end()},
+                         .bounds = {},
+                         .trustCompileFlags = trustCompileFlags || typedFlags};
     for (auto const &text : bound) {
         auto parsed = csa::parseBound(text);
         if (!parsed) {
@@ -75,7 +102,18 @@ int main(int argc, char const **argv) {
         }
         options.bounds.push_back(std::move(*parsed));
     }
-    auto const results = csa::analyze(parser->getCompilations(), parser->getSourcePathList(), options, hideDiagnostics);
+    auto const [results, notAnalyzed, droppedFlags] =
+        csa::analyze(parser->getCompilations(), parser->getSourcePathList(), options, hideDiagnostics);
+
+    // the names come from the analyzed code: escaped, so that they cannot control the terminal
+    if (!droppedFlags.empty()) {
+        llvm::errs() << "csa-complexity: ignored compiler flags (--trust-compile-flags passes them on):";
+        for (auto const &flag : droppedFlags)
+            llvm::errs().write_escaped(" " + flag);
+        llvm::errs() << "\n";
+    }
+    for (auto const &path : notAnalyzed)
+        llvm::errs().write_escaped("csa-complexity: not analyzed: " + path) << "\n";
 
     using csa::bigO, csa::complexityClass, csa::toString;
     if (json) {
@@ -95,5 +133,5 @@ int main(int argc, char const **argv) {
                          << "\n    class = " << complexityClass(r.cost) << " " << bigO(r.cost)
                          << (r.recursive ? " (recursive)" : "") << "\n";
     }
-    return 0;
+    return notAnalyzed.empty() ? 0 : 1;
 }
