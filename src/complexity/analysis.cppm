@@ -16,6 +16,7 @@
 //  - csa.polynomial: symbolic polynomials
 //  - csa.symbols: names of sizes
 //  - csa.ranges: what a range or loop bound is about
+//  - csa.counters: what a loop counts up to
 //  - csa.loops: how often loops run
 //  - csa.summary: what is known about a function
 //  - csa.library: which library functions are constant

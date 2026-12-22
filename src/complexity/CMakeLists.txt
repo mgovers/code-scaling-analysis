@@ -18,6 +18,7 @@ target_sources(
                 summary.cppm
                 changes.cppm
                 ranges.cppm
+                counters.cppm
                 loops.cppm
                 library.cppm
                 calls.cppm

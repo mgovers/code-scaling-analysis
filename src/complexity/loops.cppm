@@ -29,6 +29,7 @@ import csa.polynomial;
 import csa.symbols;
 import csa.changes;
 import csa.ranges;
+import csa.counters;
 
 using namespace clang;
 
@@ -52,74 +53,6 @@ bool references(Stmt const *e, ValueDecl const *variable, ValueDecl const **via)
     return std::ranges::any_of(e->children(), [&](Stmt const *child) { return references(child, variable, via); });
 }
 
-// The cap of a while/do loop that counts its iterations: a comparison between a counter that is incremented in the
-// loop (`num_iter++ == max_iter`, `i < n` with `++i`) and an expression that is not (`max_iter`, `n`).
-Expr const *iterationCap(Stmt const *cond, Stmt const *body) {
-    std::set<ValueDecl const *> counters;
-    auto collect = [&](this auto &&self, Stmt const *st) -> void {
-        if (!st)
-            return;
-        if (auto const *u = dyn_cast<UnaryOperator>(st); u && u->isIncrementOp())
-            if (auto const *ref = dyn_cast<DeclRefExpr>(u->getSubExpr()->IgnoreParenImpCasts()))
-                counters.insert(ref->getDecl());
-        if (auto const *c = dyn_cast<CompoundAssignOperator>(st); c && c->getOpcode() == BO_AddAssign)
-            if (auto const *ref = dyn_cast<DeclRefExpr>(c->getLHS()->IgnoreParenImpCasts()))
-                counters.insert(ref->getDecl());
-        for (auto const *child : st->children())
-            self(child);
-    };
-    collect(cond);
-    collect(body);
-    auto mentionsCounter = [&](Stmt const *st) {
-        return std::ranges::any_of(counters, [&](ValueDecl const *v) { return references(st, v, nullptr); });
-    };
-    // A literal 0 (`num_iter == 0`: "run at least once") and a floating-point bound (a tolerance) are not counts.
-    auto isCount = [&](Expr const *e) {
-        e = e->IgnoreParenImpCasts();
-        if (auto const *literal = dyn_cast<IntegerLiteral>(e); literal && literal->getValue() == 0)
-            return false;
-        return !e->getType()->isFloatingType();
-    };
-    auto exits = [](this auto &&self, Stmt const *st) -> bool {
-        if (!st)
-            return false;
-        if (isa<BreakStmt, ReturnStmt, CXXThrowExpr>(st))
-            return true;
-        return std::ranges::any_of(st->children(), [&](Stmt const *child) { return self(child); });
-    };
-    // a comparison guarding a break/return/throw is the cap; otherwise the first one in the condition or body
-    Expr const *guard = nullptr;
-    Expr const *first = nullptr;
-    auto search = [&](this auto &&self, Stmt const *st, bool guarding) -> void {
-        if (!st)
-            return;
-        if (auto const *b = dyn_cast<BinaryOperator>(st); b && b->isComparisonOp()) {
-            bool lhs = mentionsCounter(b->getLHS());
-            bool rhs = mentionsCounter(b->getRHS());
-            Expr const *other = lhs ? b->getRHS() : b->getLHS();
-            if (lhs != rhs && isCount(other)) {
-                if (guarding && !guard)
-                    guard = other;
-                if (!first)
-                    first = other;
-            }
-        }
-        if (auto const *branch = dyn_cast<IfStmt>(st)) {
-            self(branch->getCond(), exits(branch->getThen()));
-            self(branch->getThen(), false);
-            self(branch->getElse(), false);
-            return;
-        }
-        for (auto const *child : st->children())
-            self(child, guarding);
-    };
-    if (!counters.empty()) {
-        search(cond, false);
-        search(body, false);
-    }
-    return guard ? guard : first;
-}
-
 } // namespace
 
 // stands for the loop around the call of a function, in the cost of that function (see LoopNest::closeOverCaller)
@@ -130,7 +63,7 @@ export struct Loop {
     LoopId id;
     Poly iterations;
     ValueDecl const *variable = nullptr;    // the loop variable, if it declares one
-    std::optional<Name> range = {};         // what `variable` is an element of, if it is one
+    std::optional<Name> range = {};         // what `variable` is an element of, or an iterator over
     std::optional<LoopId> partitionOf = {}; // set if this loop walks a partition of that enclosing loop
     Stmt const *body = nullptr;             // what uses `variable`, if it is an element
     bool passesOnce = true;                 // whether each element is passed (about) once, unlike in a sort
@@ -150,13 +83,18 @@ export class LoopNest {
 
     // Describe a loop inside the current nest. It only becomes part of the nest with enter().
     Loop describe(ForStmt const *f) {
-        Loop loop{idOf(f), placeholder(f)};
-        if (auto const *decls = dyn_cast_or_null<DeclStmt>(f->getInit()); decls && decls->isSingleDecl())
-            loop.variable = dyn_cast<VarDecl>(decls->getSingleDecl());
-        if (auto const *cond = dyn_cast_or_null<BinaryOperator>(f->getCond())) {
-            Size size = boundSize(cond->getRHS());
-            loop.iterations = std::move(size.value);
-            loop.partitionOf = size.partitionOf;
+        LoopParts const parts{f->getInit(), f->getCond(), f->getInc(), f->getBody()};
+        auto const count = findCount(parts, symbols_, ctx_);
+        Loop loop = describe(f, count);
+        if (auto const *decls = dyn_cast_or_null<DeclStmt>(f->getInit())) {
+            if (decls->isSingleDecl())
+                loop.variable = dyn_cast<VarDecl>(decls->getSingleDecl());
+            else if (count && std::ranges::contains(decls->decls(), count->counter))
+                loop.variable = count->counter;
+        }
+        if (count && count->container && loop.variable == count->counter) { // it is at one element after another
+            loop.range = symbols_.name(count->container);
+            loop.body = f->getBody();
         }
         return loop;
     }
@@ -170,8 +108,12 @@ export class LoopNest {
         return {idOf(f), std::move(size.value), f->getLoopVariable(), std::move(name), size.partitionOf, f->getBody()};
     }
 
-    Loop describe(WhileStmt const *w) { return {idOf(w), whileIterations(w, w->getCond(), w->getBody())}; }
-    Loop describe(DoStmt const *w) { return {idOf(w), whileIterations(w, w->getCond(), w->getBody())}; }
+    Loop describe(WhileStmt const *w) {
+        return describe(w, findCount({.cond = w->getCond(), .body = w->getBody()}, symbols_, ctx_));
+    }
+    Loop describe(DoStmt const *w) {
+        return describe(w, findCount({.cond = w->getCond(), .body = w->getBody()}, symbols_, ctx_));
+    }
 
     // An algorithm that calls something `callsPerElement` times for every element of `range`. `element` is the
     // parameter that receives the element, if each element is passed once; otherwise it does not walk the parts of
@@ -349,8 +291,14 @@ export class LoopNest {
     Name partName(Expr const *e, std::size_t outer, ValueDecl const *via) {
         if (via)
             return symbols_.name(via);
-        if (auto const &range = enclosing_[outer].range; range && isa<DeclRefExpr>(e->IgnoreParenImpCasts()))
-            return *range;
+        if (auto const &range = enclosing_[outer].range) {
+            Expr const *element = e->IgnoreParenImpCasts();
+            if (auto const *op = dyn_cast<CXXOperatorCallExpr>(element);
+                (op && (op->getOperator() == OO_Star || op->getOperator() == OO_Arrow)) || isa<UnaryOperator>(element))
+                element = selectedFrom(element); // what an iterator is at
+            if (element && isa<DeclRefExpr>(element->IgnoreParenImpCasts()))
+                return *range;
+        }
         return symbols_.name(e);
     }
 
@@ -365,25 +313,25 @@ export class LoopNest {
         return {SizeKind::part, std::move(whole), loop};
     }
 
-    // The size of a bound. A product with a part is not a part.
-    Size boundSize(Expr const *bound) {
+    // a loop with the size of what it counts up to, or else a placeholder named after the line
+    Loop describe(Stmt const *loop, std::optional<Count> const &count) {
+        if (!count)
+            return {idOf(loop), placeholder(loop)};
+        Size size = sizeOf(*count);
+        return {.id = idOf(loop), .iterations = std::move(size.value), .partitionOf = size.partitionOf};
+    }
+
+    // How often a loop runs that counts. A product with a part is not a part.
+    Size sizeOf(Count const &count) {
+        if (count.container)
+            return sizeOf(Range{SizeKind::count, count.container}, PartRule::mentioned);
         Combined all;
-        Poly value = sizeOfValue(
-            bound, ctx_, [&](Range const &range) { return all.add(sizeOf(range, PartRule::mentioned)); }, signs_);
+        Poly value = sizeOfDistance(
+            count.starts, count.bound, ctx_,
+            [&](Range const &range) { return all.add(sizeOf(range, PartRule::mentioned)); }, signs_);
         bool const isSum = std::ranges::all_of(
             value.terms, [](auto const &term) { return term.first.size() == 1 && term.first.begin()->second == 1; });
         return {std::move(value), isSum ? all.partitionOf() : std::nullopt};
-    }
-
-    // the iteration count of a while/do loop: its cap if it has one, else a placeholder named after the line
-    Poly whileIterations(Stmt const *loop, Stmt const *cond, Stmt const *body) {
-        if (Expr const *cap = iterationCap(cond, body)) {
-            return sizeOfValue(
-                cap, ctx_,
-                [&](Range const &range) { return Poly::symbol(Symbol{range.kind, symbols_.name(range.what)}); },
-                signs_);
-        }
-        return placeholder(loop);
     }
 };
 

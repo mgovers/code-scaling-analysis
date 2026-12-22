@@ -17,7 +17,8 @@
 // OPTION: bound=size_=n_tree + n_cycle
 // OPTION: bound=nnz=n_tree + n_cycle^2
 // CHECK: ex::SparseLU::factorize O(n_cycle^2 + n_tree)
-// CHECK: ex::SparseLU::solve O(n_cycle^2 + n_tree)
+// the second loop of `solve` counts down, which has no size yet, see tests/cases/counting_down
+// XFAIL: ex::SparseLU::solve O(n_cycle^2 + n_tree)
 // CHECK: ex::SparseLU::size O(1)
 
 #include <span>

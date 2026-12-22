@@ -1,0 +1,581 @@
+// SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Whether a loop counts up to something. What a variable is compared with says how often a loop runs only if every
+// iteration moves that variable towards it, from a start that is not beyond it. Nothing is assumed about other loops.
+module;
+
+#include "clang/AST/ASTContext.h"
+#include "clang/AST/Decl.h"
+#include "clang/AST/DeclCXX.h"
+#include "clang/AST/Expr.h"
+#include "clang/AST/ExprCXX.h"
+#include "clang/AST/Stmt.h"
+#include "clang/AST/StmtCXX.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <initializer_list>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+export module csa.counters;
+
+import csa.symbols;
+import csa.changes;
+import csa.ranges;
+
+using namespace clang;
+
+namespace csa {
+
+// A loop that ends when `counter` reaches `bound`, at the latest.
+export struct Count {
+    VarDecl const *counter;
+    Expr const *bound;
+    std::vector<Expr const *> starts = {}; // what the counter can start at; without any, it is like a parameter
+    Expr const *container = nullptr;       // if the counter is an iterator that goes to the end of this one
+};
+
+// the parts of a loop
+export struct LoopParts {
+    Stmt const *init = nullptr;
+    Expr const *cond = nullptr;
+    Expr const *inc = nullptr;
+    Stmt const *body = nullptr;
+
+    std::vector<Stmt const *> repeated() const { return {cond, inc, body}; }
+};
+
+namespace {
+
+Stmt const *withoutWrappers(Stmt const *s) {
+    while (true) {
+        if (auto const *paren = dyn_cast_or_null<ParenExpr>(s))
+            s = paren->getSubExpr();
+        else if (auto const *full = dyn_cast_or_null<FullExpr>(s))
+            s = full->getSubExpr();
+        else
+            return s;
+    }
+}
+
+VarDecl const *variableOf(Expr const *e) {
+    auto const *ref = dyn_cast<DeclRefExpr>(e->IgnoreParens());
+    return ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+}
+
+// the value of an integer constant, if it is known and not so large that it stands for something else (`npos`)
+std::optional<std::int64_t> constantValue(Expr const *e, ASTContext const &ctx) {
+    if (e->isValueDependent())
+        return std::nullopt;
+    auto const value = e->getIntegerConstantExpr(ctx);
+    return value && value->isRepresentableByInt64() ? std::optional(value->getExtValue()) : std::nullopt;
+}
+
+// an operator, whether it is built in or not
+struct Operation {
+    OverloadedOperatorKind kind;
+    Expr const *lhs;
+    Expr const *rhs; // or null
+};
+std::optional<Operation> operation(Stmt const *s) {
+    if (auto const *unary = dyn_cast<UnaryOperator>(s))
+        return Operation{UnaryOperator::getOverloadedOperator(unary->getOpcode()), unary->getSubExpr(), nullptr};
+    if (auto const *binary = dyn_cast<BinaryOperator>(s))
+        return Operation{BinaryOperator::getOverloadedOperator(binary->getOpcode()), binary->getLHS(),
+                         binary->getRHS()};
+    if (auto const *call = dyn_cast<CXXOperatorCallExpr>(s);
+        call && call->getNumArgs() > 0 && call->getOperator() != OO_Call)
+        return Operation{call->getOperator(), call->getArg(0), call->getNumArgs() > 1 ? call->getArg(1) : nullptr};
+    return std::nullopt;
+}
+bool isIncrement(Operation const &op) { return op.kind == OO_PlusPlus; }
+bool isAssignment(Operation const &op) {
+    return op.rhs && (op.kind == OO_Equal || CXXOperatorCallExpr::isAssignmentOp(op.kind));
+}
+
+// Every way in which a statement uses a variable: how it counts up, what else is assigned to it, and whether that is
+// all that happens to it.
+class Moves {
+  public:
+    struct Step {
+        Stmt const *where;
+        Expr const *size; // or null for one
+    };
+
+    Moves(VarDecl const *variable, ASTContext const &ctx, int depth = 0)
+        : variable_(variable), ctx_(ctx), depth_(depth) {}
+
+    void add(Stmt const *s) {
+        s = withoutWrappers(s);
+        if (!s || isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr>(s)) // not evaluated
+            return;
+        if (auto const *ref = dyn_cast<DeclRefExpr>(s)) {
+            if (ref->getDecl() == variable_)
+                isKnown_ = isKnown_ && isRead(ref);
+            return;
+        }
+        if (auto const op = operation(s); op && variableOf(op->lhs) == variable_ && addChange(cast<Expr>(s), *op))
+            return;
+        parents_.push_back(s);
+        if (auto const *lambda = dyn_cast<LambdaExpr>(s)) {
+            for (auto const *init : lambda->capture_inits())
+                add(init);
+            add(lambda->getBody());
+        } else {
+            for (auto const *child : s->children())
+                add(child);
+        }
+        parents_.pop_back();
+    }
+
+    // whether nothing else can happen to the variable
+    bool isKnown() const { return isKnown_; }
+    std::vector<Step> const &steps() const { return steps_; }
+    std::vector<Expr const *> const &assigned() const { return assigned_; }
+
+  private:
+    VarDecl const *variable_;
+    ASTContext const &ctx_;
+    int depth_; // of the functions that it is passed to
+    std::vector<Stmt const *> parents_;
+    bool isKnown_ = true;
+    std::vector<Step> steps_;
+    std::vector<Expr const *> assigned_;
+
+    // `++i`, `i += 2`, `i = i + 2` and `i = n`
+    bool addChange(Expr const *e, Operation const &op) {
+        if (isIncrement(op)) {
+            steps_.push_back({e, nullptr});
+        } else if (op.kind == OO_PlusEqual) {
+            steps_.push_back({e, op.rhs});
+            add(op.rhs);
+        } else if (op.kind == OO_Equal) {
+            if (auto const *step = addedTo(op.rhs))
+                steps_.push_back({e, step});
+            else
+                assigned_.push_back(op.rhs);
+            add(op.rhs);
+        } else {
+            return false;
+        }
+        isKnown_ = isKnown_ && isRead(e);
+        return true;
+    }
+
+    // `2` in `i + 2` and `2 + i`
+    Expr const *addedTo(Expr const *e) const {
+        auto const *sum = dyn_cast<BinaryOperator>(e->IgnoreParenImpCasts());
+        if (!sum || sum->getOpcode() != BO_Add)
+            return nullptr;
+        if (variableOf(sum->getLHS()->IgnoreParenImpCasts()) == variable_)
+            return sum->getRHS();
+        return variableOf(sum->getRHS()->IgnoreParenImpCasts()) == variable_ ? sum->getLHS() : nullptr;
+    }
+
+    // Whether what is around `e`, which refers to the variable, only reads it. What is not recognized may change it.
+    bool isRead(Expr const *e) const {
+        for (std::size_t i = parents_.size();; --i) {
+            if (!e->isGLValue() || e->getType().isConstQualified() || i == 0)
+                return true;
+            Stmt const *parent = parents_[i - 1];
+            if (auto const *decls = dyn_cast<DeclStmt>(parent)) // a reference to it, or a template
+                return std::ranges::none_of(decls->decls(), [](Decl const *decl) {
+                    auto const *variable = dyn_cast<ValueDecl>(decl);
+                    return variable && variable->getType()->isReferenceType();
+                });
+            auto const *outer = dyn_cast<Expr>(parent);
+            if (!outer || isa<LambdaExpr>(outer)) // capturing it is not a use of it
+                return true;
+            if (auto const *cast = dyn_cast<ImplicitCastExpr>(outer); cast && cast->getCastKind() == CK_LValueToRValue)
+                return true;
+            if (outer->isInstantiationDependent()) // what this does is not known, but then neither is what it costs
+                return !isa<UnaryOperator>(outer) || cast<UnaryOperator>(outer)->getOpcode() != UO_AddrOf;
+            if (auto const *comma = dyn_cast<BinaryOperator>(outer)) {
+                if (comma->getOpcode() != BO_Comma)
+                    return false;
+                if (withoutWrappers(comma->getLHS()) == withoutWrappers(e))
+                    return true;
+            } else if (auto const *call = dyn_cast<CallExpr>(outer)) {
+                if (movedFrom(call))
+                    return e->getType()->isArithmeticType();
+                return isReadBy(call, e);
+            } else if (!isa<ConditionalOperator, ImplicitCastExpr>(outer)) {
+                return false;
+            }
+            e = outer;
+        }
+    }
+
+    bool isReadBy(CallExpr const *call, Expr const *e) const {
+        auto const *op = dyn_cast<CXXOperatorCallExpr>(call);
+        if (op && withoutWrappers(op->getArg(0)) == e)
+            return llvm::is_contained({OO_Star, OO_Arrow, OO_Subscript, OO_Plus, OO_Minus}, op->getOperator());
+        auto const *callee = call->getDirectCallee();
+        if (!callee)
+            return false;
+        // the arguments of these are only copied into something new
+        if (callee->isInStdNamespace() && callee->getIdentifier() &&
+            llvm::is_contained({"emplace", "emplace_back", "emplace_front", "try_emplace", "make_pair", "make_tuple",
+                                "make_unique", "make_shared"},
+                               callee->getName()))
+            return e->getType()->isArithmeticType();
+        FunctionDecl const *def = nullptr;
+        if (depth_ > 4 || !callee->hasBody(def))
+            return false;
+        // the object of `f(i)` is an argument, but not a parameter
+        unsigned const first = op && isa<CXXMethodDecl>(callee) && !cast<CXXMethodDecl>(callee)->isStatic() ? 1 : 0;
+        for (unsigned i = first; i < call->getNumArgs(); ++i) {
+            if (withoutWrappers(call->getArg(i)) != e)
+                continue;
+            if (i - first >= def->getNumParams())
+                return false;
+            Moves inside{def->getParamDecl(i - first), ctx_, depth_ + 1};
+            inside.add(def->getBody());
+            return inside.isKnown() && inside.steps().empty() && inside.assigned().empty();
+        }
+        return false;
+    }
+};
+
+// what a loop changes other than its counter, as far as it is written in the loop itself
+class Changed {
+  public:
+    Changed(std::vector<Stmt const *> const &parts, Symbols const &symbols) : symbols_(symbols) {
+        for (auto const *part : parts)
+            add(part);
+    }
+
+    // whether `e` may have another value in each iteration; it may become smaller if `orLess`
+    bool contains(Stmt const *e, bool orLess) const {
+        if (!e)
+            return false;
+        if (auto const *ref = dyn_cast<DeclRefExpr>(e); ref && declared_.contains(ref->getDecl()))
+            return true;
+        if (isa<DeclRefExpr, MemberExpr, CXXDependentScopeMemberExpr, ArraySubscriptExpr, CXXOperatorCallExpr>(e) ||
+            (isa<UnaryOperator>(e) && cast<UnaryOperator>(e)->getOpcode() == UO_Deref)) {
+            std::string const text = symbols_.print(e);
+            if (changed_.contains(text) || (!orLess && decreased_.contains(text)))
+                return true;
+        }
+        return std::ranges::any_of(e->children(), [&](Stmt const *child) { return contains(child, orLess); });
+    }
+
+  private:
+    Symbols const &symbols_;
+    std::set<ValueDecl const *> declared_;
+    std::set<std::string> changed_;
+    std::set<std::string> decreased_;
+
+    void add(Stmt const *s) {
+        if (!s)
+            return;
+        if (auto const *decls = dyn_cast<DeclStmt>(s)) {
+            for (auto const *decl : decls->decls())
+                if (auto const *variable = dyn_cast<ValueDecl>(decl))
+                    declared_.insert(variable);
+        } else if (auto const op = operation(s)) {
+            bool const isLess = op->kind == OO_MinusMinus || op->kind == OO_MinusEqual || op->kind == OO_SlashEqual ||
+                                op->kind == OO_GreaterGreaterEqual;
+            if (isLess || isIncrement(*op) || isAssignment(*op))
+                (isLess ? decreased_ : changed_).insert(symbols_.print(op->lhs->IgnoreParens()));
+        } else if (auto const *call = dyn_cast<CXXMemberCallExpr>(s)) {
+            auto const *method = call->getMethodDecl();
+            if (method && method->getIdentifier() &&
+                llvm::is_contained({"push_back", "push_front", "push", "emplace_back", "emplace_front", "emplace",
+                                    "try_emplace", "insert", "insert_or_assign", "append", "assign", "resize"},
+                                   method->getName()))
+                changed_.insert(symbols_.print(call->getImplicitObjectArgument()->IgnoreParenImpCasts()));
+        }
+        if (auto const *lambda = dyn_cast<LambdaExpr>(s))
+            return add(lambda->getBody());
+        for (auto const *child : s->children())
+            add(child);
+    }
+};
+
+// The ways through a statement that do not pass one of the steps of a counter.
+class Progress {
+  public:
+    explicit Progress(std::vector<Moves::Step> const &steps) {
+        for (auto const &step : steps)
+            steps_.insert(step.where);
+    }
+
+    // whether every iteration of a loop that goes on passes a step
+    bool isMade(LoopParts const &loop) const {
+        if (isPassed(loop.cond, true) || isPassed(loop.inc))
+            return true;
+        Way const way = through(loop.body);
+        return !way.falls && !way.continues;
+    }
+
+  private:
+    struct Way {
+        bool falls = true;      // to the statement after it
+        bool continues = false; // with the next iteration
+        Way operator||(Way const &other) const { return {falls || other.falls, continues || other.continues}; }
+    };
+    std::set<Stmt const *> steps_;
+
+    // whether evaluating `e` passes a step; `isTrue`: if the result is true
+    bool isPassed(Stmt const *e, bool isTrue = false) const {
+        e = withoutWrappers(e);
+        if (!e || isa<LambdaExpr, UnaryExprOrTypeTraitExpr, CXXNoexceptExpr>(e))
+            return false;
+        if (steps_.contains(e))
+            return true;
+        if (auto const *binary = dyn_cast<BinaryOperator>(e); binary && binary->isLogicalOp()) {
+            bool const both = isTrue && binary->getOpcode() == BO_LAnd;
+            return isPassed(binary->getLHS(), both) || (both && isPassed(binary->getRHS(), true));
+        }
+        if (auto const *conditional = dyn_cast<AbstractConditionalOperator>(e))
+            return isPassed(conditional->getCond());
+        return std::ranges::any_of(e->children(), [&](Stmt const *child) { return isPassed(child); });
+    }
+
+    static bool jumps(Stmt const *s, bool isInLoop = false) {
+        if (!s || isa<LambdaExpr>(s))
+            return false;
+        if (isa<GotoStmt, IndirectGotoStmt>(s) || (isa<ContinueStmt>(s) && !isInLoop))
+            return true;
+        bool const isLoop = isa<ForStmt, CXXForRangeStmt, WhileStmt, DoStmt>(s);
+        return std::ranges::any_of(s->children(), [&](Stmt const *child) { return jumps(child, isInLoop || isLoop); });
+    }
+
+    Way through(Stmt const *s) const {
+        s = withoutWrappers(s);
+        if (!s)
+            return {};
+        if (isa<ReturnStmt, BreakStmt, CXXThrowExpr, CoreturnStmt>(s))
+            return {.falls = false};
+        if (isa<ContinueStmt, GotoStmt, IndirectGotoStmt>(s))
+            return {.falls = false, .continues = true};
+        if (auto const *block = dyn_cast<CompoundStmt>(s)) {
+            Way way;
+            for (auto const *child : block->body()) {
+                if (!way.falls)
+                    break;
+                Way const next = through(child);
+                way = {next.falls, way.continues || next.continues};
+            }
+            return way;
+        }
+        if (auto const *label = dyn_cast<LabelStmt>(s))
+            return through(label->getSubStmt());
+        if (auto const *attributed = dyn_cast<AttributedStmt>(s))
+            return through(attributed->getSubStmt());
+        if (auto const *branch = dyn_cast<IfStmt>(s)) {
+            if (isPassed(branch->getInit()) || isPassed(branch->getConditionVariableDeclStmt()) ||
+                isPassed(branch->getCond()))
+                return {.falls = false};
+            return through(branch->getThen()) || through(branch->getElse());
+        }
+        if (auto const *attempt = dyn_cast<CXXTryStmt>(s)) {
+            Way way = through(attempt->getTryBlock());
+            for (unsigned i = 0; i < attempt->getNumHandlers(); ++i)
+                way = way || through(attempt->getHandler(i)->getHandlerBlock());
+            return way;
+        }
+        if (isa<SwitchStmt, ForStmt, CXXForRangeStmt, WhileStmt, DoStmt>(s)) // it can run zero times
+            return {.continues = jumps(s)};
+        return {.falls = !isPassed(s)};
+    }
+
+  public:
+    static bool leavesIteration(Stmt const *s) { return jumps(s); }
+};
+
+struct Comparison {
+    BinaryOperatorKind op;
+    Expr const *lhs;
+    Expr const *rhs;
+};
+
+// Adds the comparisons that all have to be true for `e` to be true, or false if `isNegated`.
+void addComparisons(Expr const *e, bool isNegated, std::vector<Comparison> &result) {
+    if (!e)
+        return;
+    e = cast<Expr>(withoutWrappers(e))->IgnoreParenImpCasts();
+    if (auto const *unary = dyn_cast<UnaryOperator>(e); unary && unary->getOpcode() == UO_LNot)
+        return addComparisons(unary->getSubExpr(), !isNegated, result);
+    std::optional<Comparison> comparison;
+    if (auto const *binary = dyn_cast<BinaryOperator>(e)) {
+        if (binary->getOpcode() == (isNegated ? BO_LOr : BO_LAnd)) {
+            addComparisons(binary->getLHS(), isNegated, result);
+            addComparisons(binary->getRHS(), isNegated, result);
+        }
+        comparison = {binary->getOpcode(), binary->getLHS(), binary->getRHS()};
+    } else if (auto const *rewritten = dyn_cast<CXXRewrittenBinaryOperator>(e)) {
+        auto const form = rewritten->getDecomposedForm();
+        comparison = {form.Opcode, form.LHS, form.RHS};
+    } else if (auto const *call = dyn_cast<CXXOperatorCallExpr>(e); call && call->isInfixBinaryOp()) {
+        comparison = {BinaryOperator::getOverloadedOpcode(call->getOperator()), call->getArg(0), call->getArg(1)};
+    }
+    if (!comparison || !BinaryOperator::isComparisonOp(comparison->op) || comparison->op == BO_Cmp)
+        return;
+    if (isNegated)
+        comparison->op = BinaryOperator::negateComparisonOp(comparison->op);
+    result.push_back(*comparison);
+}
+
+bool leaves(Stmt const *s) {
+    auto const *block = dyn_cast_or_null<CompoundStmt>(s);
+    if (block)
+        s = block->body_empty() ? nullptr : block->body_back();
+    return isa_and_nonnull<ReturnStmt, BreakStmt, CXXThrowExpr>(withoutWrappers(s));
+}
+
+// what has to be true for another iteration, in the order in which it is written
+std::vector<Comparison> comparisons(LoopParts const &loop) {
+    std::vector<Comparison> result;
+    addComparisons(loop.cond, false, result);
+    std::vector<Stmt const *> statements{loop.body};
+    if (auto const *block = dyn_cast_or_null<CompoundStmt>(loop.body))
+        statements.assign(block->body_begin(), block->body_end());
+    for (auto const *s : statements) {
+        if (auto const *branch = dyn_cast_or_null<IfStmt>(s)) {
+            if (leaves(branch->getThen()))
+                addComparisons(branch->getCond(), true, result);
+            else if (leaves(branch->getElse()))
+                addComparisons(branch->getCond(), false, result);
+        }
+        if (Progress::leavesIteration(s)) // the rest is not reached in every iteration
+            break;
+    }
+    return result;
+}
+
+// `i` in `i`, `i++`, `i + 1` and `static_cast<long>(i)`
+VarDecl const *counterIn(Expr const *e) {
+    while (true) {
+        e = e->IgnoreParenImpCasts();
+        if (auto const *cast = dyn_cast<ExplicitCastExpr>(e); cast && cast->getType()->isIntegerType())
+            e = cast->getSubExpr();
+        else if (auto const op = operation(e); op && isIncrement(*op))
+            e = op->lhs;
+        else if (auto const *sum = dyn_cast<BinaryOperator>(e);
+                 sum && sum->isAdditiveOp() && isa<IntegerLiteral>(sum->getRHS()->IgnoreParenImpCasts()))
+            e = sum->getLHS();
+        else
+            return variableOf(e);
+    }
+}
+
+// whether only this function can change it
+bool isOwn(VarDecl const *variable) { return owner(variable) && variable->hasLocalStorage(); }
+
+bool mentions(Stmt const *s, ValueDecl const *variable) {
+    if (auto const *ref = dyn_cast_or_null<DeclRefExpr>(s))
+        return ref->getDecl() == variable;
+    return s && std::ranges::any_of(s->children(), [&](Stmt const *child) { return mentions(child, variable); });
+}
+
+// Whether each step goes up. The size of a step that is not a constant has to stay the same: then a loop that ends
+// cannot have one that is zero or negative.
+bool goUp(std::vector<Moves::Step> const &steps, Changed const &changed, ASTContext const &ctx) {
+    return !steps.empty() && std::ranges::all_of(steps, [&](Moves::Step const &step) {
+        if (!step.size)
+            return true;
+        Expr const *size = step.size->IgnoreParenImpCasts();
+        if (auto const value = constantValue(size, ctx))
+            return *value > 0;
+        bool const isNumber = size->isTypeDependent() || size->getType()->isIntegerType();
+        return isNumber && (isSelection(size) || subjectOf(size, {"size", "ssize", "length"})) &&
+               !changed.contains(size, false);
+    });
+}
+
+bool isOne(Moves::Step const &step, ASTContext const &ctx) {
+    return !step.size || constantValue(step.size->IgnoreParenImpCasts(), ctx) == 1;
+}
+
+// Where the counter can be when the loop starts, or nothing if that is not known. It can have counted up before.
+std::optional<std::vector<Expr const *>> startsOf(VarDecl const *counter, LoopParts const &loop,
+                                                  ASTContext const &ctx) {
+    if (auto const *decls = dyn_cast_or_null<DeclStmt>(loop.init))
+        if (std::ranges::contains(decls->decls(), counter))
+            return counter->hasInit() ? std::optional(std::vector{counter->getInit()}) : std::nullopt;
+    if (auto const *init = dyn_cast_or_null<Expr>(loop.init)) {
+        Moves moves{counter, ctx};
+        moves.add(init);
+        if (moves.isKnown() && moves.steps().empty() && moves.assigned().size() == 1)
+            return moves.assigned();
+    }
+    FunctionDecl const *def = nullptr;
+    if (!owner(counter)->hasBody(def))
+        return std::nullopt;
+    Moves moves{counter, ctx};
+    moves.add(def->getBody());
+    if (!moves.isKnown())
+        return std::nullopt;
+    for (auto const &step : moves.steps())
+        if (step.size)
+            if (auto const value = constantValue(step.size->IgnoreParenImpCasts(), ctx); value && *value < 0)
+                return std::nullopt;
+    auto starts = moves.assigned();
+    if (counter->hasInit() && !isa<ParmVarDecl>(counter))
+        starts.push_back(counter->getInit());
+    return starts;
+}
+
+} // namespace
+
+// What `loop` counts up to, if every iteration brings it closer to that. A bound that grows in the loop, or that is not
+// the same thing in every iteration, is not one.
+export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symbols, ASTContext const &ctx) {
+    std::optional<Changed> changed;
+    for (auto [op, lhs, rhs] : comparisons(loop)) {
+        for (int side = 0; side < 2; ++side, std::swap(lhs, rhs), op = BinaryOperator::reverseComparisonOp(op)) {
+            if (op != BO_LT && op != BO_LE && op != BO_NE)
+                continue;
+            auto const *counter = counterIn(lhs);
+            if (!counter || !isOwn(counter) || mentions(rhs, counter))
+                continue;
+            Moves moves{counter, ctx};
+            for (auto const *part : loop.repeated())
+                moves.add(part);
+            if (!changed)
+                changed.emplace(loop.repeated(), symbols);
+            if (!moves.isKnown() || !moves.assigned().empty() || !goUp(moves.steps(), *changed, ctx) ||
+                !Progress{moves.steps()}.isMade(loop) || changed->contains(rhs, true))
+                continue;
+            // it has to hit the bound exactly
+            if (op == BO_NE && (moves.steps().size() != 1 || !isOne(moves.steps().front(), ctx)))
+                continue;
+            QualType const type = counter->getType().getNonReferenceType();
+            // an iterator can only get to another one of the same container
+            if (auto const *container = type->isIntegerType() ? nullptr : iteratedContainer(rhs))
+                return Count{.counter = counter, .bound = rhs, .container = container};
+            if (type->isPointerType()) {
+                if (rhs->isValueDependent() ||
+                    !rhs->isNullPointerConstant(const_cast<ASTContext &>(ctx), Expr::NPC_ValueDependentIsNotNull))
+                    return Count{.counter = counter, .bound = rhs};
+                continue;
+            }
+            if (!type->isDependentType() && !type->isIntegerType())
+                continue;
+            auto starts = startsOf(counter, loop, ctx);
+            if (!starts)
+                continue;
+            if (!rhs->isValueDependent() && rhs->getIntegerConstantExpr(ctx)) {
+                auto const bound = constantValue(rhs, ctx);
+                bool const isBeyond =
+                    bound && op == BO_NE && std::ranges::any_of(*starts, [&](Expr const *start) {
+                        return constantValue(start, ctx).value_or(1) > *bound; // what is not known is not zero or below
+                    });
+                if (!bound || isBeyond || (op == BO_NE && starts->empty() && *bound < 1))
+                    continue;
+            }
+            return Count{.counter = counter, .bound = rhs, .starts = *std::move(starts)};
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace csa

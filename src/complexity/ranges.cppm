@@ -54,7 +54,7 @@ export Expr const *withoutCopies(Expr const *e) {
 }
 
 // `v` in `v.f()` or `f(v)`, if the name of f is one of `names`. Also if the call is dependent (inside a template).
-Expr const *subjectOf(Expr const *e, std::initializer_list<char const *> names) {
+export Expr const *subjectOf(Expr const *e, std::initializer_list<char const *> names) {
     auto const *call = dyn_cast<CallExpr>(e);
     if (!call || isa<CXXOperatorCallExpr>(call))
         return nullptr;
@@ -299,14 +299,15 @@ bool isInteger(Expr const *e) {
 
 // The container that `e` is an iterator of, or null: look through local iterator variables, offsets and
 // begin()/end()/data() (`first = v.begin() + 2`, `v.end()`, `std::begin(v)`).
-Expr const *iteratedContainer(Expr const *e, int depth = 0) {
+export Expr const *iteratedContainer(Expr const *e, int depth = 0) {
     if (depth > 8)
         return nullptr;
     e = withoutCopies(e);
     // inside a template the type of an offset may not be known: what is left has to turn out to be an iterator
     if (auto const *base = offsetFrom(e, [](Expr const *n) { return n->isTypeDependent() || isInteger(n); }))
         return iteratedContainer(base, depth + 1);
-    if (auto const *container = subjectOf(e, {"begin", "end", "cbegin", "cend", "data"}))
+    if (auto const *container =
+            subjectOf(e, {"begin", "end", "cbegin", "cend", "data", "rbegin", "rend", "crbegin", "crend"}))
         return withoutCopies(container);
     if (auto const *ref = dyn_cast<DeclRefExpr>(e))
         if (auto const *var = dyn_cast<VarDecl>(ref->getDecl());
@@ -376,6 +377,21 @@ template <class SizeOf> class ValueSize {
         signs_.addNegated(e);
         auto const other = negative(e);
         return other ? size(e) + *other : size(e);
+    }
+
+    // The size of `to - from`. As in any difference, `from` matters only if the code shows that it can be negative.
+    Poly distance(Expr const *from, Expr const *to) const {
+        auto const evaluated = [&](Expr const *e) {
+            return e->isValueDependent() ? std::nullopt : e->getIntegerConstantExpr(ctx_);
+        };
+        auto const start = evaluated(from);
+        auto const end = evaluated(to);
+        if (start && end && start->isNegative())
+            return Poly::constant(std::max<long>(end->getExtValue() - start->getExtValue(), 1));
+        if (end && !end->isStrictlyPositive() && !start)
+            return sizeOfEither(from);
+        auto const before = negative(from);
+        return before ? size(to) + *before : size(to);
     }
 
   private:
@@ -696,6 +712,18 @@ export template <class SizeOf>
 Poly sizeOfValue(Expr const *e, ASTContext const &ctx, SizeOf const &sizeOf, Signs &signs, bool isNegated = false) {
     ValueSize<SizeOf> const value{ctx, sizeOf, signs};
     return isNegated ? value.sizeOfEither(e) : value.size(e);
+}
+
+// how often something is counted up from one of `starts` until it is `end`
+export template <class SizeOf>
+Poly sizeOfDistance(std::vector<Expr const *> const &starts, Expr const *end, ASTContext const &ctx,
+                    SizeOf const &sizeOf, Signs &signs) {
+    ValueSize<SizeOf> const value{ctx, sizeOf, signs};
+    Poly result = value.size(end);
+    for (auto const *start : starts)
+        for (auto const &[term, coefficient] : value.distance(start, end).terms)
+            result.terms[term] = std::max(result.terms[term], coefficient);
+    return result;
 }
 
 // The expression that a local variable has the value of, or refers to, as long as it exists: its initializer, unless
