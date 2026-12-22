@@ -301,7 +301,7 @@ export std::string sourceName(FunctionDecl const *fd) {
         std::string scope = ownName(around);
         if (scope.empty())
             scope = isa<NamespaceDecl>(around) ? "(anonymous namespace)" : "(anonymous class)";
-        name = scope + "::" + name;
+        name.insert(0, scope + "::");
     }
     return name;
 }
@@ -348,7 +348,7 @@ export std::string qualifiedName(NamedDecl const *decl, ASTContext const &ctx, C
         if (auto const *space = dyn_cast<NamespaceDecl>(around); space && space->isInline())
             continue;
         if (std::string const scope = ownName(around); !scope.empty())
-            name = scope + "::" + name;
+            name.insert(0, scope + "::");
     }
     return name;
 }
