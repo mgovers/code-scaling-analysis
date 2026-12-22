@@ -710,7 +710,8 @@ export class CallAnalyzer {
             for (auto const *part : call->children())
                 found += evaluator_.cost(part);
         Poly const cost = found.withoutConstant() + costOf(arguments(call));
-        if (auto const *fd = resolveCallee(call); fd && library_.isSystem(fd) && library_.isConstant(fd))
+        bool const hasList = linearRangeCalls.contains(calleeName(call)) && takesRange(call); // of any length
+        if (auto const *fd = resolveCallee(call); fd && !hasList && library_.isSystem(fd) && library_.isConstant(fd))
             return cost + Poly::constant(1); // also `count()` of a duration, which is not an algorithm
         if (auto const ofString = stringCost(call))
             return cost + Poly::constant(1) + *ofString;

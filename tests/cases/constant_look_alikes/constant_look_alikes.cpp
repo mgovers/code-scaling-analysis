@@ -28,10 +28,14 @@
 // CHECK: ex::loads_block O(1) incomplete
 // CHECK: ex::swaps_arrays O(1) incomplete
 // CHECK: ex::smallest_text O(1) incomplete
+// CHECK: ex::smallest_rank O(1) incomplete
 // CHECK: ex::largest_text O(1) incomplete
 // CHECK: ex::compares_texts O(1) incomplete
 // a list has to be passed to find where the first two elements end
 // CHECK: ex::reverse_of_part O(count(views::reverse(...))) incomplete
+//
+// a list that is not written in the call can have any length
+// CHECK: ex::smallest_in_list O(count(numbers)) complete
 //
 // controls: the same functions with numbers
 // CHECK: ex::compares_numbers O(1) complete
@@ -48,6 +52,7 @@
 #include <cstdlib>
 #include <exception>
 #include <functional>
+#include <initializer_list>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -101,6 +106,12 @@ void destroys_pointer(std::unique_ptr<std::vector<std::string>> &p) {
 int loads_block(std::atomic<std::array<int, 64>> const &a) { return a.load()[0]; }
 void swaps_arrays(std::array<std::string, 9> &a, std::array<std::string, 9> &b) { std::swap(a, b); }
 bool smallest_text(std::string const &a, std::string const &b) { return std::min({a, b}).empty(); }
+struct Rank {
+    int value;
+};
+bool operator<(Rank const &a, Rank const &b);
+int smallest_rank(Rank const &a, Rank const &b) { return std::min({a, b}).value; }
+int smallest_in_list(std::initializer_list<int> numbers) { return std::min(numbers); }
 bool largest_text(std::string const &a, std::string const &b) { return std::max(a, b).empty(); }
 bool compares_texts(std::string const &a, std::string const &b) { return std::less<>{}(a, b); }
 int reverse_of_part(std::list<int> const &l) {
