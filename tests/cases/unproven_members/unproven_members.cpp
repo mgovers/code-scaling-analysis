@@ -1,0 +1,213 @@
+// SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// In a template, a call with a qualifier (`object.Base::run(x)`) is only resolved if it is proven which function runs.
+// In each class here, one `run` is constant and another one has a loop, so that a wrong choice is too low.
+//
+// Both functions can accept the arguments. The one with the loop has a parameter pack, C variadic arguments, an object
+// parameter, or a default argument that is only written outside the class.
+//
+// CHECK: ex::call_pack O(unknown(run))
+// CHECK: ex::call_variadic O(unknown(run))
+// CHECK: ex::call_object_parameter O(unknown(run))
+// CHECK: ex::call_default O(unknown(run))
+//
+// The number of arguments is not known.
+//
+// CHECK: ex::call_expanded O(unknown(run))
+//
+// The one with the loop is a specialization: of a member template in a class template or in another class, of a member
+// of the class around the call, or of a class template inside another one.
+//
+// CHECK: ex::OfMemberTemplate::call O(unknown(run))
+// CHECK: ex::call_member_template O(unknown(run))
+// CHECK: ex::Around::call O(unknown(run))
+// CHECK: ex::Outer::call O(unknown(run))
+//
+// These only share the name of a standard algorithm. The first is declared without a body, the second is a member of a
+// template parameter, and the third has a quadratic specialization.
+//
+// CHECK: ex::OfShape::copy O(unknown(ex::Shape::copy))
+// CHECK: ex::OfParameter::sort O(unknown(sort))
+// CHECK: ex::OfFiller::fill O(unknown(fill))
+//
+// Controls: in the same classes, only one `walk` accepts the arguments, and it is not specialized. It has one loop up
+// to n. The other `walk` is constant.
+//
+// CHECK: ex::walk_pack O(n)
+// CHECK: ex::walk_default O(n)
+// CHECK: ex::OfMemberTemplate::call_walk O(n)
+// CHECK: ex::walk_member_template O(n)
+// CHECK: ex::Around::call_walk O(n)
+//
+// Control: a member that is called like an algorithm is analyzed, if it is known. It has two loops up to n inside each
+// other.
+//
+// CHECK: ex::OfSquare::fill O(n^2)
+
+namespace ex {
+struct Item {
+    int size;
+};
+
+struct Pack {
+    void run(int, int) {}
+    template <typename... Args> void run(Args const &...args) {
+        for (int i = 0; i < (args.size + ...); ++i) {
+        }
+    }
+    template <typename Arg> void walk(Arg) {}
+    void walk(Item const &, int n) {
+        for (int i = 0; i < n; ++i) {
+        }
+    }
+};
+struct OfPack : Pack {};
+template <typename T> void call_pack(OfPack &object, T &a, T &b) { object.Pack::run(a, b); }
+template <typename T> void walk_pack(OfPack &object, T &a, int n) { object.Pack::walk(a, n); }
+
+struct Variadic {
+    void run(int, int) {}
+    void run(Item const &item, ...) {
+        for (int i = 0; i < item.size; ++i) {
+        }
+    }
+};
+struct OfVariadic : Variadic {};
+template <typename T> void call_variadic(OfVariadic &object, T &a, int n) { object.Variadic::run(a, n); }
+
+struct ObjectParameter {
+    void run(int) {}
+    void run(this ObjectParameter &, Item const &item) {
+        for (int i = 0; i < item.size; ++i) {
+        }
+    }
+};
+struct OfObjectParameter : ObjectParameter {};
+template <typename T> void call_object_parameter(OfObjectParameter &object, T &a) { object.ObjectParameter::run(a); }
+
+struct Default {
+    void run(int, int) {}
+    void run(Item const &, int n, int);
+    void walk(Item const &) {}
+    void walk(Item const &, int n, int);
+};
+void Default::run(Item const &, int n, int = 0) {
+    for (int i = 0; i < n; ++i) {
+    }
+}
+void Default::walk(Item const &, int n, int = 0) {
+    for (int i = 0; i < n; ++i) {
+    }
+}
+struct OfDefault : Default {};
+template <typename T> void call_default(OfDefault &object, T &a, int n) { object.Default::run(a, n); }
+template <typename T> void walk_default(OfDefault &object, T &a, int n) { object.Default::walk(a, n); }
+
+struct Counted {
+    void run(int) {}
+    void run(int, int n) {
+        for (int i = 0; i < n; ++i) {
+        }
+    }
+};
+struct OfCounted : Counted {};
+template <typename... Args> void call_expanded(OfCounted &object, Args... args) { object.Counted::run(args...); }
+
+template <typename T> struct MemberTemplate {
+    template <typename U> void run(U) {}
+    void walk() {}
+    void walk(int n) {
+        for (int i = 0; i < n; ++i) {
+        }
+    }
+};
+template <> template <> void MemberTemplate<int>::run<int>(int n) {
+    for (int i = 0; i < n; ++i) {
+    }
+}
+template <typename T> struct OfMemberTemplate : MemberTemplate<T> {
+    void call(int n) { this->MemberTemplate<T>::run(n); }
+    void call_walk(int n) { this->MemberTemplate<T>::walk(n); }
+};
+
+struct Plain {
+    template <typename U> void run(U) {}
+    void walk(Item const &) {}
+    void walk(Item const &, int n) {
+        for (int i = 0; i < n; ++i) {
+        }
+    }
+};
+template <> void Plain::run<int>(int n) {
+    for (int i = 0; i < n; ++i) {
+    }
+}
+struct OfPlain : Plain {};
+template <typename T> void call_member_template(OfPlain &object, T n) { object.Plain::run(n); }
+template <typename T> void walk_member_template(OfPlain &object, T &a, int n) { object.Plain::walk(a, n); }
+
+template <typename T> struct Around {
+    void run(T &) {}
+    void run(T &, int) {}
+    void walk(T &) {}
+    void walk(T &, int n) {
+        for (int i = 0; i < n; ++i) {
+        }
+    }
+    void call(T &a, int n) { this->Around::run(a, n); }
+    void call_walk(T &a, int n) { this->Around::walk(a, n); }
+};
+template <> void Around<int>::run(int &, int n) {
+    for (int i = 0; i < n; ++i) {
+    }
+}
+
+template <typename T> struct Outer {
+    template <typename U> struct Inner {
+        void run(U &, int) {}
+    };
+    template <typename U> struct OfInner : Inner<U> {};
+    template <typename U> void call(OfInner<U> &object, U &a, int n) { object.template Inner<U>::run(a, n); }
+};
+template <> template <> struct Outer<int>::Inner<int> {
+    void run(int &, int n) {
+        for (int i = 0; i < n; ++i) {
+        }
+    }
+};
+
+template <typename T> struct Shape {
+    void copy(T const &other);
+};
+template <typename T> struct OfShape : Shape<T> {
+    void copy(T const &other) { this->Shape<T>::copy(other); }
+};
+template <typename T> struct OfParameter : T {
+    void sort() { this->T::sort(); }
+};
+template <typename T> struct Filler {
+    void fill(int) {}
+};
+template <> void Filler<int>::fill(int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < n; ++j) {
+        }
+    }
+}
+template <typename T> struct OfFiller : Filler<T> {
+    void fill(int n) { this->Filler<T>::fill(n); }
+};
+template <typename T> struct Square {
+    void fill(int n) {
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) {
+            }
+        }
+    }
+};
+template <typename T> struct OfSquare : Square<T> {
+    void fill(int n) { this->Square<T>::fill(n); }
+};
+} // namespace ex
