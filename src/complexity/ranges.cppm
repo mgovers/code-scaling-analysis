@@ -729,6 +729,25 @@ Poly sizeOfDistance(std::vector<Expr const *> const &starts, Expr const *end, AS
     return result;
 }
 
+// Whether `variable`, which starts with `value`, has the sizes of it. An object that is made from another one can have
+// any size: a matrix from its diagonal, or a vector from a number. That can also be if the type is not known yet.
+bool keepsSizes(VarDecl const *variable, Expr const *value) {
+    auto const &ctx = variable->getASTContext();
+    QualType const type = variable->getType().getNonReferenceType().getUnqualifiedType();
+    auto const *record = type->getAsCXXRecordDecl();
+    if (isa<AutoType>(type.getTypePtr()) || type->isPointerType() || (!type->isDependentType() && !record))
+        return true;
+    QualType const from = value->getType().getNonReferenceType();
+    if (ctx.hasSameUnqualifiedType(type, from) || constantSize(value, ctx))
+        return true;
+    auto const *source = from->getAsCXXRecordDecl();
+    if (!record || !source)
+        return false;
+    if (record->isInStdNamespace() && (record->getName() == "span" || record->getName() == "basic_string_view"))
+        return source->isInStdNamespace();
+    return source->hasDefinition() && record->hasDefinition() && source->isDerivedFrom(record); // it is a part of it
+}
+
 // The expression that a local variable has the value of, or refers to, as long as it exists: its initializer, unless
 // the variable may change in `body`, the body of its function. What the initializer depends on may still change.
 export Expr const *fixedValue(VarDecl const *variable, Stmt const *body, Symbols &symbols) {
@@ -739,7 +758,10 @@ export Expr const *fixedValue(VarDecl const *variable, Stmt const *body, Symbols
                        (type->isIntegralOrEnumerationType() &&
                         !mayChange(Symbol{SizeKind::plain, symbols.name(variable)}, variable, body));
     auto const *init = initialValue(variable);
-    return fixed && init ? withoutCopies(init) : nullptr;
+    if (!fixed || !init)
+        return nullptr;
+    auto const *value = withoutCopies(init);
+    return keepsSizes(variable, value) ? value : nullptr;
 }
 
 } // namespace csa

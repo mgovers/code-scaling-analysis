@@ -20,10 +20,33 @@
 // `low` can be anything made of the two values, also something negative, so that it counts as well.
 // CHECK: ex::by_two_values O(high + low) incomplete
 //
+// CHECK: ex::by_pack O(high + low) incomplete
+//
+// The same for where a loop starts: how often it runs is not known.
+// CHECK: ex::from_two_values O(iter@N) incomplete
+//
+// A `Square` is made from one row, but has more elements than that, and a vector that is made from a number has nothing
+// to do with the size of a container. A caller only knows that it is the size of `v` there.
+// CHECK: ex::call_square O(count(square::v)) incomplete
+// CHECK: ex::call_square_assigned O(count(square_assigned::v)) incomplete
+// CHECK: ex::call_square_unknown O(count(square_unknown::v)) incomplete
+// CHECK: ex::call_filled O(count(filled::v)) incomplete
+// CHECK: ex::square_from_pointer O(count(v)) incomplete
+// CHECK: ex::unknown_from_pointer O(count(v)) incomplete
+// CHECK: ex::call_plain_square O(count(plain_square::v)) complete
+//
+// Controls: a copy, a reference and a view have the size of the original.
+// CHECK: ex::call_copied O(count(u)) incomplete
+// CHECK: ex::call_referred O(count(u)) incomplete
+// CHECK: ex::call_viewed O(count(u)) complete
+//
 // Controls: the same with `=`.
 // CHECK: ex::from_negative_assigned O(first + high) incomplete
 // CHECK: ex::by_constant_assigned O(high) incomplete
 // CHECK: ex::iterator_assigned O(count(items) + unknown(begin) + unknown(end)) incomplete
+
+#include <span>
+#include <vector>
 
 namespace ex {
 template <typename T> void from_negative(T first, int high) {
@@ -70,4 +93,85 @@ template <typename T> void by_two_values(int a, int b, int high) {
     for (T i = 0; i < high - low; ++i) {
     }
 }
+template <typename... T> void by_pack(int high, T... values) {
+    int low(values...);
+    for (int i = 0; i < high - low; ++i) {
+    }
+}
+template <typename T> void from_two_values(int a, int b, int high) {
+    for (T i(a, b); i < high; ++i) {
+    }
+}
+
+template <typename T> struct Square {
+    Square(std::vector<T> const &row) : cells(row.size() * row.size()) {}
+    explicit Square(T const *row);
+    T const *begin() const { return cells.data(); }
+    T const *end() const { return cells.data() + cells.size(); }
+    std::vector<T> cells;
+};
+template <typename T> void square(std::vector<T> const &row) {
+    Square<T> const v(row);
+    for (auto const &x : v) {
+    }
+}
+template <typename T> void call_square(std::vector<T> const &u) { square(u); }
+template <typename T> void square_assigned(std::vector<T> const &row) {
+    Square<T> const v = row;
+    for (auto const &x : v) {
+    }
+}
+template <typename T> void call_square_assigned(std::vector<T> const &u) { square_assigned(u); }
+template <typename S, typename T> void square_unknown(std::vector<T> const &row) {
+    S const v(row);
+    for (auto const &x : v) {
+    }
+}
+template <typename T> void call_square_unknown(std::vector<T> const &u) { square_unknown<Square<T>>(u); }
+template <typename T> void filled(int n) {
+    std::vector<T> const v(n);
+    for (auto const &x : v) {
+    }
+}
+template <typename T> void call_filled(int k) { filled<T>(k); }
+template <typename T> void square_from_pointer(std::vector<T> const &row) {
+    Square<T> const v(row.data());
+    for (auto const &x : v) {
+    }
+}
+template <typename S, typename T> void unknown_from_pointer(std::vector<T> const &row) {
+    S const v(row.data());
+    for (auto const &x : v) {
+    }
+}
+struct PlainSquare {
+    PlainSquare(std::vector<int> const & /* row */) {}
+    int const *begin() const { return nullptr; }
+    int const *end() const { return nullptr; }
+};
+void plain_square(std::vector<int> const &row) {
+    PlainSquare const v(row);
+    for (int const x : v) {
+    }
+}
+void call_plain_square(std::vector<int> const &u) { plain_square(u); }
+
+template <typename T> void copied(std::vector<T> const &items) {
+    std::vector<T> const v(items);
+    for (auto const &x : v) {
+    }
+}
+template <typename T> void call_copied(std::vector<T> const &u) { copied(u); }
+template <typename T> void referred(std::vector<T> const &items) {
+    auto const &v(items);
+    for (auto const &x : v) {
+    }
+}
+template <typename T> void call_referred(std::vector<T> const &u) { referred(u); }
+void viewed(std::vector<int> const &items) {
+    std::span<int const> const v(items);
+    for (int const x : v) {
+    }
+}
+void call_viewed(std::vector<int> const &u) { viewed(u); }
 } // namespace ex
