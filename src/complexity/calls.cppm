@@ -243,6 +243,16 @@ FunctionDecl const *pickOverload(auto const &candidates, std::size_t nargs) {
     return picked;
 }
 
+// whether pickOverload skips a candidate that could be meant: from a `using`, or without a body
+bool skipsCandidate(auto const &candidates, std::size_t nargs) {
+    return std::ranges::any_of(candidates, [&](NamedDecl const *nd) {
+        if (isa<UnresolvedUsingValueDecl>(nd)) // of a base that is not known
+            return true;
+        auto const *fd = nd->getUnderlyingDecl()->getAsFunction();
+        return fd && arityFits(fd, nargs) && !fd->isDeleted() && (isa<UsingShadowDecl>(nd) || !definition(fd));
+    });
+}
+
 CXXRecordDecl const *recordOf(QualType type) {
     type = type.getCanonicalType();
     if (type->isPointerType())
@@ -254,32 +264,39 @@ CXXRecordDecl const *recordOf(QualType type) {
     return type->getAsCXXRecordDecl();
 }
 
-// The class that the qualifier `type` names, as in `this->Base<T>::run()`. Null if that depends on a template argument:
-// `T`, or a class template with a specialization that may be meant instead.
-CXXRecordDecl const *qualifyingRecord(QualType type) {
+// whether `member`, of an instance of a class template, was written for that instance, as in
+// `template <> void Base<int>::run() {}`
+bool isSpecializedMember(NamedDecl const *member) {
+    if (auto const *pattern = dyn_cast<FunctionTemplateDecl>(member))
+        return pattern->isMemberSpecialization();
+    auto const *fd = dyn_cast<FunctionDecl>(member);
+    return fd && fd->getTemplateSpecializationKind() == TSK_ExplicitSpecialization;
+}
+
+// The class that the qualifier `type` names, as in `this->Base<T>::run()`, to look up `member`. Null if it depends on a
+// template argument which function that is: for `T`, or if the class template or the member has a specialization.
+CXXRecordDecl const *qualifyingRecord(QualType type, DeclarationName member) {
     auto const *record = recordOf(type);
-    auto const *specialized = type.getCanonicalType()->getAs<TemplateSpecializationType>();
-    if (!record || !specialized)
+    auto const *pattern = record ? record->getDescribedClassTemplate() : nullptr;
+    if (!pattern || !type.getCanonicalType()->getAs<TemplateSpecializationType>()) // the class around the call
         return record;
-    auto const *pattern = record->getDescribedClassTemplate();
-    if (!pattern)
-        return nullptr;
     llvm::SmallVector<ClassTemplatePartialSpecializationDecl *> partial;
     pattern->getPartialSpecializations(partial);
     bool const isSpecialized =
-        !partial.empty() || std::ranges::any_of(pattern->specializations(), [](auto const *specialization) {
-            return specialization->isExplicitSpecialization();
+        !partial.empty() || std::ranges::any_of(pattern->specializations(), [&](auto const *instance) {
+            return instance->isExplicitSpecialization() ||
+                   std::ranges::any_of(instance->lookup(member), isSpecializedMember);
         });
     return isSpecialized ? nullptr : record;
 }
 
-// The class in which `member`, the callee of a dependent call, is looked up: the one that its qualifier names, or else
-// that of the object. Null if it is not known.
-CXXRecordDecl const *lookupRecord(auto const *member) {
+// The class in which `name` of `member`, the callee of a dependent call, is looked up: the one that its qualifier
+// names, or else that of the object. Null if it is not known.
+CXXRecordDecl const *lookupRecord(auto const *member, DeclarationName name) {
     CXXRecordDecl const *record = nullptr;
     if (NestedNameSpecifier const qualifier = member->getQualifier()) {
         if (qualifier.getKind() == NestedNameSpecifier::Kind::Type)
-            record = qualifyingRecord(QualType{qualifier.getAsType(), 0});
+            record = qualifyingRecord(QualType{qualifier.getAsType(), 0}, name);
     } else if (!member->isImplicitAccess()) {
         record = recordOf(member->getBaseType());
     }
@@ -311,15 +328,19 @@ FunctionDecl const *resolveCallee(Expr const *call) {
     CXXRecordDecl const *record = nullptr;
     DeclarationName member;
     if (auto const *m = dyn_cast<CXXDependentScopeMemberExpr>(callee)) {
-        record = lookupRecord(m);
         member = m->getMember();
+        record = lookupRecord(m, member);
     } else if (auto const *m = dyn_cast<UnresolvedMemberExpr>(callee)) {
-        record = lookupRecord(m);
         member = m->getMemberName();
+        record = lookupRecord(m, member);
     }
     if (!record)
         return nullptr;
-    return pickOverload(record->lookup(member), nargs);
+    auto const candidates = record->lookup(member);
+    // TODO: the same for calls without a qualifier, which can be too low
+    if (isQualifiedDependentMember(callee) && skipsCandidate(candidates, nargs))
+        return nullptr;
+    return pickOverload(candidates, nargs);
 }
 
 // A resolved call to a function outside namespace std (and its nested namespaces) that merely shares the name of a
@@ -632,16 +653,6 @@ export class CallAnalyzer {
         return method->getDevirtualizedMethod(object, false); // null if there is no object, unless `method` is final
     }
 
-    // Whether `call` is `object.Base::run(x)` in a template, not resolved yet. It runs the function of `Base`, but
-    // resolveCallee looks in the class of the object.
-    static bool isQualifiedAndUnresolved(Expr const *call) {
-        Expr const *callee = cast<CallExpr>(call)->getCallee()->IgnoreParenImpCasts();
-        if (auto const *member = dyn_cast<CXXDependentScopeMemberExpr>(callee))
-            return static_cast<bool>(member->getQualifier());
-        auto const *member = dyn_cast<UnresolvedMemberExpr>(callee);
-        return member && member->getQualifier();
-    }
-
     // the cost of a call that does not tell which function it calls
     Poly unresolvedCallCost(Expr const *call) {
         auto const *ce = dyn_cast<CallExpr>(call);
@@ -653,7 +664,10 @@ export class CallAnalyzer {
         if (isa<CXXOperatorCallExpr>(ce)) // of a type that is a template parameter: it says so for all of the function
             return {};
         std::vector<FunctionDecl const *> candidates;
+        bool areAll = true; // or else a `using` brings in more, from a base that is not known (see resolveCallee)
         auto add = [&](auto const &decls) {
+            areAll = !isQualifiedDependentMember(callee) ||
+                     std::ranges::none_of(decls, [](auto const *decl) { return isa<UnresolvedUsingValueDecl>(decl); });
             for (NamedDecl const *decl : decls)
                 if (auto const *fd = dyn_cast<FunctionDecl>(
                         decl->getUnderlyingDecl()->getAsFunction() ? decl->getUnderlyingDecl()->getAsFunction() : decl))
@@ -666,12 +680,12 @@ export class CallAnalyzer {
         else if (auto const *member = dyn_cast<UnresolvedMemberExpr>(callee))
             add(member->decls());
         else if (auto const *dependent = dyn_cast<CXXDependentScopeMemberExpr>(callee))
-            if (auto const *record = lookupRecord(dependent))
+            if (auto const *record = lookupRecord(dependent, dependent->getMember()))
                 add(record->lookup(dependent->getMember()));
-        if (!candidates.empty() &&
+        if (areAll && !candidates.empty() &&
             std::ranges::all_of(candidates, [&](FunctionDecl const *fd) { return library_.isConstant(fd); }))
             return {};
-        if (candidates.size() == 1)
+        if (areAll && candidates.size() == 1)
             return opaqueCallCost(candidates.front(), arguments(call));
         Name name{calleeName(call)};
         if (name.text.empty() || isa<DeclRefExpr, MemberExpr>(callee))
@@ -1045,8 +1059,6 @@ export class CallAnalyzer {
         auto const *method = dyn_cast<CXXMethodDecl>(fd);
         if (!method || !method->isVirtual())
             return c + costFor(fd, cast<CallExpr>(call));
-        if (isQualifiedAndUnresolved(call))
-            return c + unknownCall({calleeName(call)}, call);
         if (auto const *function = functionThatRuns(call, method))
             return c + costFor(function, cast<CallExpr>(call));
         if (!method->isPureVirtual())

@@ -19,17 +19,35 @@
 // CHECK: ex::Overloaded::implicit_object O(n)
 //
 // It is not known which function these run: the class is a template parameter, the member is somewhere in a base of the
-// class, the class is specialized for some arguments, or the member is only declared.
+// class, the class or only the member is specialized for some arguments, or the member is only declared.
+//
 // CHECK: ex::Mixin::reserve O(unknown(reserve))
 // CHECK: ex::Inherited::reserve O(unknown(reserve))
 // CHECK: ex::OfPartial::reserve O(unknown(reserve))
 // CHECK: ex::OfExplicit::reserve O(unknown(reserve))
+// CHECK: ex::OfMember::reserve O(unknown(reserve))
+// CHECK: ex::OfMember::resize O(unknown(resize))
 // CHECK: ex::OfDeclared::reserve O(unknown(ex::Declared::reserve))
+//
+// Two functions accept these arguments. The one with `T &` or `Item &` is linear, the other one is constant. The first
+// is brought in with `using`, or only declared. Without a qualifier, that is not noticed yet.
+//
+// CHECK: ex::with_using O(unknown(merge))
+// CHECK: ex::with_dependent_using O(unknown(merge))
+// CHECK: ex::with_declared O(unknown(merge))
+// XFAIL: ex::unqualified_with_using O(unknown(merge))
+// XFAIL: ex::unqualified_with_declared O(unknown(merge))
 //
 // Controls: without a qualifier, it is the member of the class of the object. `Nested::reserve` has two loops up to n
 // inside each other, and its class is final. `Endless::reserve` calls itself.
 // CHECK: ex::unqualified O(n^2)
 // CHECK: ex::Endless::reserve O(depth(reserve))
+//
+// Another member of the class with a specialized member is known, and so is a function if the ones from `using` do not
+// accept the arguments.
+//
+// CHECK: ex::OfMember::clear O(1)
+// CHECK: ex::using_does_not_fit O(n)
 
 namespace ex {
 template <typename T> struct Sink {
@@ -108,10 +126,68 @@ template <typename T> struct OfExplicit : Explicit<T> {
     void reserve(int n) { this->Explicit<T>::reserve(n); }
 };
 
+template <typename T> struct Member {
+    void reserve(int) {}
+    template <typename U> void resize(U) {}
+    void clear() {}
+};
+template <> void Member<int>::reserve(int n) {
+    for (int i = 0; i < n; ++i) {
+    }
+}
+template <> template <typename U> void Member<int>::resize(U n) {
+    for (U i = 0; i < n; ++i) {
+    }
+}
+template <typename T> struct OfMember : Member<T> {
+    void reserve(int n) { this->Member<T>::reserve(n); }
+    void resize(int n) { this->Member<T>::resize(n); }
+    void clear() { this->Member<T>::clear(); }
+};
+
 template <typename T> struct Declared {
     virtual void reserve(int n);
 };
 template <typename T> struct OfDeclared : Declared<T> {
     void reserve(int n) override { this->Declared<T>::reserve(n); }
 };
+
+struct Item {
+    void merge(Item &, int n) {
+        for (int i = 0; i < n; ++i) {
+        }
+    }
+};
+struct Items : Item {
+    using Item::merge;
+    void merge(int, int) {}
+    void merge(int n) {
+        for (int i = 0; i < n; ++i) {
+        }
+    }
+};
+template <typename T> void with_using(Items &items, T &item, int n) { items.Items::merge(item, n); }
+template <typename T> void unqualified_with_using(Items &items, T &item, int n) { items.merge(item, n); }
+template <typename T> void using_does_not_fit(Items &items, T n) { items.Items::merge(n); }
+
+template <typename T> struct Part {
+    void merge(T &, int n) {
+        for (int i = 0; i < n; ++i) {
+        }
+    }
+};
+template <typename T> struct Parts : Part<T> {
+    using Part<T>::merge;
+    void merge(int, int) {}
+};
+template <typename T> void with_dependent_using(Parts<T> &parts, T &part, int n) {
+    parts.template Parts<T>::merge(part, n);
+}
+
+struct Remote {
+    void merge(Item &, int n);
+    void merge(int, int) {}
+};
+template <typename T> void with_declared(Remote &remote, T &item, int n) { remote.Remote::merge(item, n); }
+template <typename T> void unqualified_with_declared(Remote &remote, T &item, int n) { remote.merge(item, n); }
 } // namespace ex

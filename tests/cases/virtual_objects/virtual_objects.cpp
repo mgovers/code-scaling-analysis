@@ -18,10 +18,10 @@
 // A member pointer to a virtual function calls the overrider too, and there is none here.
 // CHECK: ex::by_member_pointer O(unknown(ex::Shape::name)) incomplete
 //
-// `object.Node::merge` runs that function, whatever the object is: m steps. It is not looked up in `Node` yet, but must
-// not count as the constant function of `Leaf` either.
-// CHECK: ex::qualified O(unknown(merge)) incomplete
-// XFAIL: ex::qualified O(m)
+// `object.Node::merge` runs that function, whatever the object is: m steps, and not the constant function of `Leaf`. In
+// the same way, `Sink<T>::reserve` takes m steps, also if the class of the object overrides it without `virtual`.
+// CHECK: ex::qualified O(m) incomplete
+// CHECK: ex::qualified_in_base O(m) incomplete
 //
 // Controls: the class of the object is known, and its function is constant. The other one that the call could run is
 // linear.
@@ -43,6 +43,10 @@ template <typename T> void dependent_value() {
     Sink<T> sink;
     sink.flush();
 }
+template <typename T> struct NoSink : Sink<T> {
+    void reserve(int /* n */) override {}
+};
+template <typename T> void qualified_in_base(NoSink<T> &sink, int m) { sink.template Sink<T>::reserve(m); }
 
 struct Node {
     virtual void merge(Node const & /* other */, int n) {
