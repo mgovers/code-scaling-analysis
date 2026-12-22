@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <exception>
+#include <expected>
 #include <format>
 #include <ranges>
 #include <set>
@@ -104,7 +105,13 @@ std::string shortList(std::set<std::string> const &names) {
     return shown < names.size() ? o + " and " + std::to_string(names.size() - shown) + " more" : o;
 }
 
-int run(int argc, char const **argv) {
+struct Input {
+    tooling::CommonOptionsParser parser;
+    csa::Options options;
+};
+
+// what the user asks for, or the exit status after a message about what is wrong with it
+std::expected<Input, int> readInput(int argc, char const **argv) {
     // Flags after `--` replace the compilation database. The user typed them, like the command itself, so nothing is
     // gained by dropping any. But if they do not compile anything (`-E`, `-x nonsense`), the parser below silently
     // searches the analyzed code for a database instead, which must not be trusted: so read them here first, like it
@@ -115,13 +122,13 @@ int run(int argc, char const **argv) {
         std::string error;
         if (!tooling::FixedCompilationDatabase::loadFromCommandLine(count, argv, error)) {
             llvm::errs() << "csa-complexity: the compiler flags after -- do not compile a file\n" << error;
-            return 2;
+            return std::unexpected{2};
         }
     }
     auto parser = tooling::CommonOptionsParser::create(argc, argv, category);
     if (!parser) {
         llvm::errs() << parser.takeError();
-        return 2;
+        return std::unexpected{2};
     }
     csa::Options options{.pathFilter = pathFilter.getValue(),
                          .partitioned = {partitioned.begin(), partitioned.end()},
@@ -131,56 +138,71 @@ int run(int argc, char const **argv) {
         auto parsed = csa::parseBound(text);
         if (!parsed) {
             llvm::errs() << "--bound: " << parsed.error() << "\n";
-            return 2;
+            return std::unexpected{2};
         }
         options.bounds.push_back(std::move(*parsed));
     }
-    auto const [results, notAnalyzed, compileErrors, droppedFlags] =
-        csa::analyze(parser->getCompilations(), parser->getSourcePathList(), options, hideDiagnostics);
+    return Input{.parser = std::move(*parser), .options = std::move(options)};
+}
 
-    // the names come from the analyzed code: escaped, so that they cannot control the terminal
-    if (!droppedFlags.empty()) {
+// the names come from the analyzed code: escaped, so that they cannot control the terminal
+void printWarnings(csa::Analysis const &analysis) {
+    if (!analysis.droppedFlags.empty()) {
         llvm::errs() << "csa-complexity: ignored compiler flags (--trust-compile-flags passes them on):";
-        for (auto const &flag : droppedFlags)
+        for (auto const &flag : analysis.droppedFlags)
             llvm::errs().write_escaped(" " + flag);
         llvm::errs() << "\n";
     }
-    for (auto const &path : notAnalyzed)
+    for (auto const &path : analysis.notAnalyzed)
         llvm::errs().write_escaped("csa-complexity: not analyzed: " + path) << "\n";
-    for (auto const &path : compileErrors)
+    for (auto const &path : analysis.compileErrors)
         llvm::errs().write_escaped("csa-complexity: compile errors, so results can be missing: " + path) << "\n";
+}
 
-    using csa::bigO, csa::complexityClass, csa::toString;
-    if (json) {
-        llvm::outs() << "[\n";
-        for (size_t i = 0; i < results.size(); ++i) {
-            auto const &r = results[i];
-            llvm::outs() << "  {\"function\": \"" << jsonEscape(r.name) << "\", \"file\": \"" << jsonEscape(r.file)
-                         << "\", \"line\": " << r.line << ", \"cost\": \"" << jsonEscape(toString(r.cost))
-                         << "\", \"big_o\": \"" << jsonEscape(bigO(r.cost)) << "\", \"class\": \""
-                         << complexityClass(r.cost) << "\", \"recursive\": " << (r.recursive ? "true" : "false")
-                         << ", \"incomplete\": " << (r.isIncomplete() ? "true" : "false")
-                         << ", \"unknown\": " << jsonList(csa::placeholders(r.cost))
-                         << ", \"not_counted\": " << jsonList(r.notCounted) << ", \"source\": \""
-                         << jsonEscape(r.source) << "\", \"parameters\": \"" << jsonEscape(r.parameters)
-                         << "\", \"terms\": "
-                         << jsonTerms(r)
-                         // of the whole run, because a file with a problem may have no entry of its own
-                         << ", \"all_code_analyzed\": "
-                         << (notAnalyzed.empty() && compileErrors.empty() ? "true" : "false") << "}"
-                         << (i + 1 < results.size() ? "," : "") << "\n";
-        }
-        llvm::outs() << "]\n";
-    } else {
-        for (auto const &r : results) {
-            llvm::outs() << r.file << ":" << r.line << ": " << r.name << "\n    cost  = " << toString(r.cost)
-                         << "\n    class = " << (r.isIncomplete() ? "at least " : "") << complexityClass(r.cost) << " "
-                         << bigO(r.cost) << (r.recursive ? " (recursive)" : "") << "\n";
-            if (!r.notCounted.empty())
-                llvm::outs() << "    not counted = " << shortList(r.notCounted) << "\n";
-        }
+using csa::bigO, csa::complexityClass, csa::toString;
+
+void printJson(csa::Analysis const &analysis) {
+    // of the whole run, because a file with a problem may have no entry of its own
+    bool const allCodeAnalyzed = analysis.notAnalyzed.empty() && analysis.compileErrors.empty();
+    llvm::outs() << "[\n";
+    for (std::size_t i = 0; i < analysis.results.size(); ++i) {
+        auto const &r = analysis.results[i];
+        llvm::outs() << "  {\"function\": \"" << jsonEscape(r.name) << "\", \"file\": \"" << jsonEscape(r.file)
+                     << "\", \"line\": " << r.line << ", \"cost\": \"" << jsonEscape(toString(r.cost))
+                     << "\", \"big_o\": \"" << jsonEscape(bigO(r.cost)) << "\", \"class\": \""
+                     << complexityClass(r.cost) << "\", \"recursive\": " << (r.recursive ? "true" : "false")
+                     << ", \"incomplete\": " << (r.isIncomplete() ? "true" : "false")
+                     << ", \"unknown\": " << jsonList(csa::placeholders(r.cost))
+                     << ", \"not_counted\": " << jsonList(r.notCounted) << ", \"source\": \"" << jsonEscape(r.source)
+                     << "\", \"parameters\": \"" << jsonEscape(r.parameters) << "\", \"terms\": " << jsonTerms(r)
+                     << ", \"all_code_analyzed\": " << (allCodeAnalyzed ? "true" : "false") << "}"
+                     << (i + 1 < analysis.results.size() ? "," : "") << "\n";
     }
-    return notAnalyzed.empty() ? 0 : 1;
+    llvm::outs() << "]\n";
+}
+
+void printText(std::vector<csa::Result> const &results) {
+    for (auto const &r : results) {
+        llvm::outs() << r.file << ":" << r.line << ": " << r.name << "\n    cost  = " << toString(r.cost)
+                     << "\n    class = " << (r.isIncomplete() ? "at least " : "") << complexityClass(r.cost) << " "
+                     << bigO(r.cost) << (r.recursive ? " (recursive)" : "") << "\n";
+        if (!r.notCounted.empty())
+            llvm::outs() << "    not counted = " << shortList(r.notCounted) << "\n";
+    }
+}
+
+int run(int argc, char const **argv) {
+    auto input = readInput(argc, argv);
+    if (!input)
+        return input.error();
+    auto const analysis = csa::analyze(input->parser.getCompilations(), input->parser.getSourcePathList(),
+                                       input->options, hideDiagnostics);
+    printWarnings(analysis);
+    if (json)
+        printJson(analysis);
+    else
+        printText(analysis.results);
+    return analysis.notAnalyzed.empty() ? 0 : 1;
 }
 
 } // namespace
