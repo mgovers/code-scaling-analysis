@@ -399,8 +399,8 @@ export class CallAnalyzer {
         std::set<FunctionDecl const *> open; // the functions whose variables a later caller may know, see bindClosures
         // what is known already: see derivedSize, and that in terms of the caller, by how many others it is used
         // through
-        std::map<Symbol, std::optional<Poly>> values = {};
-        std::map<std::pair<Symbol, int>, std::optional<Poly>> derived = {};
+        std::map<std::pair<Symbol, bool>, std::optional<Poly>> values = {};
+        std::map<std::pair<std::pair<Symbol, bool>, int>, std::optional<Poly>> derived = {};
     };
 
     Poly inCallerTerms(Poly const &cost, FunctionDecl const *callee, Bindings &bindings, int depth = 0) {
@@ -417,11 +417,12 @@ export class CallAnalyzer {
                     if (auto value = argumentsSize(size, it->second))
                         return value;
                 if (function && isWithin(function, callee) && depth < 8) {
-                    auto const [known, isNew] = bindings.derived.try_emplace({size, depth});
+                    std::pair const key{size, loops_.signs().isNegated(variable)};
+                    auto const [known, isNew] = bindings.derived.try_emplace({key, depth});
                     if (isNew) {
-                        auto value = bindings.values.find(size);
+                        auto value = bindings.values.find(key);
                         if (value == bindings.values.end())
-                            value = bindings.values.emplace(size, derivedSize(size, variable, callee)).first;
+                            value = bindings.values.emplace(key, derivedSize(size, variable, callee)).first;
                         if (value->second)
                             known->second = inCallerTerms(*value->second, callee, bindings, depth + 1);
                     }
