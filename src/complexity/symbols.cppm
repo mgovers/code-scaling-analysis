@@ -191,9 +191,11 @@ std::size_t findIdentifier(std::string_view text, std::string_view name) {
     return std::string_view::npos;
 }
 
+} // namespace
+
 // The expression that `e` selects something from: `grid` in `grid.nodes[i]`, `*grid` or `grid->begin()`. Null if `e`
 // does not select anything.
-Expr const *selectedFrom(Expr const *e) {
+export Expr const *selectedFrom(Expr const *e) {
     if (auto const *m = dyn_cast<MemberExpr>(e))
         return m->getBase();
     if (auto const *m = dyn_cast<CXXDependentScopeMemberExpr>(e))
@@ -223,8 +225,6 @@ Expr const *selectedFrom(Expr const *e) {
             return selectedFrom(callee);
     return nullptr;
 }
-
-} // namespace
 
 // the variable that `e` is, or selects something from (see Name), if any
 export ValueDecl const *rootVariable(Expr const *e) {

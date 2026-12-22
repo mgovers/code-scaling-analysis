@@ -16,6 +16,7 @@ target_sources(
             FILES
                 symbols.cppm
                 summary.cppm
+                changes.cppm
                 ranges.cppm
                 loops.cppm
                 calls.cppm

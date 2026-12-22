@@ -24,6 +24,7 @@ export module csa.ranges;
 
 import csa.polynomial;
 import csa.symbols;
+import csa.changes;
 
 using namespace clang;
 
@@ -201,33 +202,15 @@ export template <class SizeOf> Poly sizeOfValue(Expr const *e, ASTContext const 
     return sizeOf(Range{SizeKind::plain, e});
 }
 
-namespace {
-
-// whether every use of `variable` in `s` only reads its value
-bool isOnlyRead(Stmt const *s, VarDecl const *variable) {
-    if (!s)
-        return true;
-    auto isVariable = [&](Stmt const *e) {
-        auto const *ref = dyn_cast<DeclRefExpr>(e);
-        return ref && ref->getDecl() == variable;
-    };
-    if (auto const *cast = dyn_cast<ImplicitCastExpr>(s);
-        cast && cast->getCastKind() == CK_LValueToRValue && isVariable(cast->getSubExpr()->IgnoreParens()))
-        return true;
-    return !isVariable(s) &&
-           std::ranges::all_of(s->children(), [&](Stmt const *child) { return isOnlyRead(child, variable); });
-}
-
-} // namespace
-
 // The expression that a local variable has the value of, or refers to, as long as it exists: its initializer, unless
-// the variable may change in `body`, the body of its function.
-export Expr const *fixedValue(VarDecl const *variable, Stmt const *body) {
+// the variable may change in `body`, the body of its function. What the initializer depends on may still change.
+export Expr const *fixedValue(VarDecl const *variable, Stmt const *body, Symbols &symbols) {
     if (isa<ParmVarDecl>(variable) || variable->isCXXForRangeDecl() || !variable->hasInit())
         return nullptr;
     QualType const type = variable->getType();
     bool const fixed = type->isReferenceType() || type.isConstQualified() ||
-                       (type->isIntegralOrEnumerationType() && isOnlyRead(body, variable));
+                       (type->isIntegralOrEnumerationType() &&
+                        !mayChange(Symbol{SizeKind::plain, symbols.name(variable)}, variable, body, symbols));
     return fixed ? withoutCopies(variable->getInit()) : nullptr;
 }
 

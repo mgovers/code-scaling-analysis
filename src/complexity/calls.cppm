@@ -28,6 +28,7 @@ export module csa.calls;
 
 import csa.polynomial;
 import csa.symbols;
+import csa.changes;
 import csa.ranges;
 import csa.loops;
 import csa.summary;
@@ -202,6 +203,7 @@ export class CallAnalyzer {
     Overriders overriders_;
     CostEvaluator &evaluator_;
     std::map<VarDecl const *, Expr const *> fixedValues_; // see csa::fixedValue
+    std::map<Symbol, bool> changes_;                      // see isChanged
 
     static std::vector<Expr const *> arguments(Expr const *call) {
         if (auto const *ce = dyn_cast<CallExpr>(call))
@@ -308,7 +310,7 @@ export class CallAnalyzer {
             auto const *variable = symbols_.declaration(*size.variable());
             auto const *function = owner(variable);
             if (size.name().length > 0) {
-                if (auto it = arguments.find(*size.variable()); it != arguments.end())
+                if (auto it = arguments.find(*size.variable()); it != arguments.end() && !isChanged(size, variable))
                     if (auto value = argumentSize(size, it->second))
                         return value;
                 if (function && isWithin(function, callee) && depth < 8)
@@ -321,6 +323,15 @@ export class CallAnalyzer {
                 return Poly::symbol(size);
             return Poly::symbol(size.withName(symbols_.visibleFrom(reader, size.name())));
         });
+    }
+
+    // whether `size`, which depends on `parameter`, may no longer be that of the argument when the function uses it
+    bool isChanged(Symbol const &size, ValueDecl const *parameter) {
+        auto const [it, isNew] = changes_.try_emplace(size, false);
+        if (isNew)
+            if (auto const *def = definition(owner(parameter)))
+                it->second = mayChange(size, cast<VarDecl>(parameter), def->getBody(), symbols_);
+        return it->second;
     }
 
     // `size`, which depends on the local variable `variable` of `callee`, in terms of what the variable was computed
@@ -337,7 +348,7 @@ export class CallAnalyzer {
             return std::nullopt;
         auto [it, isNew] = fixedValues_.try_emplace(var, nullptr);
         if (isNew)
-            it->second = fixedValue(var, callee->getBody());
+            it->second = fixedValue(var, callee->getBody(), symbols_);
         Expr const *value = it->second;
         if (!value)
             return std::nullopt;
