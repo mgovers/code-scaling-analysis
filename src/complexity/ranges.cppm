@@ -398,7 +398,7 @@ template <class SizeOf> class ValueSize {
     // the size of `-e`, see negative
     struct Negative {
         std::optional<Poly> size;
-        bool hasNoName; // it depends on something that only has a description
+        bool hasNoName{}; // it depends on something that only has a description
     };
 
     ASTContext const &ctx_;

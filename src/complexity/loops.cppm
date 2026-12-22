@@ -149,13 +149,13 @@ export class LoopNest {
         friend LoopNest;
         // enters `loop`
         Scope(LoopNest &nest, Loop loop)
-            : nest_(nest), size_(nest.enclosing_.size()), functionStart_(nest.functionStart_),
-              function_(nest.signs_.function()) {
+            : nest_(nest), size_(static_cast<std::ptrdiff_t>(nest.enclosing_.size())),
+              functionStart_(nest.functionStart_), function_(nest.signs_.function()) {
             nest_.enclosing_.push_back(std::move(loop));
         }
         Scope(LoopNest &nest, FunctionDecl const *function)
-            : nest_(nest), size_(nest.enclosing_.size()), functionStart_(nest.functionStart_),
-              function_(nest.signs_.setFunction(function)) {
+            : nest_(nest), size_(static_cast<std::ptrdiff_t>(nest.enclosing_.size())),
+              functionStart_(nest.functionStart_), function_(nest.signs_.setFunction(function)) {
             nest_.functionStart_ = size_;
         }
         LoopNest &nest_;
