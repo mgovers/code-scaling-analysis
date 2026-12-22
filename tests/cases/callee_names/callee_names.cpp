@@ -28,7 +28,7 @@
 // an overloaded operator does not hide the parameter below it
 // CHECK: ex::call_dereferenced O(count(*box))
 // functions of the same name in two classes are not the same function
-// CHECK: ex::call_both_runs O(count(First::run::items) + count(Second::run::items)^2)
+// CHECK: ex::call_both_runs O(count(First::run::items) + count(Second::run::items)^2 + unknown(ex::load))
 // the size of the callee's own object is not that of the caller's object
 // CHECK: ex::Owner::call_own_size O(size(...))
 //

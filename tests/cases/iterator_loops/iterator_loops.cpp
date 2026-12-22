@@ -2,11 +2,11 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap G5: iterator loops and Boost Graph Library macro loops have no size (power-grid-model: y_bus.hpp, topology.hpp).
+// Iterator loops. Gap G5: Boost Graph Library macro loops have no size (power-grid-model: topology.hpp).
 //
-// XFAIL: ex::forward O(count(v))
-// XFAIL: ex::backward O(count(v))
-// XFAIL: ex::rows O(count(groups) + total(groups))
+// CHECK: ex::forward O(count(v))
+// CHECK: ex::backward O(count(v))
+// CHECK: ex::rows O(count(groups) + total(groups))
 // the macro is two `for` statements but one loop over the vertices; `count(vertices(...))` is the range it iterates
 // XFAIL: ex::all_vertices O(count(vertices(...)))
 //

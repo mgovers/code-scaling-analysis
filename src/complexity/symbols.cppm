@@ -266,6 +266,38 @@ export bool isWithin(FunctionDecl const *inner, FunctionDecl const *outer) {
     return false;
 }
 
+// The name of a function or variable with its namespaces and classes, and the function that it is local to, but without
+// template arguments: `lib::Shape::area`, `apply::callback`. A lambda is `lambda@<line>`.
+export std::string qualifiedName(NamedDecl const *decl, ASTContext const &ctx) {
+    auto lambdaName = [&](CXXRecordDecl const *closure) {
+        return "lambda@" + std::to_string(ctx.getSourceManager().getPresumedLineNumber(closure->getBeginLoc()));
+    };
+    auto own = [&](NamedDecl const *named) -> std::string {
+        if (auto const *constructor = dyn_cast<CXXConstructorDecl>(named))
+            return constructor->getParent()->getNameAsString();
+        if (auto const *destructor = dyn_cast<CXXDestructorDecl>(named))
+            return "~" + destructor->getParent()->getNameAsString();
+        return named->getDeclName().getAsString();
+    };
+    auto const *method = dyn_cast<CXXMethodDecl>(decl);
+    if (method && method->getParent()->isLambda())
+        return lambdaName(method->getParent());
+    std::string name = own(decl);
+    for (auto const *dc = decl->getDeclContext(); dc; dc = dc->getParent()) {
+        if (auto const *around = dyn_cast<CXXRecordDecl>(dc); around && around->isLambda())
+            return lambdaName(around) + "::" + name;
+        auto const *around = dyn_cast<NamedDecl>(dc);
+        auto const *closure = dyn_cast<CXXMethodDecl>(dc);
+        if (!around || (closure && closure->getParent()->isLambda()))
+            continue;
+        if (auto const *space = dyn_cast<NamespaceDecl>(around); space && space->isInline())
+            continue;
+        if (std::string const scope = own(around); !scope.empty())
+            name = scope + "::" + name;
+    }
+    return name;
+}
+
 // Names sizes after the source expressions they come from (see normalizeSymbol), and keeps track of the variables in
 // those names.
 export class Symbols {

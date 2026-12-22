@@ -5,7 +5,8 @@
 // CHECK: (anonymous namespace)::first O(1)
 // CHECK: (anonymous namespace)::scale O(count(values))
 // CHECK: (anonymous namespace)::dot_all_pairs O(count(a)*count(b))
-// CHECK: (anonymous namespace)::mixed O(count(a)^2)
+// it also calls a function that does not exist
+// CHECK: (anonymous namespace)::mixed O(count(a)^2 + unknown(scale_const))
 // CHECK: (anonymous namespace)::sort_values O(count(values)*log(count(values)))
 // CHECK: (anonymous namespace)::contains_after_first O(count(v))
 // CHECK: (anonymous namespace)::Block::scale_all O(1)

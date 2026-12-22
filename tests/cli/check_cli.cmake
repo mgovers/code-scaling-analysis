@@ -98,6 +98,15 @@ foreach(i RANGE ${last})
                 "JSON class of ${name} is '${cls}', expected linear"
             )
         endif()
+        string(JSON incomplete GET "${json}" ${i} incomplete)
+        string(JSON unknown GET "${json}" ${i} unknown)
+        string(JSON not_counted GET "${json}" ${i} not_counted)
+        if(NOT "${incomplete} ${unknown} ${not_counted}" STREQUAL "OFF [] []")
+            message(
+                FATAL_ERROR
+                "JSON of ${name} is not complete: ${incomplete} ${unknown} ${not_counted}"
+            )
+        endif()
         if(NOT recursive STREQUAL "OFF")
             message(
                 FATAL_ERROR
@@ -108,4 +117,55 @@ foreach(i RANGE ${last})
 endforeach()
 if(NOT found)
     message(FATAL_ERROR "JSON output lacks ${HEADER_FUNCTION}:\n${json}")
+endif()
+
+# results that do not cover everything say so, and what is not known can be filled in
+set(UNKNOWN "${SOURCE_DIR}/unknown.cpp")
+execute_process(
+    COMMAND "${CSA}" --hide-diagnostics "${UNKNOWN}" -- -std=c++23
+    RESULT_VARIABLE rc
+    OUTPUT_VARIABLE text
+    ERROR_VARIABLE err
+)
+foreach(
+    expected
+    "class = at least linear O(n*unknown(lib::solve))\n"
+    "class = at least constant O(1)\n    not counted = std::vector::vector\n"
+    "class = linear O(n)\n"
+)
+    string(FIND "${text}" "${expected}" pos)
+    if(NOT rc EQUAL 0 OR pos LESS 0)
+        message(FATAL_ERROR "text output lacks '${expected}':\n${text}${err}")
+    endif()
+endforeach()
+
+execute_process(
+    COMMAND "${CSA}" --hide-diagnostics --json "${UNKNOWN}" -- -std=c++23
+    RESULT_VARIABLE rc
+    OUTPUT_VARIABLE json
+    ERROR_VARIABLE err
+)
+string(JSON unknown GET "${json}" 0 unknown 0)
+string(JSON incomplete GET "${json}" 0 incomplete)
+string(JSON not_counted GET "${json}" 1 not_counted 0)
+if(
+    NOT "${incomplete} ${unknown} ${not_counted}"
+        STREQUAL
+        "ON unknown(lib::solve) std::vector::vector"
+)
+    message(FATAL_ERROR "JSON does not say what is missing:\n${json}${err}")
+endif()
+
+execute_process(
+    COMMAND
+        "${CSA}" --hide-diagnostics --json "--bound=unknown(lib::solve)=m^2"
+        "${UNKNOWN}" -- -std=c++23
+    RESULT_VARIABLE rc
+    OUTPUT_VARIABLE json
+    ERROR_VARIABLE err
+)
+string(JSON big_o GET "${json}" 0 big_o)
+string(JSON incomplete GET "${json}" 0 incomplete)
+if(NOT "${big_o} ${incomplete}" STREQUAL "O(m^2*n) OFF")
+    message(FATAL_ERROR "--bound does not fill in an unknown:\n${json}${err}")
 endif()

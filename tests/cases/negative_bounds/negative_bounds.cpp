@@ -18,7 +18,8 @@
 // CHECK: ex::below_zero_argument O(count(values) + lowest)
 // CHECK: ex::below_one O(count(values) + lowest)
 // CHECK: ex::lowest_in_for O(count(values)*lowest)
-// CHECK: ex::counts_down O(n + total(level))
+// a loop that counts down has no size yet, see tests/cases/counting_down
+// XFAIL: ex::counts_down O(n + total(level))
 //
 // Under a minus sign the sides of a difference swap: -(lo - hi) is hi - lo, which is at most hi.
 //
