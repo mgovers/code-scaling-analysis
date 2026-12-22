@@ -104,12 +104,19 @@ std::optional<std::string> verify(Expectation const &expected, std::vector<csa::
     return expected.function + ": expected " + answer + ", analyzed " + analyzed;
 }
 
+std::vector<std::string> linesOf(fs::path const &file) {
+    std::ifstream in{file};
+    std::vector<std::string> lines;
+    for (std::string line; std::getline(in, line);)
+        lines.push_back(line);
+    return lines;
+}
+
 csa::Options parseOptions(fs::path const &file) {
-    std::ifstream in(file);
     std::regex const partitioned{R"(^// OPTION: partitioned=(\S+)\s*$)"};
     std::regex const bound{R"(^// OPTION: bound=(.+?)\s*$)"};
     csa::Options options;
-    for (std::string line; std::getline(in, line);) {
+    for (auto const &line : linesOf(file)) {
         if (std::smatch m; std::regex_match(line, m, partitioned))
             options.partitioned.push_back(m[1]);
         if (std::smatch m; std::regex_match(line, m, bound)) {
@@ -132,8 +139,7 @@ bool hidesExpectation(std::string const &line) {
 // all files of a case, since an expectation outside the main one is not read
 void checkNoHiddenExpectations(fs::path const &main) {
     for (auto const &entry : fs::directory_iterator(main.parent_path())) {
-        std::ifstream in(entry.path());
-        for (std::string line; std::getline(in, line);) {
+        for (auto const &line : linesOf(entry.path())) {
             bool const hidden = hidesExpectation(line) || (entry.path() != main && parseExpectation(line));
             CHECK_MESSAGE(!hidden, entry.path().filename().string() << ": not read as an expectation: " << line);
         }
@@ -141,9 +147,8 @@ void checkNoHiddenExpectations(fs::path const &main) {
 }
 
 std::vector<Expectation> parseExpectations(fs::path const &file) {
-    std::ifstream in(file);
     std::vector<Expectation> expected;
-    for (std::string line; std::getline(in, line);)
+    for (auto const &line : linesOf(file))
         if (auto e = parseExpectation(line))
             expected.push_back(std::move(*e));
     return expected;
@@ -151,10 +156,9 @@ std::vector<Expectation> parseExpectations(fs::path const &file) {
 
 // the files of a case: the main one and those named by `// OPTION: source=<file>`
 std::vector<std::string> sourceFiles(fs::path const &file) {
-    std::ifstream in(file);
     std::regex const source{R"(^// OPTION: source=(\S+)\s*$)"};
     std::vector<std::string> sources{file.string()};
-    for (std::string line; std::getline(in, line);)
+    for (auto const &line : linesOf(file))
         if (std::smatch m; std::regex_match(line, m, source)) {
             auto const other = file.parent_path() / m[1].str();
             REQUIRE_MESSAGE(fs::exists(other), other.string() << " does not exist");
