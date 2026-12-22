@@ -219,7 +219,8 @@ TEST_CASE("Complexity of the test cases") {
             auto const expected = parseExpectations(file);
             REQUIRE_MESSAGE(!expected.empty(), name << " has no CHECK or XFAIL lines");
 
-            auto const results = csa::analyze(compilations, sourceFiles(file), parseOptions(file), true);
+            auto const [results, droppedFlags] =
+                csa::analyze(compilations, sourceFiles(file), parseOptions(file), true);
             for (auto const &expectation : expected) {
                 auto const failure = verify(expectation, results);
                 CHECK_MESSAGE(!failure.has_value(), failure.value_or(""));

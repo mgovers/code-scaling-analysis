@@ -15,7 +15,13 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 FetchContent_MakeAvailable(doctest)
 unset(CMAKE_POLICY_VERSION_MINIMUM)
 
-add_executable(csa_tests test_main.cpp test_polynomial.cpp test_cases.cpp)
+add_executable(
+    csa_tests
+    test_main.cpp
+    test_polynomial.cpp
+    test_flags.cpp
+    test_cases.cpp
+)
 target_link_libraries(csa_tests PRIVATE csa_analysis doctest::doctest)
 target_compile_definitions(
     csa_tests
@@ -31,6 +37,15 @@ add_test(
         ${CMAKE_COMMAND} -DCSA=$<TARGET_FILE:csa-complexity>
         -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cli -P
         ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake
+)
+
+# untrusted input: compiler flags that run a program or write a file
+add_test(
+    NAME csa_complexity_input
+    COMMAND
+        ${CMAKE_COMMAND} -DCSA=$<TARGET_FILE:csa-complexity>
+        -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/input -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_input.cmake
 )
 
 add_subdirectory(cases)

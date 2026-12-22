@@ -17,6 +17,7 @@
 //  - csa.loops: how often loops run
 //  - csa.calls: what calls cost
 //  - csa.cost: the recursion over statements and functions
+//  - csa.flags: which compiler flags are passed on
 //  - csa.analysis (this file): finds the functions to analyze, and drives Clang
 // The input may contain errors: Clang's error recovery still yields an AST that is analyzed as far as possible.
 module;
@@ -46,6 +47,7 @@ export module csa.analysis;
 import csa.polynomial;
 import csa.calls;
 import csa.cost;
+import csa.flags;
 
 using namespace clang;
 
@@ -60,6 +62,9 @@ export struct Options {
     // Facts about the input that the code does not show, applied in order to every result: each monomial `pattern`
     // (e.g. `total(row_indptr_[...])`, or a product) is replaced by `bound` wherever it divides a term. See the README.
     std::vector<std::pair<Monomial, Poly>> bounds;
+    // Pass on every compiler flag, also those that make Clang run a program or write a file. Only for flags that the
+    // user wrote or trusts.
+    bool trustCompileFlags = false;
 };
 
 export struct Result {
@@ -68,6 +73,11 @@ export struct Result {
     unsigned line;
     Poly cost;
     bool recursive = false;
+};
+
+export struct Analysis {
+    std::vector<Result> results;
+    std::vector<std::string> droppedFlags; // the compiler flags that were not passed on, sorted and without duplicates
 };
 
 namespace {
@@ -182,25 +192,32 @@ class Factory : public tooling::FrontendActionFactory {
 
 } // namespace
 
-// Analyze the given source files (compiled with the flags from the compilation database). The input need not compile:
-// the returned results cover whatever Clang's error recovery leaves of it.
-export std::vector<Result> analyze(tooling::CompilationDatabase const &compilations,
-                                   std::vector<std::string> const &sourcePaths, Options const &options,
-                                   bool hideDiagnostics = false) {
+// Analyze the given source files (compiled with the flags from the compilation database, see csa.flags). The input need
+// not compile: the returned results cover whatever Clang's error recovery leaves of it.
+export Analysis analyze(tooling::CompilationDatabase const &compilations, std::vector<std::string> const &sourcePaths,
+                        Options const &options, bool hideDiagnostics = false) {
+    Analysis analysis;
+    IgnoringDiagConsumer ignore;
     tooling::ClangTool tool(compilations, sourcePaths);
+    if (!options.trustCompileFlags)
+        tool.appendArgumentsAdjuster([&](tooling::CommandLineArguments const &args, StringRef file) {
+            return allowedFlags(args, file.str(), CSA_CLANG_COMPILER, analysis.droppedFlags);
+        });
     tool.appendArgumentsAdjuster(tooling::getInsertArgumentAdjuster(
         {"-fsyntax-only", "-resource-dir", CSA_CLANG_RESOURCE_DIR, "-ferror-limit=0"},
         tooling::ArgumentInsertPosition::END));
-    IgnoringDiagConsumer ignore;
     if (hideDiagnostics)
         tool.setDiagnosticConsumer(&ignore);
 
-    std::vector<Result> results;
-    Factory factory(options, results);
+    Factory factory(options, analysis.results);
     tool.run(&factory); // return code ignored: input may not compile yet
-    std::ranges::sort(
-        results, [](Result const &a, Result const &b) { return std::tie(a.file, a.line) < std::tie(b.file, b.line); });
-    return results;
+    std::ranges::sort(analysis.results, [](Result const &a, Result const &b) {
+        return std::tie(a.file, a.line) < std::tie(b.file, b.line);
+    });
+    std::ranges::sort(analysis.droppedFlags);
+    auto const duplicates = std::ranges::unique(analysis.droppedFlags);
+    analysis.droppedFlags.erase(duplicates.begin(), duplicates.end());
+    return analysis;
 }
 
 } // namespace csa

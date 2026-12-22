@@ -13,7 +13,13 @@ target_sources(
     csa_analysis
     PUBLIC
         FILE_SET CXX_MODULES
-            FILES symbols.cppm loops.cppm calls.cppm cost.cppm analysis.cppm
+            FILES
+                symbols.cppm
+                loops.cppm
+                calls.cppm
+                cost.cppm
+                flags.cppm
+                analysis.cppm
 )
 target_compile_features(csa_analysis PUBLIC cxx_std_23)
 target_link_libraries(csa_analysis PUBLIC csa_polynomial)
@@ -30,11 +36,13 @@ if(NOT LLVM_ENABLE_RTTI)
     target_compile_options(csa_analysis PUBLIC -fno-rtti)
 endif()
 
-# the Clang builtin headers (stddef.h etc.) live in the resource dir of the LLVM installation
+# the Clang builtin headers (stddef.h etc.) live in the resource dir of the LLVM installation; its compiler stands in for
+# the one that a compilation database names
 target_compile_definitions(
     csa_analysis
     PRIVATE
         CSA_CLANG_RESOURCE_DIR="${LLVM_LIBRARY_DIR}/clang/${LLVM_VERSION_MAJOR}"
+        CSA_CLANG_COMPILER="${LLVM_TOOLS_BINARY_DIR}/clang++"
 )
 
 if(TARGET clang-cpp AND TARGET LLVM)
@@ -48,6 +56,9 @@ else()
             clangAST
             clangASTMatchers
             clangBasic
+            clangOptions
+            LLVMOption
+            LLVMTargetParser
             LLVMSupport
     )
 endif()

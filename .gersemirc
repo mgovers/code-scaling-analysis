@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# where to find the functions that the CMake files define themselves
+definitions: [tests]

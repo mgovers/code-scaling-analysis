@@ -1,0 +1,161 @@
+# SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# Regression test for untrusted input. A compilation database must not make csa-complexity run a program or write a
+# file, unless the user asks for it. The program is
+# harmless: it creates a marker file in WORK_DIR.
+# Invoked as `cmake -DCSA=<tool> -DWORK_DIR=<directory in the build tree> -P check_input.cmake`.
+
+if(NOT CSA OR NOT WORK_DIR)
+    message(
+        FATAL_ERROR
+        "usage: cmake -DCSA=<csa-complexity> -DWORK_DIR=<directory> -P check_input.cmake"
+    )
+endif()
+
+set(MARKER "${WORK_DIR}/marker")
+file(REMOVE_RECURSE "${WORK_DIR}")
+file(MAKE_DIRECTORY "${WORK_DIR}")
+
+# runs csa-complexity with the given arguments, and checks its exit status
+function(run expected_status)
+    execute_process(
+        COMMAND "${CSA}" ${ARGN}
+        WORKING_DIRECTORY "${WORK_DIR}"
+        RESULT_VARIABLE rc
+        OUTPUT_VARIABLE out
+        ERROR_VARIABLE err
+    )
+    if(NOT rc STREQUAL expected_status)
+        message(
+            FATAL_ERROR
+            "${ARGN}: exit status ${rc}, expected ${expected_status}\n${out}${err}"
+        )
+    endif()
+    set(out "${out}" PARENT_SCOPE)
+    set(err "${err}" PARENT_SCOPE)
+endfunction()
+
+function(expect text part)
+    string(FIND "${text}" "${part}" pos)
+    if(pos LESS 0)
+        message(FATAL_ERROR "'${part}' not found in:\n${text}")
+    endif()
+endfunction()
+
+function(write_tool path)
+    file(WRITE "${path}" "#!/bin/sh\necho ran > '${MARKER}'\n")
+    file(CHMOD "${path}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+endfunction()
+
+# --- flags that run a program
+set(run_tool
+    -fopenmp
+    --offload-arch=native
+    --offload-arch-tool=${WORK_DIR}/tool.sh
+    -nogpulib
+)
+write_tool("${WORK_DIR}/tool.sh")
+
+list(JOIN run_tool "\n" lines)
+file(WRITE "${WORK_DIR}/flags/a.cpp" "void f() {}\n")
+file(WRITE "${WORK_DIR}/flags/compile_flags.txt" "${lines}\n")
+
+list(JOIN run_tool "\", \"" arguments)
+file(WRITE "${WORK_DIR}/commands/a.cpp" "void f() {}\n")
+file(
+    WRITE "${WORK_DIR}/commands/compile_commands.json"
+    "[{\"directory\": \"${WORK_DIR}/commands\", \"file\": \"a.cpp\",
+       \"arguments\": [\"clang++\", \"${arguments}\", \"-c\", \"a.cpp\"]}]\n"
+)
+
+foreach(database IN ITEMS flags commands)
+    run(0 ${database}/a.cpp)
+    if(EXISTS "${MARKER}")
+        message(FATAL_ERROR "${database}: a compiler flag ran a program")
+    endif()
+    expect("${out}" "a.cpp:1: f")
+    expect("${err}" "--offload-arch-tool=${WORK_DIR}/tool.sh")
+
+    # the flags do run it when they are trusted: otherwise the check above proves nothing
+    run(0 --trust-compile-flags ${database}/a.cpp)
+    if(NOT EXISTS "${MARKER}")
+        message(FATAL_ERROR "${database}: --trust-compile-flags has no effect")
+    endif()
+    file(REMOVE "${MARKER}")
+endforeach()
+
+# flags after `--` are the user's own: all of them are passed on
+run(0 flags/a.cpp -- ${run_tool})
+if(NOT EXISTS "${MARKER}")
+    message(FATAL_ERROR "a flag after -- was not passed on")
+endif()
+file(REMOVE "${MARKER}")
+
+# --- a configuration file next to the compiler that the database names
+file(WRITE "${WORK_DIR}/config/a.cpp" "void f() {}\n")
+file(WRITE "${WORK_DIR}/config/bin/clang.cfg" "${lines}\n")
+file(WRITE "${WORK_DIR}/config/bin/clang++.cfg" "${lines}\n")
+file(
+    WRITE "${WORK_DIR}/config/compile_commands.json"
+    "[{\"directory\": \"${WORK_DIR}/config\", \"file\": \"a.cpp\",
+       \"arguments\": [\"${WORK_DIR}/config/bin/clang++\", \"-c\", \"a.cpp\"]}]\n"
+)
+run(0 config/a.cpp)
+if(EXISTS "${MARKER}")
+    message(FATAL_ERROR "a configuration file ran a program")
+endif()
+run(0 --trust-compile-flags config/a.cpp)
+if(NOT EXISTS "${MARKER}")
+    message(
+        FATAL_ERROR
+        "the configuration file is not read, so this test proves nothing"
+    )
+endif()
+file(REMOVE "${MARKER}")
+
+# --- flags that overwrite a file
+set(precious "${WORK_DIR}/precious")
+file(WRITE "${WORK_DIR}/write/a.cpp" "void f() {}\n")
+foreach(
+    flags
+    IN
+    ITEMS
+        "--serialize-diagnostics\n${precious}"
+        "-Wp,-MD,${precious}"
+        "-Xclang\n-dependency-file\n-Xclang\n${precious}\n-Xclang\n-MT\n-Xclang\nx"
+)
+    file(WRITE "${WORK_DIR}/write/compile_flags.txt" "${flags}\n")
+    file(WRITE "${precious}" "precious")
+    run(0 write/a.cpp)
+    file(READ "${precious}" content)
+    if(NOT content STREQUAL "precious")
+        message(FATAL_ERROR "overwrote a file: ${flags}")
+    endif()
+
+    run(0 --trust-compile-flags write/a.cpp)
+    file(READ "${precious}" content)
+    if(content STREQUAL "precious")
+        message(FATAL_ERROR "does not write, so proves nothing: ${flags}")
+    endif()
+endforeach()
+
+# --- what parsing needs is kept, also when the value is a separate argument, and flags of GCC do no harm
+file(WRITE "${WORK_DIR}/keep/sys/header.hpp" "#define HEADER 1\n")
+file(WRITE "${WORK_DIR}/keep/forced.hpp" "#define FORCED 1\n")
+file(
+    WRITE "${WORK_DIR}/keep/a.cpp"
+    "#include <header.hpp>
+#if HEADER && FORCED && MACRO && __cplusplus > 202002L
+void all_flags() {}
+#endif
+"
+)
+file(
+    WRITE "${WORK_DIR}/keep/compile_flags.txt"
+    "-isystem\nsys\n-include\nforced.hpp\n-D\nMACRO=1\n-std=c++23\n-fgcc-only-flag\n"
+)
+run(0 keep/a.cpp)
+expect("${out}" "all_flags")
+expect("${err}" "(--trust-compile-flags passes them on): -fgcc-only-flag\n")
