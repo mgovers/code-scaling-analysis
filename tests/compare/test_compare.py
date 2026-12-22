@@ -504,6 +504,7 @@ class Output(Case):
             entry("solve", "O(a*b*c*d)", "polynomial"),
             entry("same", "O(1)", "constant"),
             entry("other", "O(n)", "linear"),
+            entry("lib::start", "O(n*m*k)", "cubic"),
         ]
         new = [
             entry("lib::Pool<int>::fill", "O(1)", "constant", not_counted=["std::copy"], line=12),
@@ -519,6 +520,7 @@ class Output(Case):
             entry("same", "O(1)", "constant"),
             entry("other", "O(n + m)", "linear"),
             entry("lib::Pool::fill_all", "O(n)", "linear"),
+            entry("lib::start", "O(n*m*k)", "cubic", not_counted=["std::copy"], line=40),
         ]
         config = 'functions = ["lib::*", "solve", "same"]'
         self.assertEqual(self.run_main(old, new, config=config), (1, COMPLETE_REPORT))
@@ -539,7 +541,7 @@ class Output(Case):
 
 
 COMPLETE_REPORT = """\
-WORSE  4 functions compared, 2 worse, 1 with a new unknown cost (1 functions are new, 0 are gone)
+WORSE  5 functions compared, 2 worse, 2 with a new unknown cost (1 functions are new, 0 are gone)
 
 RED     solve  a.cpp:30  polynomial of degree 4 -> polynomial of degree 5
           new: a*b*c*d*e
@@ -551,6 +553,10 @@ RED     lib::Pool::operator<<  a.cpp:20  at least linear -> at least quadratic
 
 YELLOW  lib::Pool::fill  a.cpp:12  (2 instances)
           new, not counted or unknown: std::copy, std::move
+
+YELLOW  lib::start  a.cpp:40
+          new, not counted or unknown: std::copy
+          smallest function with the same change: lib::Pool::fill  a.cpp:12
 
 New terms that do not raise the degree: 1
      -  other  a.cpp:1
