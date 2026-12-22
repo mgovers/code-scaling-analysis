@@ -7,19 +7,184 @@ module;
 
 #include <algorithm>
 #include <cctype>
+#include <compare>
+#include <cstddef>
 #include <expected>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 export module csa.polynomial;
 
 namespace csa {
-export using Monomial = std::map<std::string, int>; // symbol -> exponent
+// Identities of the variables and loops of one source file. They are handed out by csa.symbols and csa.loops, and say
+// nothing about the AST, so a cost can outlive it.
+export enum class VariableId : int {};
+export enum class LoopId : int {};
 
-bool isLog(std::string const &s) { return s.rfind("log(", 0) == 0; }
+// What a size is the size of: an expression as printed, and the local variable or parameter it starts from
+// (`grid` in `grid.nodes`), which can be replaced by something else: an argument, or a longer name.
+export struct Name {
+    std::string text;
+    std::optional<VariableId> variable = std::nullopt;
+    // where `variable` is spelled in `text`. Length 0: `text` depends on the variable, but it cannot be replaced
+    std::size_t begin = 0;
+    std::size_t length = 0;
+
+    auto operator<=>(Name const &) const = default;
+
+    // a variable, spelled `text`
+    static Name of(std::string text, VariableId variable) {
+        std::size_t const length = text.size();
+        return {std::move(text), variable, 0, length};
+    }
+    bool isJustVariable() const { return variable && length == text.size(); }
+
+    // this name with `root` instead of its variable: `grid.nodes` with `model.grid` is `model.grid.nodes`
+    Name withRoot(Name const &root) const {
+        std::string prefix = text.substr(0, begin);
+        std::string middle = root.text;
+        std::string suffix = text.substr(begin + length);
+        std::size_t dropped = 0; // characters removed from the start of `middle`
+        auto dropFirst = [&](std::size_t n) {
+            middle.erase(0, n);
+            dropped += n;
+        };
+        if (prefix.ends_with('*') && middle.starts_with('&')) { // *&x is x
+            prefix.pop_back();
+            dropFirst(1);
+        } else if (suffix.starts_with("->") && middle == "this") {
+            dropFirst(4);
+            suffix.erase(0, 2);
+        } else if (suffix.starts_with("->") && middle.starts_with('&')) { // (&x)->n is x.n
+            dropFirst(1);
+            suffix.replace(0, 2, ".");
+        } else if (suffix.starts_with('.') && middle == "*this") {
+            dropFirst(5);
+            suffix.erase(0, 1);
+        } else if (suffix.starts_with('.') && middle.starts_with('*')) { // (*p).n is p->n
+            dropFirst(1);
+            suffix.replace(0, 1, "->");
+        }
+        Name result{prefix + middle + suffix, root.variable};
+        if (root.length > 0 && root.begin >= dropped) {
+            result.begin = prefix.size() + root.begin - dropped;
+            result.length = root.length;
+        }
+        return result;
+    }
+};
+
+export enum class SizeKind {
+    plain,      // n: the value of an expression
+    count,      // count(X): the number of elements of X
+    part,       // the size of the part of X that an enclosing loop is at. Leaving that loop turns it into a total
+    total,      // total(X): the sum of the sizes of all parts of X
+    max,        // max(X): the size of the largest part of X
+    depth,      // depth(f): how deep the recursion of f goes
+    iterations, // iter@N: how often the loop on line N runs
+};
+
+// A size that a cost depends on, or the logarithm of one.
+export class Symbol {
+  public:
+    // `openOver`: for a part or total, the loop that it still has to be summed over (see repeat)
+    Symbol(SizeKind kind, Name name, std::optional<LoopId> openOver = std::nullopt, bool isLog = false)
+        : kind_(kind), isLog_(isLog), openOver_(openOver), text_(prefix(kind, isLog)), variable_(name.variable),
+          begin_(name.begin), length_(name.length) {
+        text_ += name.text;
+        text_.append(suffixLength(), ')');
+    }
+
+    // the symbol that is printed as `text`
+    static Symbol parse(std::string_view text) {
+        // `text` is `<function>(...)`
+        auto argumentOf = [&](std::string_view function) -> std::optional<std::string_view> {
+            if (!text.starts_with(function) || !text.ends_with(')'))
+                return std::nullopt;
+            int depth = 0;
+            for (std::size_t i = function.size() - 1; i < text.size(); ++i) {
+                depth += (text[i] == '(') - (text[i] == ')');
+                if (depth == 0 && i + 1 != text.size())
+                    return std::nullopt;
+            }
+            return text.substr(function.size(), text.size() - function.size() - 1);
+        };
+        if (auto argument = argumentOf("log("))
+            return parse(*argument).logarithm();
+        for (auto kind : {SizeKind::count, SizeKind::total, SizeKind::max, SizeKind::depth})
+            if (auto argument = argumentOf(prefix(kind, false)))
+                return {kind, {std::string(*argument)}};
+        if (auto const iter = prefix(SizeKind::iterations, false); text.starts_with(iter))
+            return {SizeKind::iterations, {std::string(text.substr(iter.size()))}};
+        return {SizeKind::plain, {std::string(text)}};
+    }
+
+    std::string const &text() const { return text_; } // as printed
+    SizeKind kind() const { return kind_; }
+    bool isLog() const { return isLog_; }
+    std::optional<LoopId> openOver() const { return openOver_; }
+    std::optional<VariableId> variable() const { return variable_; }
+    Name name() const {
+        std::size_t const start = prefix(kind_, isLog_).size();
+        return {text_.substr(start, text_.size() - start - suffixLength()), variable_, begin_, length_};
+    }
+
+    // the same symbol, with something else changed
+    Symbol as(SizeKind kind, std::optional<LoopId> openOver) const { return {kind, name(), openOver, isLog_}; }
+    Symbol withName(Name name) const { return {kind_, std::move(name), openOver_, isLog_}; }
+    Symbol logarithm() const { return {kind_, name(), openOver_, true}; }
+    Symbol withoutLogarithm() const { return {kind_, name(), openOver_, false}; }
+    // without the identities, which mean nothing outside the analysis of one source file: equal if printed the same
+    Symbol anonymous() const { return parse(text_); }
+
+    auto identity() const { return std::tie(kind_, isLog_, openOver_, variable_, begin_, length_); }
+    // by the printed text first, which is the order in which results are printed
+    friend std::strong_ordering operator<=>(Symbol const &a, Symbol const &b) {
+        if (auto order = a.text_ <=> b.text_; order != 0)
+            return order;
+        return a.identity() <=> b.identity();
+    }
+    friend bool operator==(Symbol const &a, Symbol const &b) { return (a <=> b) == 0; }
+
+  private:
+    SizeKind kind_;
+    bool isLog_;
+    std::optional<LoopId> openOver_;
+    std::string text_;
+    std::optional<VariableId> variable_;
+    std::size_t begin_; // of the variable, in the name
+    std::size_t length_;
+
+    static std::string prefix(SizeKind kind, bool isLog) {
+        std::string const log = isLog ? "log(" : "";
+        switch (kind) {
+        case SizeKind::plain:
+            return log;
+        case SizeKind::count:
+            return log + "count(";
+        case SizeKind::part:
+        case SizeKind::total:
+            return log + "total(";
+        case SizeKind::max:
+            return log + "max(";
+        case SizeKind::depth:
+            return log + "depth(";
+        case SizeKind::iterations:
+            return log + "iter@";
+        }
+        std::unreachable();
+    }
+    std::size_t suffixLength() const {
+        return (isLog_ ? 1 : 0) + (kind_ == SizeKind::plain || kind_ == SizeKind::iterations ? 0 : 1);
+    }
+};
+
+export using Monomial = std::map<Symbol, int>; // symbol -> exponent
 
 export struct Poly {
     std::map<Monomial, long> terms;
@@ -30,31 +195,47 @@ export struct Poly {
             p.terms[{}] = c;
         return p;
     }
-    static Poly symbol(std::string const &s) {
+    static Poly symbol(Symbol s) {
         Poly p;
-        p.terms[{{s, 1}}] = 1;
+        p.terms[{{std::move(s), 1}}] = 1;
         return p;
     }
+    // the symbol that is printed as `text`
+    static Poly symbol(std::string_view text) { return symbol(Symbol::parse(text)); }
+
     Poly &operator+=(Poly const &o) {
         for (auto const &[m, c] : o.terms)
             terms[m] += c;
         return *this;
     }
     friend Poly operator+(Poly a, Poly const &b) { return a += b; }
-    // replace symbols by polynomials (simultaneously); symbols without a replacement are kept
-    Poly substitute(std::map<std::string, Poly> const &replacements) const {
+    // Replace symbols by polynomials (simultaneously). `replacement` maps a symbol to an optional polynomial; symbols
+    // without a replacement are kept.
+    template <class Replacement> Poly substitute(Replacement const &replacement) const {
+        std::map<Symbol, std::optional<Poly>> replacements; // most symbols occur in many terms
         Poly result;
         for (auto const &[m, c] : terms) {
-            Poly term = constant(c);
+            Poly term;
+            Monomial kept;
+            Poly factors = constant(1);
             for (auto const &[sym, e] : m) {
                 auto it = replacements.find(sym);
-                Poly factor = it != replacements.end() ? it->second : symbol(sym);
-                for (int k = 0; k < e; ++k)
-                    term = term * factor;
+                if (it == replacements.end())
+                    it = replacements.emplace(sym, replacement(sym)).first;
+                if (!it->second)
+                    kept[sym] = e;
+                else
+                    for (int k = 0; k < e; ++k)
+                        factors = factors * *it->second;
             }
-            result += term;
+            term.terms[std::move(kept)] = c;
+            result += term * factors;
         }
         return result;
+    }
+    // without the identities of variables and loops, so that symbols are equal if they are printed the same
+    Poly anonymous() const {
+        return substitute([](Symbol const &s) -> std::optional<Poly> { return symbol(s.anonymous()); });
     }
     // Replace the product `pattern` by `replacement` wherever it divides a term, as often as it divides it
     // (`(a*b)^2*c` with `a*b -> x` becomes `x^2*c`). A pattern of one symbol is plain substitution of that symbol.
@@ -93,6 +274,53 @@ export struct Poly {
         return r;
     }
 };
+
+// An upper bound (up to a constant factor) for the logarithm of a size: the logarithm of a product is the sum of the
+// logarithms, and so is that of a sum, at most.
+export Poly logarithm(Poly const &size) {
+    Poly result;
+    for (auto const &[m, c] : size.terms)
+        for (auto const &[sym, e] : m)
+            result.terms[{{sym.logarithm(), 1}}] = 1;
+    return result.terms.empty() ? Poly::constant(1) : result;
+}
+
+// The cost of all iterations of a loop, given the cost of one.
+//
+// A term with a part or total that is open over this loop is summed over the iterations: the parts P1, P2, ... of X
+// add up to total(X), and P^2 to at most max(X)*total(X). Any other term is multiplied by `iterations`, also if it has
+// totals: those were summed over another loop, and this one repeats all of it.
+//
+// If the loop itself walks one part per iteration of the loop `partitionOf`, the sums only cover that part, and stay
+// open over that other loop.
+export Poly repeat(Poly const &iterations, LoopId loop, std::optional<LoopId> partitionOf, Poly const &body) {
+    Poly multiplied, summed;
+    for (auto const &[m, c] : body.terms) {
+        auto isOpen = [&](Symbol const &s, SizeKind kind) { return s.openOver() == loop && s.kind() == kind; };
+        bool covered =
+            std::ranges::any_of(m, [&](auto const &f) { return !f.first.isLog() && isOpen(f.first, SizeKind::total); });
+        bool absorbed = covered;
+        Monomial closed;
+        for (auto const &[sym, e] : m) {
+            if (isOpen(sym, SizeKind::total)) {
+                closed[sym.as(SizeKind::total, sym.isLog() ? std::nullopt : partitionOf)] += e;
+            } else if (isOpen(sym, SizeKind::part)) {
+                int longest = e;
+                if (!sym.isLog() && !covered) { // one factor is summed; the others are at most the largest part
+                    closed[sym.as(SizeKind::total, partitionOf)] += 1;
+                    --longest;
+                    covered = absorbed = true;
+                }
+                if (longest > 0)
+                    closed[sym.as(SizeKind::max, std::nullopt)] += longest;
+            } else {
+                closed[sym] += e;
+            }
+        }
+        (absorbed ? summed : multiplied).terms[closed] += c;
+    }
+    return iterations * multiplied + summed;
+}
 
 // Parse a polynomial written as the results print it: sums of products of symbols and integers, with `^` powers and
 // grouping parentheses, e.g. `n_tree + n_cycle^2` or `2*(a + b)*total(row_indptr_[...])`. A symbol is any text up
@@ -144,7 +372,7 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
                     return fail("unbalanced brackets");
                 if (pos == start)
                     return fail("expected a symbol, number or '('");
-                base = Poly::symbol(std::string(text.substr(start, pos - start)));
+                base = Poly::symbol(text.substr(start, pos - start));
             }
             skip();
             if (pos < text.size() && text[pos] == '^') {
@@ -223,7 +451,7 @@ export std::expected<std::pair<Monomial, Poly>, std::string> parseBound(std::str
 std::pair<int, int> degrees(Monomial const &m) { // (polynomial degree, log degree)
     int d = 0, l = 0;
     for (auto const &[s, e] : m)
-        (isLog(s) ? l : d) += e;
+        (s.isLog() ? l : d) += e;
     return {d, l};
 }
 
@@ -232,7 +460,7 @@ std::string toString(Monomial const &m) {
     for (auto const &[sym, e] : m) {
         if (!s.empty())
             s += "*";
-        s += sym;
+        s += sym.text();
         if (e > 1)
             s += "^" + std::to_string(e);
     }

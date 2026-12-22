@@ -4,9 +4,27 @@
 
 #include <doctest/doctest.h>
 
+#include <initializer_list>
+#include <optional>
 #include <string>
+#include <utility>
 
 import csa.polynomial;
+
+namespace {
+// a product of symbols, as printed
+csa::Monomial product(std::initializer_list<std::pair<char const *, int>> factors) {
+    csa::Monomial m;
+    for (auto const &[text, exponent] : factors)
+        m.emplace(csa::Symbol::parse(text), exponent);
+    return m;
+}
+
+// replaces the symbol printed as `text` by `value`
+auto replace(char const *text, csa::Poly const &value) {
+    return [=](csa::Symbol const &s) { return s.text() == text ? std::optional(value) : std::nullopt; };
+}
+} // namespace
 
 TEST_CASE("Polynomial") {
     using csa::Poly;
@@ -36,11 +54,11 @@ TEST_CASE("Polynomial") {
 
     SUBCASE("Rewriting a product") {
         auto const x = Poly::symbol("x");
-        csa::Monomial const nm{{"m", 1}, {"n", 1}};
+        auto const nm = product({{"m", 1}, {"n", 1}});
         CHECK(toString((n * m * n + m).rewrite(nm, x)) == "n*x + m");
         CHECK(toString((n * m * n * m).rewrite(nm, x)) == "x^2");
-        CHECK(toString((n * n).rewrite({{"n", 1}}, m + one)) == "m^2 + 2*m + 1");
-        CHECK(toString((n * n * n).rewrite({{"n", 2}}, x)) == "n*x");
+        CHECK(toString((n * n).rewrite(product({{"n", 1}}), m + one)) == "m^2 + 2*m + 1");
+        CHECK(toString((n * n * n).rewrite(product({{"n", 2}}), x)) == "n*x");
     }
 
     SUBCASE("Parsing") {
@@ -60,7 +78,7 @@ TEST_CASE("Polynomial") {
 
         auto bound = csa::parseBound("max(indptr[...])*total(indptr[...])=n_tree + n_cycle^2");
         REQUIRE(bound.has_value());
-        CHECK(bound->first == csa::Monomial{{"max(indptr[...])", 1}, {"total(indptr[...])", 1}});
+        CHECK(bound->first == product({{"max(indptr[...])", 1}, {"total(indptr[...])", 1}}));
         CHECK(toString(bound->second) == "n_cycle^2 + n_tree");
         CHECK(!csa::parseBound("n").has_value());
         CHECK(!csa::parseBound("2*n=m").has_value());
@@ -78,9 +96,90 @@ TEST_CASE("Polynomial") {
 
     SUBCASE("Substitution") {
         auto const k = Poly::symbol("k");
-        CHECK(toString((n * n + n).substitute({{"n", k}})) == "k^2 + k");
-        CHECK(toString((n * m).substitute({{"n", Poly::constant(3)}})) == "3*m");
-        CHECK(toString((n + one).substitute({{"n", n + one}})) == "n + 2"); // simultaneous, not recursive
-        CHECK(toString(n.substitute({})) == "n");
+        CHECK(toString((n * n + n).substitute(replace("n", k))) == "k^2 + k");
+        CHECK(toString((n * m).substitute(replace("n", Poly::constant(3)))) == "3*m");
+        CHECK(toString((n + one).substitute(replace("n", n + one))) == "n + 2"); // simultaneous, not recursive
+        CHECK(toString(n.substitute(replace("m", k))) == "n");
     }
+}
+
+TEST_CASE("Symbols") {
+    using csa::Name, csa::Symbol, csa::SizeKind;
+    csa::VariableId const x{0};
+    csa::VariableId const y{1};
+
+    SUBCASE("Printing and parsing") {
+        for (auto const &[text, kind] : {std::pair{"n", SizeKind::plain},
+                                         {"count(v)", SizeKind::count},
+                                         {"total(indptr[...])", SizeKind::total},
+                                         {"max(g.rows(...))", SizeKind::max},
+                                         {"depth(f)", SizeKind::depth},
+                                         {"iter@12", SizeKind::iterations},
+                                         {"count(a) - count(b)", SizeKind::plain},
+                                         {"counter(v)", SizeKind::plain}}) {
+            CAPTURE(text);
+            auto const symbol = Symbol::parse(text);
+            CHECK(symbol.kind() == kind);
+            CHECK(symbol.text() == text);
+            CHECK(symbol.logarithm().text() == "log(" + symbol.text() + ")");
+            CHECK(Symbol::parse(symbol.logarithm().text()) == symbol.logarithm());
+        }
+    }
+
+    SUBCASE("Replacing the variable of a name") {
+        auto const v = Name::of("v", x);
+        auto text = [&](Name const &name, Name const &root) { return name.withRoot(root).text; };
+        Name const member{"v.size_", x, 0, 1};
+        Name const arrow{"v->size_", x, 0, 1};
+        Name const pointee{"*v", x, 1, 1};
+        CHECK(text(v, {"a.b"}) == "a.b");
+        CHECK(text(member, Name::of("w", y)) == "w.size_");
+        CHECK(text(member, {"*p", y, 1, 1}) == "p->size_");
+        CHECK(text(member, {"*this"}) == "size_");
+        CHECK(text(arrow, {"this"}) == "size_");
+        CHECK(text(arrow, {"&w", y, 1, 1}) == "w.size_");
+        CHECK(text(pointee, {"&w", y, 1, 1}) == "w");
+
+        // the result can be replaced again
+        auto const inner = arrow.withRoot({"&w.items", y, 1, 1});
+        CHECK(inner.text == "w.items.size_");
+        CHECK(inner.variable == y);
+        CHECK(text(inner, {"model"}) == "model.items.size_");
+    }
+
+    SUBCASE("Logarithm of a size") {
+        CHECK(toString(csa::logarithm(csa::Poly::constant(8))) == "1");
+        CHECK(toString(csa::logarithm(*csa::parsePoly("2*n^2*m + k"))) == "log(k) + log(m) + log(n)");
+    }
+}
+
+TEST_CASE("Repeating the body of a loop") {
+    using csa::Poly, csa::Symbol, csa::SizeKind;
+    csa::LoopId const rows{1};
+    csa::LoopId const other{2};
+    auto const n = Poly::symbol("n");
+    auto const one = Poly::constant(1);
+    Poly const part = Poly::symbol(Symbol{SizeKind::part, {"X"}, rows});
+    auto repeated = [&](csa::LoopId loop, Poly const &body) { return csa::repeat(n, loop, std::nullopt, body); };
+
+    // the parts add up, whatever else each of them is multiplied by
+    CHECK(toString(repeated(rows, part + one)) == "n + total(X)");
+    CHECK(toString(repeated(rows, part * Poly::symbol("m"))) == "m*total(X)");
+    // P1^2 + P2^2 + ... is at most max(P)*(P1 + P2 + ...)
+    CHECK(toString(repeated(rows, part * part)) == "max(X)*total(X)");
+    CHECK(toString(repeated(rows, part * Poly::symbol(Symbol{SizeKind::part, {"Y"}, rows}))) == "max(Y)*total(X)");
+    // the logarithm of a part does not add up to anything
+    CHECK(toString(repeated(rows, logarithm(part))) == "log(max(X))*n");
+    CHECK(toString(repeated(rows, part * logarithm(part))) == "log(max(X))*total(X)");
+
+    // another loop repeats all of it, before and after the rows are summed
+    CHECK(toString(repeated(rows, repeated(other, part))) == "n*total(X)");
+    CHECK(toString(repeated(other, repeated(rows, part))) == "n*total(X)");
+
+    // a loop that itself walks one part per iteration of `other` sums over that part only
+    auto const inner = csa::repeat(Poly::symbol(Symbol{SizeKind::part, {"Y"}, other}), rows, other, part + one);
+    CHECK(toString(repeated(other, inner)) == "total(X) + total(Y)");
+    // twice such a loop inside another: the sum over the part is not itself a part, so max(X) would be too low
+    auto const twice = Poly::symbol(Symbol{SizeKind::part, {"Y"}, other}) * inner;
+    CHECK(toString(repeated(other, twice)) == "max(Y)*total(X) + max(Y)*total(Y)");
 }

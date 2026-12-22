@@ -13,7 +13,15 @@ target_sources(
     csa_analysis
     PUBLIC
         FILE_SET CXX_MODULES
-            FILES symbols.cppm loops.cppm calls.cppm cost.cppm analysis.cppm
+            FILES
+                symbols.cppm
+                summary.cppm
+                changes.cppm
+                ranges.cppm
+                loops.cppm
+                calls.cppm
+                cost.cppm
+                analysis.cppm
 )
 target_compile_features(csa_analysis PUBLIC cxx_std_23)
 target_link_libraries(csa_analysis PUBLIC csa_polynomial)
@@ -46,6 +54,7 @@ else()
             clangTooling
             clangFrontend
             clangAST
+            clangUnifiedSymbolResolution
             clangASTMatchers
             clangBasic
             LLVMSupport

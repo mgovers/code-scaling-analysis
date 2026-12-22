@@ -11,9 +11,10 @@ module;
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtCXX.h"
+#include "clang/UnifiedSymbolResolution/USRGeneration.h"
+#include "llvm/ADT/SmallString.h"
 
 #include <map>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,18 +24,14 @@ export module csa.cost;
 import csa.polynomial;
 import csa.symbols;
 import csa.loops;
+import csa.summary;
 import csa.calls;
 
 using namespace clang;
 
 namespace csa {
 
-export struct FunctionCost {
-    Poly cost;
-    bool recursive = false;
-};
-
-export class CostAnalyzer final : private CostModel {
+export class CostAnalyzer final : private CostEvaluator {
   public:
     // `partitioned`: see Options::partitioned; it has to outlive the analyzer
     CostAnalyzer(ASTContext const &ctx, std::vector<std::string> const &partitioned, Overriders overriders)
@@ -44,68 +41,85 @@ export class CostAnalyzer final : private CostModel {
     CostAnalyzer(CostAnalyzer const &) = delete;
     CostAnalyzer &operator=(CostAnalyzer const &) = delete;
 
-    FunctionCost analyze(FunctionDecl const *fd) {
-        recursive_ = false;
-        Poly p = functionCost(fd);
-        return {std::move(p), recursive_};
-    }
+    // the summary lives as long as the analyzer
+    FunctionSummary const &analyze(FunctionDecl const *fd) { return summary(fd); }
 
   private:
-    SymbolPrinter symbols_;
+    Symbols symbols_;
     LoopNest loops_;
     CallAnalyzer calls_;
-    std::map<FunctionDecl const *, Poly> memo_;
-    std::set<FunctionDecl const *> inProgress_;
-    bool recursive_ = false; // whether the function passed to analyze() turned out to reach a recursive call
+    std::map<FunctionDecl const *, FunctionSummary> summaries_; // by canonical declaration
 
-    Poly functionCost(FunctionDecl const *fd) override {
-        fd = fd->getCanonicalDecl();
-        if (auto it = memo_.find(fd); it != memo_.end())
-            return it->second;
-        if (inProgress_.contains(fd)) {
-            recursive_ = true;
-            return Poly::symbol("depth(" + fd->getNameAsString() + ")");
+    // the functions whose bodies are being visited, each called by the one before it
+    struct Visit {
+        FunctionDecl const *function;
+        bool recursive = false; // whether a call to a recursive function was found so far
+    };
+    std::vector<Visit> visits_;
+
+    FunctionDecl const *currentFunction() const override { return visits_.back().function; }
+
+    FunctionSummary const &summary(FunctionDecl const *fd) override {
+        auto const [it, isNew] = summaries_.try_emplace(fd->getCanonicalDecl());
+        FunctionSummary &result = it->second; // stays where it is when others are added
+        if (isNew) {
+            auto const *def = definition(fd);
+            result.id = idOf(fd);
+            if (def)
+                for (auto const *param : def->parameters())
+                    result.params.push_back(symbols_.name(param).variable);
+            // what a call to `fd` finds as long as its body is being visited: a recursion
+            result.cost = Poly::symbol(Symbol{SizeKind::depth, {fd->getNameAsString()}});
+            result.recursive = true;
+
+            visits_.push_back({def ? def : fd});
+            Poly cost = Poly::constant(1);
+            if (def) {
+                auto const scope = loops_.enterFunction();
+                cost += this->cost(def->getBody());
+            }
+            result.cost = std::move(cost);
+            result.recursive = visits_.back().recursive;
+            visits_.pop_back();
         }
-        inProgress_.insert(fd);
-        Poly p = Poly::constant(1);
-        if (auto const *body = definitionBody(fd))
-            p += cost(body);
-        inProgress_.erase(fd);
-        return memo_[fd] = p;
+        if (result.recursive && !visits_.empty())
+            visits_.back().recursive = true;
+        return result;
+    }
+
+    static std::string idOf(FunctionDecl const *fd) {
+        llvm::SmallString<128> usr;
+        bool const failed = index::generateUSRForDecl(fd, usr);
+        return failed ? fd->getQualifiedNameAsString() : std::string(usr);
     }
 
     Poly cost(Stmt const *s) override {
         if (!s)
             return {};
+        if (auto call = calls_.tryCost(s))
+            return *std::move(call);
 
         switch (s->getStmtClass()) {
         case Stmt::ForStmtClass: {
             auto const *f = cast<ForStmt>(s);
-            Poly loop = loopCost(f, f->getCond(), f->getInc(), f->getBody());
+            Poly loop = repeated(loops_.describe(f), {f->getCond(), f->getInc(), f->getBody()});
             return cost(f->getInit()) + loop;
         }
         case Stmt::CXXForRangeStmtClass: {
             auto const *f = cast<CXXForRangeStmt>(s);
-            Poly loop = loopCost(f, f->getBody());
+            Poly loop = repeated(loops_.describe(f), {f->getBody()});
             return cost(f->getRangeInit()) + loop;
         }
         case Stmt::WhileStmtClass: {
             auto const *w = cast<WhileStmt>(s);
-            return loopCost(w, w->getCond(), w->getBody());
+            return repeated(loops_.describe(w), {w->getCond(), w->getBody()});
         }
         case Stmt::DoStmtClass: {
             auto const *w = cast<DoStmt>(s);
-            return loopCost(w, w->getCond(), w->getBody());
+            return repeated(loops_.describe(w), {w->getCond(), w->getBody()});
         }
         case Stmt::LambdaExprClass: // body is accounted for where it is called
             return {};
-        case Stmt::CallExprClass:
-        case Stmt::CXXMemberCallExprClass:
-        case Stmt::CXXOperatorCallExprClass:
-        case Stmt::RecoveryExprClass:
-            if (auto const *e = dyn_cast<Expr>(s); e && isCall(e))
-                return calls_.cost(e);
-            break;
         case Stmt::BinaryOperatorClass:
         case Stmt::CompoundAssignOperatorClass:
         case Stmt::UnaryOperatorClass:
@@ -119,14 +133,14 @@ export class CostAnalyzer final : private CostModel {
         return children(s);
     }
 
-    // the cost of all iterations of `loop`, which each evaluate `parts`
-    Poly loopCost(auto const *loop, auto const *...parts) {
-        Loop const described = loops_.describe(loop);
-        loops_.enter(described);
+    Poly repeated(Loop const &loop, std::vector<Stmt const *> const &parts) override {
         Poly body = Poly::constant(1);
-        ((body += cost(parts)), ...);
-        loops_.leave();
-        return described.repeat(body);
+        {
+            auto const scope = loops_.enter(loop);
+            for (auto const *part : parts)
+                body += cost(part);
+        }
+        return repeat(loop.iterations, loop.id, loop.partitionOf, body);
     }
 
     Poly children(Stmt const *s) {
