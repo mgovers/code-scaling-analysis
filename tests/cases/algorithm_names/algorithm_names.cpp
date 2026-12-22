@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap G4: standard algorithms are matched by name only, so a member function with the same name counts as linear.
+// Gap: standard algorithms are matched by name only, so a member function with the same name counts as linear.
 //
 // a tree lookup is logarithmic, a hash lookup constant (on average)
 // XFAIL: ex::set_find O(log(count(s)))

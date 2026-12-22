@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap G6: an inner loop that advances the outer loop's iterator or index continues where the outer one is, so both
+// Gap: an inner loop that advances the outer loop's iterator or index continues where the outer one is, so both
 // together pass over the data once (power-grid-model: YBusStructure groups the sorted entries by position).
 //
 // XFAIL: ex::group_by_iterator O(count(elements))
