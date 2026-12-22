@@ -679,7 +679,8 @@ export class CallAnalyzer {
                    Library::isOperatorObject(record);
         });
         // an element that is made from something else has a constructor for that, which can do anything
-        return isCovered && (name != "to" || isRange(call->getType())) && (areNumbers || elements.size() == 1);
+        return isCovered && (name != "to" || (Library::isGrowing(call->getType()) && isRange(call->getType()))) &&
+               (areNumbers || elements.size() == 1);
     }
 
     // whether `call`, to a function that takes either values or a range of them, is given a range

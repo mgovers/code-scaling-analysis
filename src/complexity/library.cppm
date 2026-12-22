@@ -420,6 +420,9 @@ export class Library {
                (isOneOf(standardClass(type), containers) && hasStandardPolicies(standardClass(type)));
     }
 
+    // whether adding an element to a container of this type is constant, unlike in a tree
+    static bool isGrowing(QualType type) { return isOneOf(standardClass(type), growing); }
+
     // a string or a view of one that compares and allocates in the way of the standard library
     static bool isPlainString(CXXRecordDecl const *record) {
         return record && isInStd(record) && isOneOf(record, {"basic_string", "basic_string_view"}) &&

@@ -21,6 +21,7 @@
 // CHECK: ex::single_of_container O(1) incomplete
 // CHECK: ex::accumulates_text O(count(v)) incomplete
 // CHECK: ex::accumulates_container O(count(v)) incomplete
+// CHECK: ex::collects_in_tree O(count(v)) incomplete
 // CHECK: ex::emplaces_text O(1) incomplete
 // CHECK: ex::clears_texts O(1) incomplete
 // CHECK: ex::moves_texts O(1) incomplete
@@ -43,6 +44,7 @@
 // CHECK: ex::standard_mutex O(1) complete
 // CHECK: ex::single_number O(1) complete
 // CHECK: ex::accumulates_numbers O(count(v)) complete
+// CHECK: ex::collects O(count(v)) complete
 // CHECK: ex::reverse_of_list O(count(l | views::reverse)) complete
 // CHECK: ex::reverse_of_vector_part O(count(views::reverse(...))) complete
 
@@ -59,6 +61,7 @@
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -97,6 +100,8 @@ std::vector<int> accumulates_container(std::vector<int> const &v) {
         return all;
     });
 }
+std::set<int> collects_in_tree(std::vector<int> const &v) { return std::ranges::to<std::set<int>>(v); }
+std::vector<int> collects(std::vector<int> const &v) { return std::ranges::to<std::vector<int>>(v); }
 void emplaces_text(std::vector<std::string> &v, std::string const &s) { v.emplace_back(s); }
 void clears_texts(std::vector<std::string> &v) { v.clear(); }
 void moves_texts(std::vector<std::string> &v, std::vector<std::string> &w) { v = std::move(w); }
