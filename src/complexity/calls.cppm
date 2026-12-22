@@ -246,13 +246,14 @@ export class CallAnalyzer {
 
     // an algorithm is a loop over its range, with the bodies of the lambdas that are passed to it inside
     Poly algorithmCost(Expr const *call, Expr const *piped) {
+        Expr const *walked = piped; // or else the first argument that is not a lambda
         std::vector<Stmt const *> bodies;
         ParmVarDecl const *element = nullptr;
         for (auto const *a : arguments(call)) {
             auto const *lambda = dyn_cast<LambdaExpr>(a->IgnoreParenImpCasts());
             if (!lambda) {
-                if (!piped)
-                    piped = a;
+                if (!walked)
+                    walked = a;
                 continue;
             }
             bodies.push_back(lambda->getBody());
@@ -260,9 +261,9 @@ export class CallAnalyzer {
             if (auto const *op = lambda->getCallOperator(); !element && op->getNumParams() == 1)
                 element = op->getParamDecl(0);
         }
-        if (!piped) // no argument tells which range it is
+        if (!walked) // no argument tells which range it is
             return evaluator_.repeated(loops_.describeAlgorithm(call), bodies);
-        Range const range = describeRange(piped);
+        Range const range = describeRange(walked);
         if (!nlognCalls.contains(calleeName(call)))
             return evaluator_.repeated(loops_.describeAlgorithm(call, range, Poly::constant(1), element), bodies);
         Poly const comparisons = logarithm(loops_.sizeOf(range, LoopNest::PartRule::element).value);

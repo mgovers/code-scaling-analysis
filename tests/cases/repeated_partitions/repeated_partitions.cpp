@@ -28,6 +28,10 @@
 // loop around it repeats everything CHECK: ex::planes_once O(count(planes) + total(plane) + total(planes)) CHECK:
 // ex::planes_via_call O(count(planes) + total(plane) + total(planes)) CHECK: ex::planes_repeated O(T*count(planes) +
 // T*total(planes[...]) + T*total(planes))
+//
+// a loop that visits more than its own part (n entries besides those of row i) can visit the same entries for every
+// row, and so repeats what is inside: at most all of `b`, for each of the n rows
+// CHECK: ex::more_than_a_part O(n*total(b[...]) + n^2 + total(a[...]))
 
 #include <algorithm>
 #include <vector>
@@ -158,6 +162,15 @@ long pairs_per_row(Rows const &groups) {
         sum += pairs(group);
     }
     return sum;
+}
+
+void more_than_a_part(int const *a, int const *b, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < n + a[i]; ++j) {
+            for (int k = b[j]; k < b[j + 1]; ++k) {
+            }
+        }
+    }
 }
 
 void sort_row(Row &row) { std::sort(row.begin(), row.end()); }

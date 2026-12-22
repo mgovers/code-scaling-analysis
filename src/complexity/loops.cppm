@@ -311,15 +311,18 @@ export class LoopNest {
         return {SizeKind::part, std::move(whole), loop};
     }
 
+    // The size of a bound. The loop walks a partition if all of the bound is a part of the same thing: with `n + a[i]`
+    // it does more than that.
     Size boundSize(Expr const *bound) {
-        std::optional<LoopId> partitionOf;
+        std::set<std::optional<LoopId>> partitionOf;
         Poly value = sizeOfValue(bound, ctx_, [&](Range const &range) {
             Size size = sizeOf(range, PartRule::mentioned);
-            if (size.partitionOf)
-                partitionOf = size.partitionOf;
+            partitionOf.insert(size.partitionOf);
             return size.value;
         });
-        return {std::move(value), partitionOf};
+        bool const isSum = std::ranges::all_of(
+            value.terms, [](auto const &term) { return term.first.size() == 1 && term.first.begin()->second == 1; });
+        return {std::move(value), isSum && partitionOf.size() == 1 ? *partitionOf.begin() : std::nullopt};
     }
 
     // the iteration count of a while/do loop: its cap if it has one, else a placeholder named after the line
