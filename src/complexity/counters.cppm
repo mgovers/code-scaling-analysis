@@ -281,6 +281,13 @@ class Changed {
         return std::ranges::any_of(e->children(), [&](Stmt const *child) { return contains(child, orLess); });
     }
 
+    // Whether elements are added to `container`, or something is assigned to it. Which one it is was decided before the
+    // loop: `i` may change in a loop over `rows[i]`.
+    bool grows(Expr const *container) const {
+        std::string const name = symbols_.print(container->IgnoreParenImpCasts());
+        return changed_.contains(name);
+    }
+
   private:
     Symbols const &symbols_;
     std::set<ValueDecl const *> declared_;
@@ -618,7 +625,7 @@ std::optional<std::vector<Expr const *>> startsOf(VarDecl const *counter, LoopPa
 
 // Whether `body`, which runs for every element of `container`, visibly adds elements to that.
 export bool addsTo(Expr const *container, Stmt const *body, Symbols const &symbols) {
-    return Changed{{body}, symbols}.contains(container, true);
+    return Changed{{body}, symbols}.grows(container);
 }
 
 // What `loop` counts up to, if every iteration brings it closer to that. A bound that grows in the loop, or that is not
@@ -655,7 +662,7 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
             // an iterator can only get to another one of the same container
             if (auto const *container = type->isIntegerType() ? nullptr : iteratedContainer(rhs)) {
                 bool const isKept = variableOf(rhs->IgnoreImplicit()) != nullptr; // from before the loop
-                if (changed->contains(container, true) ||
+                if (changed->grows(container) ||
                     (isKept && !losesEnd(container) && MayGrow{container, symbols}.in(loop.repeated())))
                     continue;
                 return Count{.counter = counter, .bound = rhs, .container = container};

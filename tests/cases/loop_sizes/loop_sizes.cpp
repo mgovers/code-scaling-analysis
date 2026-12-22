@@ -19,6 +19,9 @@
 // CHECK: ex::guarded_by_else O(n) complete
 // a kept end of a list that does not grow
 // CHECK: ex::fills_other O(count(l)) complete
+// CHECK: ex::moves_on O(count(lists[...])) complete
+// CHECK: ex::moves_on_to_kept_end O(count(lists[...])) complete
+// CHECK: ex::grows_one_of_many O(iter@N) incomplete
 // CHECK: ex::reads_list O(count(l)) complete
 // CHECK: ex::early_exit O(n) complete
 // CHECK: ex::on_every_path O(n) complete
@@ -171,6 +174,27 @@ void fills_other(std::list<int> const &l, std::list<int> &other) {
     auto const end = l.end();
     for (auto it = l.begin(); it != end; ++it) {
         other.push_back(*it);
+    }
+}
+// which list it is was decided before the loop
+bool moves_on(std::vector<std::list<int>> &lists, int &at) {
+    for (int const next : lists[at]) {
+        if (next > 0) {
+            at = next;
+            return true;
+        }
+    }
+    return false;
+}
+void moves_on_to_kept_end(std::vector<std::list<int>> const &lists, int at) {
+    auto const end = lists[at].end();
+    for (auto it = lists[at].begin(); it != end; ++it) {
+        at = *it;
+    }
+}
+void grows_one_of_many(std::vector<std::list<int>> &lists, int at) {
+    for (int const x : lists[at]) {
+        lists[at].push_back(x);
     }
 }
 int length(std::list<int> const &l) { return l.empty() ? 0 : 1; }
