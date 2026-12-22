@@ -39,7 +39,7 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake
 )
 
-# untrusted input: compiler flags that run a program or write a file
+# untrusted input: compiler flags that run a program or write a file, and the exit status
 add_test(
     NAME csa_complexity_input
     COMMAND

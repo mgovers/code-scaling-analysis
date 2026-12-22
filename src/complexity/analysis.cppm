@@ -35,6 +35,7 @@ module;
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <memory>
 #include <set>
 #include <string>
@@ -77,6 +78,7 @@ export struct Result {
 
 export struct Analysis {
     std::vector<Result> results;
+    std::vector<std::string> notAnalyzed;  // the source files that could not be read or have no usable compile command
     std::vector<std::string> droppedFlags; // the compiler flags that were not passed on, sorted and without duplicates
 };
 
@@ -155,8 +157,10 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
 
 class Consumer : public ASTConsumer {
   public:
-    Consumer(Options const &opts, std::vector<Result> &results) : opts_(opts), results_(results) {}
+    Consumer(Options const &opts, std::vector<Result> &results, std::size_t &analyzed)
+        : opts_(opts), results_(results), analyzed_(analyzed) {}
     void HandleTranslationUnit(ASTContext &ctx) override {
+        ++analyzed_;
         OverriderCollector collector;
         collector.TraverseDecl(ctx.getTranslationUnitDecl());
         CostAnalyzer an(ctx, opts_.partitioned, std::move(collector.overriders));
@@ -166,28 +170,34 @@ class Consumer : public ASTConsumer {
   private:
     Options const &opts_;
     std::vector<Result> &results_;
+    std::size_t &analyzed_;
 };
 
 class Action : public ASTFrontendAction {
   public:
-    Action(Options const &opts, std::vector<Result> &results) : opts_(opts), results_(results) {}
+    Action(Options const &opts, std::vector<Result> &results, std::size_t &analyzed)
+        : opts_(opts), results_(results), analyzed_(analyzed) {}
     std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &, StringRef) override {
-        return std::make_unique<Consumer>(opts_, results_);
+        return std::make_unique<Consumer>(opts_, results_, analyzed_);
     }
 
   private:
     Options const &opts_;
     std::vector<Result> &results_;
+    std::size_t &analyzed_;
 };
 
 class Factory : public tooling::FrontendActionFactory {
   public:
-    Factory(Options const &opts, std::vector<Result> &results) : opts_(opts), results_(results) {}
-    std::unique_ptr<FrontendAction> create() override { return std::make_unique<Action>(opts_, results_); }
+    // `analyzed` counts the translation units that were parsed, with or without errors
+    Factory(Options const &opts, std::vector<Result> &results, std::size_t &analyzed)
+        : opts_(opts), results_(results), analyzed_(analyzed) {}
+    std::unique_ptr<FrontendAction> create() override { return std::make_unique<Action>(opts_, results_, analyzed_); }
 
   private:
     Options const &opts_;
     std::vector<Result> &results_;
+    std::size_t &analyzed_;
 };
 
 } // namespace
@@ -198,19 +208,26 @@ export Analysis analyze(tooling::CompilationDatabase const &compilations, std::v
                         Options const &options, bool hideDiagnostics = false) {
     Analysis analysis;
     IgnoringDiagConsumer ignore;
-    tooling::ClangTool tool(compilations, sourcePaths);
-    if (!options.trustCompileFlags)
-        tool.appendArgumentsAdjuster([&](tooling::CommandLineArguments const &args, StringRef file) {
-            return allowedFlags(args, file.str(), CSA_CLANG_COMPILER, analysis.droppedFlags);
-        });
-    tool.appendArgumentsAdjuster(tooling::getInsertArgumentAdjuster(
-        {"-fsyntax-only", "-resource-dir", CSA_CLANG_RESOURCE_DIR, "-ferror-limit=0"},
-        tooling::ArgumentInsertPosition::END));
-    if (hideDiagnostics)
-        tool.setDiagnosticConsumer(&ignore);
+    // one tool per file: the status of a run does not say which file failed, nor whether it was analyzed nevertheless
+    for (auto const &path : sourcePaths) {
+        tooling::ClangTool tool(compilations, path);
+        if (!options.trustCompileFlags)
+            tool.appendArgumentsAdjuster([&](tooling::CommandLineArguments const &args, StringRef file) {
+                return allowedFlags(args, file.str(), CSA_CLANG_COMPILER, analysis.droppedFlags);
+            });
+        tool.appendArgumentsAdjuster(tooling::getInsertArgumentAdjuster(
+            {"-fsyntax-only", "-resource-dir", CSA_CLANG_RESOURCE_DIR, "-ferror-limit=0"},
+            tooling::ArgumentInsertPosition::END));
+        if (hideDiagnostics)
+            tool.setDiagnosticConsumer(&ignore);
 
-    Factory factory(options, analysis.results);
-    tool.run(&factory); // return code ignored: input may not compile yet
+        std::size_t analyzed = 0;
+        Factory factory(options, analysis.results, analyzed);
+        tool.run(&factory); // return code ignored: it is also an error if the input does not compile
+        // a database can have several commands for one file
+        if (analyzed < std::max<std::size_t>(compilations.getCompileCommands(tooling::getAbsolutePath(path)).size(), 1))
+            analysis.notAnalyzed.push_back(path);
+    }
     std::ranges::sort(analysis.results, [](Result const &a, Result const &b) {
         return std::tie(a.file, a.line) < std::tie(b.file, b.line);
     });

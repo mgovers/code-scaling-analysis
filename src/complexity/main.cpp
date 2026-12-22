@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // csa-complexity: estimate the (pre-optimization) algorithmic complexity of functions from the Clang AST.
-// See analysis.cppm for the cost model.
+// See analysis.cppm for the cost model. Exit status: 0 if every file was analyzed, also with compile errors; 1 if one
+// was not; 2 for invalid options.
 
 #include "clang/Tooling/CommonOptionsParser.h"
 #include "llvm/Support/CommandLine.h"
@@ -90,7 +91,7 @@ int main(int argc, char const **argv) {
         }
         options.bounds.push_back(std::move(*parsed));
     }
-    auto const [results, droppedFlags] =
+    auto const [results, notAnalyzed, droppedFlags] =
         csa::analyze(parser->getCompilations(), parser->getSourcePathList(), options, hideDiagnostics);
 
     // the names come from the analyzed code: escaped, so that they cannot control the terminal
@@ -100,6 +101,8 @@ int main(int argc, char const **argv) {
             llvm::errs().write_escaped(" " + flag);
         llvm::errs() << "\n";
     }
+    for (auto const &path : notAnalyzed)
+        llvm::errs().write_escaped("csa-complexity: not analyzed: " + path) << "\n";
 
     using csa::bigO, csa::complexityClass, csa::toString;
     if (json) {
@@ -119,5 +122,5 @@ int main(int argc, char const **argv) {
                          << "\n    class = " << complexityClass(r.cost) << " " << bigO(r.cost)
                          << (r.recursive ? " (recursive)" : "") << "\n";
     }
-    return 0;
+    return notAnalyzed.empty() ? 0 : 1;
 }

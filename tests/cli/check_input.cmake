@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 # Regression test for untrusted input. A compilation database must not make csa-complexity run a program or write a
-# file, unless the user asks for it. The program is
+# file, unless the user asks for it, and the exit status must tell whether every file was analyzed. The program is
 # harmless: it creates a marker file in WORK_DIR.
 # Invoked as `cmake -DCSA=<tool> -DWORK_DIR=<directory in the build tree> -P check_input.cmake`.
 
@@ -159,3 +159,19 @@ file(
 run(0 keep/a.cpp)
 expect("${out}" "all_flags")
 expect("${err}" "(--trust-compile-flags passes them on): -fgcc-only-flag\n")
+
+# --- exit status
+file(WRITE "${WORK_DIR}/good.cpp" "void good() {}\n")
+file(
+    WRITE "${WORK_DIR}/errors.cpp"
+    "#include \"missing.hpp\"\nvoid errors() { undeclared(); }\n"
+)
+run(0 good.cpp --)
+run(0 --hide-diagnostics errors.cpp --) # compile errors, but analyzed
+expect("${out}" "errors")
+run(1 --hide-diagnostics missing.cpp good.cpp --)
+expect("${out}" "good") # the other files are still reported
+expect("${err}" "not analyzed: missing.cpp")
+run(1 --hide-diagnostics good.cpp -- --target=nonsense)
+expect("${err}" "not analyzed: good.cpp")
+run(2 --bound=nonsense good.cpp --)
