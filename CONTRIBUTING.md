@@ -51,7 +51,8 @@ Put temporary files in `tmp/`, which git ignores.
 
 Every change in behavior needs a test. Changes to the analysis get a case in `tests/cases/<name>/<name>.cpp`; the
 [README](README.md#tests) describes the format. The command line is tested in `tests/cli/`, the flag filter in
-`tests/test_flags.cpp`, and the arithmetic in `tests/test_polynomial.cpp`.
+`tests/test_flags.cpp`, and the arithmetic in `tests/test_polynomial.cpp`. The comparison of two results is tested in
+`tests/compare/`, with one made-up example per rule.
 
 - **Work out the expected answer by hand,** from the code in the case, and explain it in a comment if it is not obvious.
   Never copy what the tool prints: that only tests that the tool does what it does.
@@ -87,6 +88,8 @@ The modules in `src/complexity/` depend on each other in one direction only. Eac
 | `csa.cost` | the recursion over statements and functions |
 | `csa.flags` | which compiler flags are passed on; stands on its own |
 | `csa.analysis` | running Clang and collecting the results |
+
+`src/compare/compare.py` compares two results. It only knows the JSON output, not the modules above.
 
 Keep the exported interfaces small, and put a decision in one place: if two modules need the same answer, they should ask
 the same function.

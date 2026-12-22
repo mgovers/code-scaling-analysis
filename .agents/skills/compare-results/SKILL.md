@@ -8,6 +8,9 @@ description: Compare the results of two versions of csa-complexity on the same c
 
 # Compare results between two versions
 
+This is about two versions of the tool. For two versions of the analyzed code there is `src/compare/compare.py`; do not use
+it here, because it does not report results that became lower.
+
 1. **Build both versions** in separate directories, for example the base in a git worktree below `tmp/`. Use the same
    compiler and the same build type.
 2. **Choose the input:** all files in `tests/cases/`, and at least one larger code base. See the `analyze-project` skill for

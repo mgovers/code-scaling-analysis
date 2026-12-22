@@ -169,3 +169,130 @@ string(JSON incomplete GET "${json}" 0 incomplete)
 if(NOT "${big_o} ${incomplete}" STREQUAL "O(m^2*n) OFF")
     message(FATAL_ERROR "--bound does not fill in an unknown:\n${json}${err}")
 endif()
+
+# The names of lambdas and of classes without a name say where these are, but not in which directory. The file of the
+# function itself is still a path.
+execute_process(
+    COMMAND
+        "${CSA}" --hide-diagnostics --json "${SOURCE_DIR}/names.cpp" --
+        -std=c++23
+    RESULT_VARIABLE rc
+    OUTPUT_VARIABLE json
+    ERROR_VARIABLE err
+)
+string(JSON last LENGTH "${json}")
+math(EXPR last "${last} - 1")
+set(entries "")
+foreach(i RANGE ${last})
+    foreach(field IN ITEMS function source parameters file)
+        string(JSON ${field} GET "${json}" ${i} ${field})
+    endforeach()
+    string(APPEND entries "${function} | ${source} | ${parameters}\n")
+    if(NOT file STREQUAL "${SOURCE_DIR}/names.cpp")
+        message(FATAL_ERROR "file of ${function} is '${file}'")
+    endif()
+endforeach()
+# `source` is the same for all instances of a template, and `parameters` tells overloads apart
+foreach(
+    expected
+    "apply<(lambda at names.cpp:35:11)> | apply | ((lambda at names.cpp:35:11))\n"
+    "copied<(unnamed struct at names.cpp:8:1)> | copied | "
+    "Box<int>::~Box | (anonymous namespace)::Box::~Box | ()\n"
+    "Box::~Box<T> | (anonymous namespace)::Box::~Box | ()\n"
+    "Box<int>::get | (anonymous namespace)::Box::get | (int, const char *, ...) const &\n"
+    "Box<int>::get | (anonymous namespace)::Box::get | () &\n"
+    "Box<int>::operator int *<int> | (anonymous namespace)::Box::operator U * | ()\n"
+    "Box<int>::operator int | (anonymous namespace)::Box::operator T | () const\n"
+    "Box::operator type-parameter-0-0 | (anonymous namespace)::Box::operator T | () const\n"
+    "Box<int>::operator<<<long> | (anonymous namespace)::Box::operator<< | (long)\n"
+    "{\"a<b\"}> | (anonymous namespace)::titled | (int)\n"
+)
+    string(FIND "${entries}" "${expected}" pos)
+    if(NOT rc EQUAL 0 OR pos LESS 0)
+        message(FATAL_ERROR "no '${expected}' in:\n${entries}${err}")
+    endif()
+endforeach()
+
+# the terms of the formula as data: m*n^2 + unknown(work), then count(v)*log(count(v)), then a constant
+execute_process(
+    COMMAND "${CSA}" --hide-diagnostics --json "${SOURCE_DIR}/terms.cpp" --
+    OUTPUT_VARIABLE json
+)
+set(terms "")
+foreach(i RANGE 2)
+    foreach(t RANGE 1)
+        foreach(f RANGE 1)
+            string(
+                JSON symbol
+                ERROR_VARIABLE none
+                GET "${json}"
+                ${i}
+                terms
+                ${t}
+                ${f}
+                symbol
+            )
+            if(none STREQUAL "NOTFOUND")
+                foreach(field IN ITEMS kind log exponent)
+                    string(
+                        JSON ${field}
+                        GET "${json}"
+                        ${i}
+                        terms
+                        ${t}
+                        ${f}
+                        ${field}
+                    )
+                endforeach()
+                string(APPEND terms "${symbol} ${kind} ${log} ${exponent}, ")
+            endif()
+        endforeach()
+    endforeach()
+    string(JSON count LENGTH "${json}" ${i} terms)
+    string(APPEND terms "${count} terms\n")
+endforeach()
+set(expected
+    "m plain OFF 1, n plain OFF 2, unknown(work) unknown OFF 1, 2 terms\n"
+    "count(v) count OFF 1, count(v) count ON 1, 1 terms\n"
+    "1 terms\n"
+)
+list(JOIN expected "" expected)
+if(NOT terms STREQUAL expected)
+    message(FATAL_ERROR "terms are:\n${terms}expected:\n${expected}")
+endif()
+
+# What has no name of its own has a place, which is another one for each: how many there are per function, by hand. The
+# formula does not show it.
+execute_process(
+    COMMAND "${CSA}" --hide-diagnostics --json "${SOURCE_DIR}/places.cpp" --
+    OUTPUT_VARIABLE json
+)
+string(JSON last LENGTH "${json}")
+math(EXPR last "${last} - 1")
+set(counts "")
+foreach(i RANGE ${last})
+    string(JSON function GET "${json}" ${i} function)
+    string(JSON terms GET "${json}" ${i} terms)
+    string(
+        REGEX MATCHALL "\"place\" : \"[^\"]*/places.cpp:[0-9]+:[0-9]+[^\"]*\""
+        places
+        "${terms}"
+    )
+    list(REMOVE_DUPLICATES places)
+    list(LENGTH places count)
+    string(APPEND counts "${function} ${count}\n")
+endforeach()
+foreach(
+    expected
+    "on_one_line 2\n"
+    "instances 1\n"
+    "two_paths 1\n"
+    "in_a_macro 2\n"
+    "calls_in_one_expression 2\n"
+    "recursions 2\n"
+)
+    string(FIND "${counts}" "${expected}" pos)
+    if(pos LESS 0)
+        message(FATAL_ERROR "no '${expected}' in:\n${counts}${json}")
+    endif()
+endforeach()

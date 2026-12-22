@@ -31,6 +31,7 @@ module;
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclTemplate.h"
+#include "clang/AST/PrettyPrinter.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendAction.h"
@@ -43,6 +44,7 @@ module;
 
 #include <algorithm>
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -53,6 +55,7 @@ module;
 export module csa.analysis;
 
 import csa.polynomial;
+import csa.symbols;
 import csa.summary;
 import csa.calls;
 import csa.cost;
@@ -78,9 +81,13 @@ export struct Options {
 
 export struct Result {
     std::string name;
+    std::string source;     // the name as in the source code: the same for all instances of a template
+    std::string parameters; // their types
     std::string file;
     unsigned line;
-    Poly cost;
+    Poly cost;                   // as printed
+    std::vector<Monomial> terms; // Those in `O(...)`. Here, two loops on lines with the same number are not the same.
+    std::map<PlaceId, std::string> places; // of the symbols in `terms`: `<file>:<line>:<column>`
     bool recursive = false;
     // The library functions, or descriptions in parentheses, that are not in `cost`, although they may not be constant.
     std::set<std::string> notCounted = {};
@@ -94,8 +101,9 @@ export struct Result {
 
 export struct Analysis {
     std::vector<Result> results;
-    std::vector<std::string> notAnalyzed;  // the source files that could not be read or have no usable compile command
-    std::vector<std::string> droppedFlags; // the compiler flags that were not passed on, sorted and without duplicates
+    std::vector<std::string> notAnalyzed;   // the source files that could not be read or have no usable compile command
+    std::vector<std::string> compileErrors; // the source files that do not compile: their results may miss functions
+    std::vector<std::string> droppedFlags;  // the compiler flags that were not passed on, sorted and without duplicates
 };
 
 namespace {
@@ -129,6 +137,13 @@ class OverriderCollector : public RecursiveASTVisitor<OverriderCollector> {
     }
 };
 
+// Clang names a lambda, or a class without a name, after its place in the code: `(lambda at a.cpp:3:5)`. Without the
+// directory, so that two copies of the code have the same names.
+class WithoutDirectories final : public PrintingCallbacks {
+  public:
+    std::string remapPath(StringRef path) const override { return llvm::sys::path::filename(path).str(); }
+};
+
 class Visitor : public RecursiveASTVisitor<Visitor> {
   public:
     Visitor(ASTContext &ctx, CostAnalyzer &an, Options const &opts, std::vector<Result> &results)
@@ -159,14 +174,22 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
             }
             os << ">";
         }
+        r.source = sourceName(fd);
+        r.parameters = parameterTypes(fd, ctx_.getPrintingPolicy());
         r.file = sm.getFilename(fd->getLocation()).str();
         r.line = sm.getPresumedLineNumber(fd->getLocation());
         auto const &summary = an_.analyze(fd);
-        r.cost = summary.cost.anonymous();
+        Poly cost = summary.cost.anonymous();
         r.recursive = summary.recursive;
         r.notCounted = summary.notCounted;
         for (auto const &[pattern, bound] : opts_.bounds)
-            r.cost = r.cost.rewrite(pattern, bound);
+            cost = cost.rewrite(pattern, bound);
+        r.cost = cost.withoutPlaces();
+        r.terms = leadingTerms(cost);
+        for (auto const &term : r.terms)
+            for (auto const &[symbol, exponent] : term)
+                if (auto const place = symbol.place())
+                    r.places.try_emplace(*place, an_.placeName(*place));
         results_.push_back(std::move(r));
         return true;
     }
@@ -184,10 +207,16 @@ class Consumer : public ASTConsumer {
         : opts_(opts), results_(results), analyzed_(analyzed) {}
     void HandleTranslationUnit(ASTContext &ctx) override {
         ++analyzed_;
+        WithoutDirectories const callbacks;
+        PrintingPolicy policy = ctx.getPrintingPolicy();
+        policy.Callbacks = &callbacks;
+        ctx.setPrintingPolicy(policy);
         OverriderCollector collector;
         collector.TraverseDecl(ctx.getTranslationUnitDecl());
         CostAnalyzer an(ctx, opts_.partitioned, std::move(collector.overriders));
         Visitor(ctx, an, opts_, results_).TraverseDecl(ctx.getTranslationUnitDecl());
+        policy.Callbacks = nullptr; // they end here
+        ctx.setPrintingPolicy(policy);
     }
 
   private:
@@ -198,29 +227,39 @@ class Consumer : public ASTConsumer {
 
 class Action : public ASTFrontendAction {
   public:
-    Action(Options const &opts, std::vector<Result> &results, std::size_t &analyzed)
-        : opts_(opts), results_(results), analyzed_(analyzed) {}
+    Action(Options const &opts, std::vector<Result> &results, std::size_t &analyzed, bool &hasErrors)
+        : opts_(opts), results_(results), analyzed_(analyzed), hasErrors_(hasErrors) {}
     std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &, StringRef) override {
         return std::make_unique<Consumer>(opts_, results_, analyzed_);
+    }
+    void EndSourceFileAction() override {
+        // Not for a warning that `-Werror` makes an error: that leaves nothing out. But if a warning is fatal, Clang
+        // drops all errors after it without a trace, and stops instantiating templates.
+        auto const &diagnostics = getCompilerInstance().getDiagnostics();
+        hasErrors_ |= diagnostics.hasUncompilableErrorOccurred() || diagnostics.hasFatalErrorOccurred();
     }
 
   private:
     Options const &opts_;
     std::vector<Result> &results_;
     std::size_t &analyzed_;
+    bool &hasErrors_;
 };
 
 class Factory : public tooling::FrontendActionFactory {
   public:
     // `analyzed` counts the translation units that were parsed, with or without errors
-    Factory(Options const &opts, std::vector<Result> &results, std::size_t &analyzed)
-        : opts_(opts), results_(results), analyzed_(analyzed) {}
-    std::unique_ptr<FrontendAction> create() override { return std::make_unique<Action>(opts_, results_, analyzed_); }
+    Factory(Options const &opts, std::vector<Result> &results, std::size_t &analyzed, bool &hasErrors)
+        : opts_(opts), results_(results), analyzed_(analyzed), hasErrors_(hasErrors) {}
+    std::unique_ptr<FrontendAction> create() override {
+        return std::make_unique<Action>(opts_, results_, analyzed_, hasErrors_);
+    }
 
   private:
     Options const &opts_;
     std::vector<Result> &results_;
     std::size_t &analyzed_;
+    bool &hasErrors_;
 };
 
 // The commands of one file. Clang ends the program if it cannot enter the directory of a command, which is common in an
@@ -278,17 +317,21 @@ export Analysis analyze(tooling::CompilationDatabase const &compilations, std::v
         tool.appendArgumentsAdjuster(
             preferCxx); // after the filter, which it does not need: it adds nothing of the database
         tool.appendArgumentsAdjuster(tooling::getInsertArgumentAdjuster(
-            {"-fsyntax-only", "-resource-dir", CSA_CLANG_RESOURCE_DIR, "-ferror-limit=0"},
+            // no error may stop the rest, see Action::EndSourceFileAction
+            {"-fsyntax-only", "-resource-dir", CSA_CLANG_RESOURCE_DIR, "-ferror-limit=0", "-Wno-fatal-errors"},
             tooling::ArgumentInsertPosition::END));
         if (hideDiagnostics)
             tool.setDiagnosticConsumer(&ignore);
 
         std::size_t analyzed = 0;
-        Factory factory(options, analysis.results, analyzed);
+        bool hasErrors = false;
+        Factory factory(options, analysis.results, analyzed, hasErrors);
         tool.run(&factory); // return code ignored: it is also an error if the input does not compile
         // a database can have several commands for one file
         if (!commands.complete() || analyzed < commands.size())
             analysis.notAnalyzed.push_back(path);
+        if (hasErrors)
+            analysis.compileErrors.push_back(path);
     }
     std::ranges::sort(analysis.results, [](Result const &a, Result const &b) {
         return std::tie(a.file, a.line) < std::tie(b.file, b.line);

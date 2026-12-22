@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# The functions to check, without template arguments. `*` is any text.
+functions = ["grid::solve", "grid::report", "grid::upd*"]
+
+# What may appear without an alarm, and why.
+[harmless]
+"std::format" = "only makes the text of errors"

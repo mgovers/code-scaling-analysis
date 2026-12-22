@@ -27,6 +27,8 @@ namespace csa {
 // nothing about the AST, so a cost can outlive it.
 export enum class VariableId : int {};
 export enum class LoopId : int {};
+// A place in the code. What has no name is called after its line, and this tells two of them with the same line apart.
+export enum class PlaceId : int {};
 
 // What a size is the size of: an expression as printed, and the local variable or parameter it starts from
 // (`grid` in `grid.nodes`), which can be replaced by something else: an argument, or a longer name.
@@ -36,6 +38,8 @@ export struct Name {
     // where `variable` is spelled in `text`. Length 0: `text` depends on the variable, but it cannot be replaced
     std::size_t begin = 0;
     std::size_t length = 0;
+    // of what is called after its line, or is not known by its name alone
+    std::optional<PlaceId> place = std::nullopt;
 
     auto operator<=>(Name const &) const = default;
 
@@ -72,7 +76,7 @@ export struct Name {
             dropFirst(1);
             suffix.replace(0, 1, "->");
         }
-        Name result{prefix + middle + suffix, root.variable};
+        Name result{.text = prefix + middle + suffix, .variable = root.variable, .place = place};
         if (root.length > 0 && root.begin >= dropped) {
             result.begin = prefix.size() + root.begin - dropped;
             result.length = root.length;
@@ -92,6 +96,28 @@ export enum class SizeKind {
     unknown,    // unknown(f): what a call of f costs, at least 1 and at most this much each time
 };
 
+// what the results call a kind of size
+export std::string_view kindName(SizeKind kind) {
+    switch (kind) {
+    case SizeKind::plain:
+        return "plain";
+    case SizeKind::count:
+        return "count";
+    case SizeKind::part: // printed as a total as well
+    case SizeKind::total:
+        return "total";
+    case SizeKind::max:
+        return "max";
+    case SizeKind::depth:
+        return "depth";
+    case SizeKind::iterations:
+        return "iterations";
+    case SizeKind::unknown:
+        return "unknown";
+    }
+    std::unreachable();
+}
+
 // whether a size of this kind stands for something that the analysis could not derive
 export bool isPlaceholder(SizeKind kind) { return kind == SizeKind::iterations || kind == SizeKind::unknown; }
 
@@ -101,7 +127,7 @@ export class Symbol {
     // `openOver`: for a part or total, the loop that it still has to be summed over (see repeat)
     Symbol(SizeKind kind, Name name, std::optional<LoopId> openOver = std::nullopt, bool isLog = false)
         : kind_(kind), isLog_(isLog), openOver_(openOver), text_(prefix(kind, isLog)), variable_(name.variable),
-          begin_(name.begin), length_(name.length) {
+          begin_(name.begin), length_(name.length), place_(name.place) {
         text_ += name.text;
         text_.append(suffixLength(), ')');
     }
@@ -138,9 +164,10 @@ export class Symbol {
     bool isLog() const { return isLog_; }
     std::optional<LoopId> openOver() const { return openOver_; }
     std::optional<VariableId> variable() const { return variable_; }
+    std::optional<PlaceId> place() const { return place_; }
     Name name() const {
         std::size_t const start = prefix(kind_, isLog_).size();
-        return {text_.substr(start, text_.size() - start - suffixLength()), variable_, begin_, length_};
+        return {text_.substr(start, text_.size() - start - suffixLength()), variable_, begin_, length_, place_};
     }
 
     // the same symbol, with something else changed
@@ -148,10 +175,19 @@ export class Symbol {
     Symbol withName(Name name) const { return {kind_, std::move(name), openOver_, isLog_}; }
     Symbol logarithm() const { return {kind_, name(), openOver_, true}; }
     Symbol withoutLogarithm() const { return {kind_, name(), openOver_, false}; }
-    // without the identities, which mean nothing outside the analysis of one source file: equal if printed the same
-    Symbol anonymous() const { return parse(text_); }
+    // without the variable and the loop, which mean nothing outside the analysis of one source file
+    Symbol anonymous() const {
+        Symbol result = parse(text_);
+        result.place_ = place_;
+        return result;
+    }
+    Symbol withoutPlace() const {
+        Symbol result = *this;
+        result.place_ = std::nullopt;
+        return result;
+    }
 
-    auto identity() const { return std::tie(kind_, isLog_, openOver_, variable_, begin_, length_); }
+    auto identity() const { return std::tie(kind_, isLog_, openOver_, variable_, begin_, length_, place_); }
     // by the printed text first, which is the order in which results are printed
     friend std::strong_ordering operator<=>(Symbol const &a, Symbol const &b) {
         if (auto order = a.text_ <=> b.text_; order != 0)
@@ -168,6 +204,7 @@ export class Symbol {
     std::optional<VariableId> variable_;
     std::size_t begin_; // of the variable, in the name
     std::size_t length_;
+    std::optional<PlaceId> place_;
 
     static std::string prefix(SizeKind kind, bool isLog) {
         std::string const log = isLog ? "log(" : "";
@@ -272,12 +309,17 @@ export struct Poly {
         }
         return result;
     }
-    // without the identities of variables and loops, so that symbols are equal if they are printed the same
+    // without the identities of variables and loops: symbols are equal if they are printed the same, and have one place
     Poly anonymous() const {
         return substitute([](Symbol const &s) -> std::optional<Poly> { return symbol(s.anonymous()); });
     }
+    // as it is printed: two loops on lines with the same number are the same symbol
+    Poly withoutPlaces() const {
+        return substitute([](Symbol const &s) -> std::optional<Poly> { return symbol(s.withoutPlace()); });
+    }
     // Replace the product `pattern` by `replacement` wherever it divides a term, as often as it divides it
     // (`(a*b)^2*c` with `a*b -> x` becomes `x^2*c`). A pattern of one symbol is plain substitution of that symbol.
+    // The user writes the pattern as it is printed, so it stands for symbols at any place.
     Poly rewrite(Monomial const &pattern, Poly const &replacement) const {
         if (pattern.empty())
             return *this;
@@ -285,14 +327,23 @@ export struct Poly {
         for (auto const &[m, c] : terms) {
             int times = -1;
             for (auto const &[sym, e] : pattern) {
-                auto it = m.find(sym);
-                int fits = it == m.end() ? 0 : it->second / e;
-                times = times < 0 ? fits : std::min(times, fits);
+                int found = 0;
+                for (auto const &[other, exponent] : m)
+                    if (other.withoutPlace() == sym)
+                        found += exponent;
+                times = times < 0 ? found / e : std::min(times, found / e);
             }
             Monomial rest = m;
-            for (auto const &[sym, e] : pattern)
-                if (times > 0 && (rest[sym] -= times * e) == 0)
-                    rest.erase(sym);
+            for (auto const &[sym, e] : pattern) {
+                int left = times * e;
+                for (auto &[other, exponent] : rest)
+                    if (other.withoutPlace() == sym) {
+                        int const taken = std::min(left, exponent);
+                        exponent -= taken;
+                        left -= taken;
+                    }
+            }
+            std::erase_if(rest, [](auto const &factor) { return factor.second == 0; });
             Poly term;
             term.terms[rest] = c;
             for (int k = 0; k < times; ++k)
@@ -539,18 +590,25 @@ bool dominatedBy(Monomial const &a, Monomial const &b) {
     });
 }
 
-export std::string bigO(Poly const &p) {
-    auto v = sortedTerms(p);
+// The terms that matter for large sizes, those of the highest degree first; an empty one for a constant. That is every
+// term that no other term dominates: without knowing how the sizes relate, `n_tree + n_cycle^2` cannot be reduced
+// further, while `n^2 + n*m` can drop nothing and `n^2 + n` drops `n`.
+export std::vector<Monomial> leadingTerms(Poly const &p) {
+    auto const v = sortedTerms(p);
     if (v.empty() || v.front().first.empty())
-        return "O(1)";
-    // every term that no other term dominates: without knowing how the sizes relate, `n_tree + n_cycle^2` cannot be
-    // reduced further, while `n^2 + n*m` can drop nothing and `n^2 + n` drops `n`
+        return {Monomial{}};
+    std::vector<Monomial> leading;
+    for (auto const &[m, c] : v)
+        if (!m.empty() &&
+            std::ranges::none_of(v, [&](auto const &o) { return o.first != m && dominatedBy(m, o.first); }))
+            leading.push_back(m);
+    return leading;
+}
+
+export std::string bigO(Poly const &p) {
     std::string s;
-    for (auto const &[m, c] : v) {
-        if (m.empty() || std::ranges::any_of(v, [&](auto const &o) { return o.first != m && dominatedBy(m, o.first); }))
-            continue;
-        s += (s.empty() ? "" : " + ") + toString(m);
-    }
+    for (auto const &m : leadingTerms(p))
+        s += (s.empty() ? "" : " + ") + (m.empty() ? "1" : toString(m));
     return "O(" + s + ")";
 }
 

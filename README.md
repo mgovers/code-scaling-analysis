@@ -37,6 +37,19 @@ The exit status is 0 if every source file was analyzed, also if it has compile e
 example because it, or the directory of its compile command, does not exist (stderr names it, the other files are still
 reported); and 2 for invalid options.
 
+A function that does not compile, or is in a file that was not analyzed, is missing from the results. stderr names the
+files with compile errors as well, and `"all_code_analyzed"` is then false in every entry of the JSON output, also in those
+of other files. A file without any function left has no entry of its own that could say so.
+
+For programs that read the JSON output, every entry also has:
+
+- `"source"`: the name as in the source code, which is the same for all instances of a template;
+- `"parameters"`: their types, which tell overloads apart;
+- `"terms"`: the terms of `"big_o"`, each a list of factors with a `"symbol"`, its `"kind"`, whether it is the logarithm of
+  that symbol (`"log"`), and the `"exponent"`. A constant is one term without factors. What is called after its line
+  (`iter@5`, `lambda@7`), and a recursion, also has a `"place"`: its file, line and column. Two loops can have the same line
+  number, for example in two files. `"big_o"` has them as one symbol, but here each is one of its own.
+
 ### Compiler flags
 
 The tool parses the code with the compiler flags after `--`. Without `--`, it takes them from the
@@ -216,6 +229,79 @@ result is linear in the radial part. That follows from the tree argument above, 
 
 On power-grid-model itself, the same kind of hints rename the solver's symbols, for example
 `--bound 'total(row_indptr_[...])=nnz' --bound 'size_=n_tree + n_cycle'`. Spell each pattern as that run prints it.
+
+## Comparing two versions of the code
+
+`src/compare/compare.py` takes the JSON output for two versions of a code base, and reports which functions got worse.
+Analyze both with the same version of the tool and the same options. This example works from the root of the
+repository:
+
+```bash
+csa=tmp/build/src/complexity/csa-complexity
+$csa --json tests/compare/old/grid.cpp -- -std=c++23 > tmp/old.json
+$csa --json tests/compare/new/grid.cpp -- -std=c++23 > tmp/new.json
+uv run src/compare/compare.py tmp/old.json tmp/new.json --config tests/compare/grid.toml
+```
+
+```text
+WORSE  3 functions compared, 1 worse, 1 with a new unknown cost (0 functions are new, 0 are gone)
+
+RED     grid::solve  grid.cpp:24  linear -> quadratic
+          new: count(loads)*count(voltage)
+
+YELLOW  grid::report  grid.cpp:29
+          new, not counted or unknown: std::vector::vector
+```
+
+The configuration names the functions to check, and what may appear in them without an alarm, with the reason. Without
+`--config`, all functions are checked.
+
+```toml
+functions = ["grid::solve", "grid::report", "grid::upd*"] # without template arguments; `*` is any text
+
+[harmless]
+"std::format" = "only makes the text of errors"
+```
+
+- **Red:** the class goes up, or the degree: how many sizes are multiplied, including loops of an unknown size, and
+  then how many logarithms.
+- **Yellow:** a cost that is [not known or not counted](#what-is-not-known) is new. Or a call of unknown cost, a loop
+  of unknown size or a recursion is multiplied by more sizes than before, for example because it moved into a loop. One
+  more loop of unknown size, or one more lambda of unknown cost, is new as well. The sizes are compared for each
+  loop, lambda and recursion, and for each name of a function.
+- **Only listed:** other new terms, and all changes in functions that are not chosen.
+- **Ignored:** moved lines, other names for sizes, constant factors, new and removed functions, and terms that are
+  gone.
+
+The exit status is 0 if nothing is worse, 1 if something is, and 2 if the results cannot be compared, or not
+completely: code that was not analyzed or does not compile, a result that cannot be read or is from another version of
+the tool, less than half of the functions in both results, or a chosen name that no function has. Yellow
+counts as worse, because an unknown cost can be anything, and a check that passes is not read. `--yellow-passes`
+changes that. `--format` can also be `markdown` or `json`, and `--all` lists everything.
+
+Overloads and template instances are compared one by one, and reported as one function. They are matched by their name
+and the types of their parameters. Those that are left, for example because a type has another name, are matched by
+cost, and if the numbers differ, new ones are compared with the most expensive old one. For a chosen function, a note
+says so, and also if one is gone. The start of `compare.py` has the exact rule.
+
+"Nothing worse" does not mean "not slower". These changes do not raise an alarm:
+
+- more of a cost that was not counted before, such as a second copy of a vector, also if it is in a loop;
+- a lambda of unknown cost that is replaced by another one: a lambda has no name, and what it costs is not in the
+  result. The same goes for a loop of unknown size, and for a call of a function without a readable name
+  (`unknown(call@N)`);
+- a call of a function of unknown cost that is repeated more often, if the same function is also called elsewhere with
+  as many sizes. The new term is listed, unless an old one covers it;
+- two unknown costs that are multiplied by each other instead of added: only the new term is listed;
+- another size in the place of the old one, such as all rows instead of one row: this looks like another name;
+- a new term of the same degree, also if its size is much larger in practice;
+- an overload or instance that got worse while its name or the types of its parameters changed, if another one that is
+  gone was as expensive. The same goes for instances for different lambdas, which only differ in line numbers;
+- an expensive new function, unless a chosen function calls it.
+
+An unknown function with another name is yellow, although it can be the same one. "Not there any more" in the report
+helps to see that. Functions that call each other recursively can also give a yellow if only their order in the file
+changes, because which `depth(f)` is left depends on the one that is analyzed first.
 
 ## Tests
 

@@ -17,8 +17,11 @@ module;
 
 #include <cctype>
 #include <cstddef>
+#include <format>
 #include <functional>
 #include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -266,23 +269,75 @@ export bool isWithin(FunctionDecl const *inner, FunctionDecl const *outer) {
     return false;
 }
 
+// the name of a declaration itself, without template arguments
+std::string ownName(NamedDecl const *named) {
+    if (auto const *constructor = dyn_cast<CXXConstructorDecl>(named))
+        return constructor->getParent()->getNameAsString();
+    if (auto const *destructor = dyn_cast<CXXDestructorDecl>(named))
+        return "~" + destructor->getParent()->getNameAsString();
+    return named->getDeclName().getAsString();
+}
+
+// The name of a function as it is in the source code, with all that is around it: the same for all instances of a
+// template, and without the line of anything. What has no name is called `(anonymous namespace)` or `(anonymous
+// class)`.
+export std::string sourceName(FunctionDecl const *fd) {
+    std::string name = ownName(fd);
+    // The type as written, and of a template: `operator T *`, and not `operator int *`
+    FunctionDecl const *written = fd;
+    auto const *primary = fd->getPrimaryTemplate() ? fd->getPrimaryTemplate() : fd->getDescribedFunctionTemplate();
+    while (primary && primary->getInstantiatedFromMemberTemplate())
+        primary = primary->getInstantiatedFromMemberTemplate();
+    if (primary)
+        written = primary->getTemplatedDecl();
+    else if (auto const *pattern = fd->getTemplateInstantiationPattern())
+        written = pattern;
+    if (auto const *conversion = dyn_cast<CXXConversionDecl>(written))
+        name = "operator " + conversion->getConversionType().getAsString(fd->getASTContext().getPrintingPolicy());
+    for (auto const *dc = fd->getDeclContext(); dc; dc = dc->getParent()) {
+        auto const *around = dyn_cast<NamedDecl>(dc);
+        if (!around)
+            continue;
+        std::string scope = ownName(around);
+        if (scope.empty())
+            scope = isa<NamespaceDecl>(around) ? "(anonymous namespace)" : "(anonymous class)";
+        name = scope + "::" + name;
+    }
+    return name;
+}
+
+// The types of the parameters of a function, and for which objects it can be called: what tells overloads apart
+export std::string parameterTypes(FunctionDecl const *fd, PrintingPolicy const &policy) {
+    std::string types;
+    for (auto const *parameter : fd->parameters())
+        types += (types.empty() ? "" : ", ") + parameter->getType().getAsString(policy);
+    if (fd->isVariadic())
+        types += types.empty() ? "..." : ", ...";
+    types = "(" + types + ")";
+    if (auto const *proto = fd->getType()->getAs<FunctionProtoType>()) {
+        if (proto->isConst())
+            types += " const";
+        if (proto->isVolatile())
+            types += " volatile";
+        if (proto->getRefQualifier() != RQ_None)
+            types += proto->getRefQualifier() == RQ_LValue ? " &" : " &&";
+    }
+    return types;
+}
+
 // The name of a function or variable with its namespaces and classes, and the function that it is local to, but without
 // template arguments: `lib::Shape::area`, `apply::callback`. A lambda is `lambda@<line>`.
-export std::string qualifiedName(NamedDecl const *decl, ASTContext const &ctx) {
+// `lambda`: gets the class of that lambda, if there is one.
+export std::string qualifiedName(NamedDecl const *decl, ASTContext const &ctx, CXXRecordDecl const **lambda = nullptr) {
     auto lambdaName = [&](CXXRecordDecl const *closure) {
+        if (lambda)
+            *lambda = closure;
         return "lambda@" + std::to_string(ctx.getSourceManager().getPresumedLineNumber(closure->getBeginLoc()));
-    };
-    auto own = [&](NamedDecl const *named) -> std::string {
-        if (auto const *constructor = dyn_cast<CXXConstructorDecl>(named))
-            return constructor->getParent()->getNameAsString();
-        if (auto const *destructor = dyn_cast<CXXDestructorDecl>(named))
-            return "~" + destructor->getParent()->getNameAsString();
-        return named->getDeclName().getAsString();
     };
     auto const *method = dyn_cast<CXXMethodDecl>(decl);
     if (method && method->getParent()->isLambda())
         return lambdaName(method->getParent());
-    std::string name = own(decl);
+    std::string name = ownName(decl);
     for (auto const *dc = decl->getDeclContext(); dc; dc = dc->getParent()) {
         if (auto const *around = dyn_cast<CXXRecordDecl>(dc); around && around->isLambda())
             return lambdaName(around) + "::" + name;
@@ -292,7 +347,7 @@ export std::string qualifiedName(NamedDecl const *decl, ASTContext const &ctx) {
             continue;
         if (auto const *space = dyn_cast<NamespaceDecl>(around); space && space->isInline())
             continue;
-        if (std::string const scope = own(around); !scope.empty())
+        if (std::string const scope = ownName(around); !scope.empty())
             name = scope + "::" + name;
     }
     return name;
@@ -331,6 +386,36 @@ export class Symbols {
         return result;
     }
     Name name(ValueDecl const *variable) { return Name::of(variable->getNameAsString(), id(variable)); }
+
+    // The name of a function or variable that a call is known by, see qualifiedName. A lambda also has its place.
+    Name nameOfCallee(NamedDecl const *decl) {
+        CXXRecordDecl const *lambda = nullptr;
+        Name result{qualifiedName(decl, ctx_, &lambda)};
+        if (lambda)
+            result.place = place(lambda->getBeginLoc());
+        return result;
+    }
+
+    // Two places are the same if they have the same code, so also in all instances of a template. Calls in one
+    // expression can start at the same place (`f(1)(2)`), but do not end there.
+    PlaceId place(SourceRange code) {
+        auto const [it, isNew] = places_.try_emplace({code.getBegin(), code.getEnd()}, PlaceId{});
+        if (isNew) {
+            it->second = PlaceId{static_cast<int>(placeNames_.size())};
+            auto const start = ctx_.getSourceManager().getPresumedLoc(code.getBegin());
+            std::string const text = start.isValid() ? std::format("{}:{}:{}", std::string_view{start.getFilename()},
+                                                                   start.getLine(), start.getColumn())
+                                                     : "?";
+            // a macro can put several things at one place
+            std::string name = text;
+            for (int number = 2; !usedPlaceNames_.insert(name).second; ++number)
+                name = std::format("{} #{}", text, number);
+            placeNames_.push_back(std::move(name));
+        }
+        return it->second;
+    }
+    // `<file>:<line>:<column>`, which is another text for every place
+    std::string const &placeName(PlaceId id) const { return placeNames_[static_cast<std::size_t>(id)]; }
 
     // `variable` is an element of `range`, which is how it is known outside of its scope (`groups[...]`)
     void setElementOf(ValueDecl const *variable, Name range) {
@@ -387,6 +472,9 @@ export class Symbols {
     std::map<ValueDecl const *, VariableId> unknownIds_; // see inUnknownCall
     std::vector<ValueDecl const *> variables_;           // by id
     std::map<VariableId, Name> elements_;
+    std::map<std::pair<SourceLocation, SourceLocation>, PlaceId> places_;
+    std::vector<std::string> placeNames_; // by id
+    std::set<std::string> usedPlaceNames_;
 
     VariableId id(ValueDecl const *variable) {
         auto const [it, isNew] = ids_.try_emplace(variable, VariableId{static_cast<int>(variables_.size())});

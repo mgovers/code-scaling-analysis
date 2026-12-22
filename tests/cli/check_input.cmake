@@ -376,3 +376,56 @@ file(
 run(1 --hide-diagnostics several/a.cpp)
 expect("${out}" "several")
 expect("${err}" "not analyzed: several/a.cpp")
+
+# --- Not all code is analyzed: the result says so, also in the entries of a file without a problem. A warning that is made
+# an error is not one, because it leaves nothing out, but it must not hide the errors after it.
+file(WRITE "${WORK_DIR}/good.cpp" "int good() { return 1; }\n")
+file(WRITE "${WORK_DIR}/bad.cpp" "missing_type bad() { return 1; }\n")
+file(
+    WRITE "${WORK_DIR}/include.cpp"
+    "#include \"missing.hpp\"\nint f() { return 1; }\n"
+)
+file(WRITE "${WORK_DIR}/warning.cpp" "int f() { int unused; return 1; }\n")
+set(hidden "int f() { int unused; return 1; }\nmissing_type g();\n")
+file(WRITE "${WORK_DIR}/hidden.cpp" "${hidden}")
+set(pragma "#pragma GCC diagnostic fatal \"-Wunused-variable\"\n")
+file(WRITE "${WORK_DIR}/pragma.cpp" "${pragma}${hidden}")
+file(WRITE "${WORK_DIR}/fatal/hidden.cpp" "${hidden}")
+file(
+    WRITE "${WORK_DIR}/fatal/compile_flags.txt"
+    "-Wall\n-Werror\n-Wfatal-errors\n"
+)
+
+function(expect_all_analyzed expected status)
+    run(${status} --hide-diagnostics --json ${ARGN})
+    string(JSON all GET "${out}" 0 all_code_analyzed)
+    if(NOT all STREQUAL expected)
+        message(FATAL_ERROR "${ARGN}: all_code_analyzed is ${all}:\n${out}")
+    endif()
+    if(expected AND err MATCHES "compile errors|not analyzed")
+        message(FATAL_ERROR "${ARGN}: ${err}")
+    endif()
+    set(err "${err}" PARENT_SCOPE)
+endfunction()
+
+set(fatal -Wall -Werror -Wfatal-errors)
+expect_all_analyzed(ON 0 good.cpp --)
+expect_all_analyzed(ON 0 warning.cpp -- -Wall -Werror)
+expect_all_analyzed(ON 0 warning.cpp -- ${fatal})
+foreach(
+    arguments
+    IN
+    ITEMS
+        "bad.cpp;good.cpp;--"
+        "good.cpp;bad.cpp;--"
+        "include.cpp;--"
+        "hidden.cpp;--;${fatal}"
+        "hidden.cpp;--;-Wfatal-errors=unused-variable"
+        "pragma.cpp;--"
+        "fatal/hidden.cpp"
+)
+    expect_all_analyzed(OFF 0 ${arguments})
+    expect("${err}" "csa-complexity: compile errors")
+endforeach()
+expect_all_analyzed(OFF 1 good.cpp does_not_exist.cpp --)
+expect("${err}" "csa-complexity: not analyzed: does_not_exist.cpp")

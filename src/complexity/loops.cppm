@@ -16,6 +16,7 @@ module;
 
 #include <algorithm>
 #include <cstddef>
+#include <format>
 #include <map>
 #include <optional>
 #include <set>
@@ -183,7 +184,8 @@ export class LoopNest {
     // the iteration count of a loop without a known size
     Poly placeholder(Stmt const *loop) const {
         auto const line = ctx_.getSourceManager().getPresumedLineNumber(loop->getBeginLoc());
-        return Poly::symbol(Symbol{SizeKind::iterations, {std::to_string(line)}});
+        Name name{.text = std::format("{}", line), .place = symbols_.place(loop->getSourceRange())};
+        return Poly::symbol(Symbol{SizeKind::iterations, std::move(name)});
     }
 
     // The size of `range` inside the current nest. This is the one place that decides whether that is a part of

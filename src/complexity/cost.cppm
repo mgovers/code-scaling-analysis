@@ -45,6 +45,7 @@ export class CostAnalyzer final : private CostEvaluator {
 
     // the summary lives as long as the analyzer
     FunctionSummary const &analyze(FunctionDecl const *fd) { return summary(fd); }
+    std::string const &placeName(PlaceId id) const { return symbols_.placeName(id); }
 
   private:
     ASTContext const &ctx_;
@@ -76,7 +77,9 @@ export class CostAnalyzer final : private CostEvaluator {
                 for (auto const *param : def->parameters())
                     result.params.push_back(symbols_.name(param).variable);
             // what a call to `fd` finds as long as its body is being visited: a recursion
-            result.cost = Poly::symbol(Symbol{SizeKind::depth, {fd->getNameAsString()}});
+            // functions with one name in two classes are not the same recursion
+            Name name{.text = fd->getNameAsString(), .place = symbols_.place((def ? def : fd)->getLocation())};
+            result.cost = Poly::symbol(Symbol{SizeKind::depth, std::move(name)});
             result.recursive = true;
 
             visits_.push_back({def ? def : fd});

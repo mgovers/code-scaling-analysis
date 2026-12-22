@@ -62,6 +62,21 @@ TEST_CASE("Polynomial") {
         CHECK(toString((n * n * n).rewrite(product({{"n", 2}}), x)) == "n*x");
     }
 
+    SUBCASE("Two loops with the same line number") {
+        auto loop = [](int place) {
+            return Poly::symbol(csa::Symbol{csa::SizeKind::iterations, {.text = "3", .place = csa::PlaceId{place}}});
+        };
+        Poly const both = n * loop(1) + loop(2);
+        CHECK(csa::leadingTerms(both).size() == 2);
+        CHECK(both.anonymous().terms == both.terms);
+        CHECK(bigO(both.withoutPlaces()) == "O(iter@3*n)");
+        CHECK(toString((loop(1) * loop(2)).withoutPlaces()) == "iter@3^2");
+        // a hint is about what is printed
+        CHECK(toString(both.rewrite(product({{"iter@3", 1}}), m)) == "m*n + m");
+        CHECK(toString((loop(1) * loop(2) * loop(2)).rewrite(product({{"iter@3", 2}}), m).withoutPlaces()) ==
+              "iter@3*m");
+    }
+
     SUBCASE("Parsing") {
         auto parsed = [](char const *text) {
             auto p = csa::parsePoly(text);
