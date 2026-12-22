@@ -44,6 +44,7 @@ module;
 
 #include <algorithm>
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -84,7 +85,9 @@ export struct Result {
     std::string parameters; // their types
     std::string file;
     unsigned line;
-    Poly cost;
+    Poly cost;                   // as printed
+    std::vector<Monomial> terms; // Those in `O(...)`. Here, two loops on lines with the same number are not the same.
+    std::map<PlaceId, std::string> places; // of the symbols in `terms`: `<file>:<line>:<column>`
     bool recursive = false;
     // The library functions, or descriptions in parentheses, that are not in `cost`, although they may not be constant.
     std::set<std::string> notCounted = {};
@@ -136,7 +139,7 @@ class OverriderCollector : public RecursiveASTVisitor<OverriderCollector> {
 
 // Clang names a lambda, or a class without a name, after its place in the code: `(lambda at a.cpp:3:5)`. Without the
 // directory, so that two copies of the code have the same names.
-class WithoutDirectories : public PrintingCallbacks {
+class WithoutDirectories final : public PrintingCallbacks {
   public:
     std::string remapPath(StringRef path) const override { return llvm::sys::path::filename(path).str(); }
 };
@@ -176,11 +179,17 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
         r.file = sm.getFilename(fd->getLocation()).str();
         r.line = sm.getPresumedLineNumber(fd->getLocation());
         auto const &summary = an_.analyze(fd);
-        r.cost = summary.cost.anonymous();
+        Poly cost = summary.cost.anonymous();
         r.recursive = summary.recursive;
         r.notCounted = summary.notCounted;
         for (auto const &[pattern, bound] : opts_.bounds)
-            r.cost = r.cost.rewrite(pattern, bound);
+            cost = cost.rewrite(pattern, bound);
+        r.cost = cost.withoutPlaces();
+        r.terms = leadingTerms(cost);
+        for (auto const &term : r.terms)
+            for (auto const &[symbol, exponent] : term)
+                if (auto const place = symbol.place())
+                    r.places.try_emplace(*place, an_.placeName(*place));
         results_.push_back(std::move(r));
         return true;
     }

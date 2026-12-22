@@ -17,8 +17,11 @@ module;
 
 #include <cctype>
 #include <cstddef>
+#include <format>
 #include <functional>
 #include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -324,8 +327,11 @@ export std::string parameterTypes(FunctionDecl const *fd, PrintingPolicy const &
 
 // The name of a function or variable with its namespaces and classes, and the function that it is local to, but without
 // template arguments: `lib::Shape::area`, `apply::callback`. A lambda is `lambda@<line>`.
-export std::string qualifiedName(NamedDecl const *decl, ASTContext const &ctx) {
+// `lambda`: gets the class of that lambda, if there is one.
+export std::string qualifiedName(NamedDecl const *decl, ASTContext const &ctx, CXXRecordDecl const **lambda = nullptr) {
     auto lambdaName = [&](CXXRecordDecl const *closure) {
+        if (lambda)
+            *lambda = closure;
         return "lambda@" + std::to_string(ctx.getSourceManager().getPresumedLineNumber(closure->getBeginLoc()));
     };
     auto const *method = dyn_cast<CXXMethodDecl>(decl);
@@ -380,6 +386,36 @@ export class Symbols {
         return result;
     }
     Name name(ValueDecl const *variable) { return Name::of(variable->getNameAsString(), id(variable)); }
+
+    // The name of a function or variable that a call is known by, see qualifiedName. A lambda also has its place.
+    Name nameOfCallee(NamedDecl const *decl) {
+        CXXRecordDecl const *lambda = nullptr;
+        Name result{qualifiedName(decl, ctx_, &lambda)};
+        if (lambda)
+            result.place = place(lambda->getBeginLoc());
+        return result;
+    }
+
+    // Two places are the same if they have the same code, so also in all instances of a template. Calls in one
+    // expression can start at the same place (`f(1)(2)`), but do not end there.
+    PlaceId place(SourceRange code) {
+        auto const [it, isNew] = places_.try_emplace({code.getBegin(), code.getEnd()}, PlaceId{});
+        if (isNew) {
+            it->second = PlaceId{static_cast<int>(placeNames_.size())};
+            auto const start = ctx_.getSourceManager().getPresumedLoc(code.getBegin());
+            std::string const text = start.isValid() ? std::format("{}:{}:{}", std::string_view{start.getFilename()},
+                                                                   start.getLine(), start.getColumn())
+                                                     : "?";
+            // a macro can put several things at one place
+            std::string name = text;
+            for (int number = 2; !usedPlaceNames_.insert(name).second; ++number)
+                name = std::format("{} #{}", text, number);
+            placeNames_.push_back(std::move(name));
+        }
+        return it->second;
+    }
+    // `<file>:<line>:<column>`, which is another text for every place
+    std::string const &placeName(PlaceId id) const { return placeNames_[static_cast<std::size_t>(id)]; }
 
     // `variable` is an element of `range`, which is how it is known outside of its scope (`groups[...]`)
     void setElementOf(ValueDecl const *variable, Name range) {
@@ -436,6 +472,9 @@ export class Symbols {
     std::map<ValueDecl const *, VariableId> unknownIds_; // see inUnknownCall
     std::vector<ValueDecl const *> variables_;           // by id
     std::map<VariableId, Name> elements_;
+    std::map<std::pair<SourceLocation, SourceLocation>, PlaceId> places_;
+    std::vector<std::string> placeNames_; // by id
+    std::set<std::string> usedPlaceNames_;
 
     VariableId id(ValueDecl const *variable) {
         auto const [it, isNew] = ids_.try_emplace(variable, VariableId{static_cast<int>(variables_.size())});

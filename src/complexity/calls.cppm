@@ -17,6 +17,7 @@ module;
 
 #include <algorithm>
 #include <cstddef>
+#include <format>
 #include <functional>
 #include <map>
 #include <optional>
@@ -334,7 +335,7 @@ export class CallAnalyzer {
             return result;
         }
         if (auto const *code = dyn_cast<AsmStmt>(s); code && !code->generateAsmString(ctx_).empty())
-            return unknownCall("asm", s);
+            return unknownCall({"asm"}, s);
         return std::nullopt;
     }
 
@@ -403,11 +404,11 @@ export class CallAnalyzer {
     // ---- what is not known ----
 
     // The cost of a call to `name`, which is not known. `at` is where it is.
-    Poly unknownCall(std::string name, Stmt const *at) {
+    Poly unknownCall(Name name, Stmt const *at) {
         // it has to be readable as one name again, see Symbol::parse; `unknown(...)` is a function called `unknown`
         std::string open;
-        bool readable = !name.empty() && name != "...";
-        for (char const c : name) {
+        bool readable = !name.text.empty() && name.text != "...";
+        for (char const c : name.text) {
             if (c == '(' || c == '[' || c == '{')
                 open += c == '(' ? ')' : c == '[' ? ']' : '}';
             else if (c == ')' || c == ']' || c == '}') {
@@ -417,15 +418,16 @@ export class CallAnalyzer {
             }
         }
         if (!readable || !open.empty())
-            name = "call@" + std::to_string(ctx_.getSourceManager().getPresumedLineNumber(at->getBeginLoc()));
-        return Poly::symbol(Symbol{SizeKind::unknown, {std::move(name)}});
+            name = {.text = std::format("call@{}", ctx_.getSourceManager().getPresumedLineNumber(at->getBeginLoc())),
+                    .place = symbols_.place(at->getSourceRange())};
+        return Poly::symbol(Symbol{SizeKind::unknown, std::move(name)});
     }
     Poly unknownCall(FunctionDecl const *fd) {
-        return Poly::symbol(Symbol{SizeKind::unknown, {qualifiedName(fd, ctx_)}});
+        return Poly::symbol(Symbol{SizeKind::unknown, symbols_.nameOfCallee(fd)});
     }
 
     // what to call the function that `callee` evaluates to: a variable, a member, or an expression
-    std::string describeCallee(Expr const *callee) const {
+    Name describeCallee(Expr const *callee) const {
         while (true) {
             callee = callee->IgnoreParenCasts()->IgnoreImplicit();
             auto const *unary = dyn_cast<UnaryOperator>(callee);
@@ -436,19 +438,22 @@ export class CallAnalyzer {
         if (auto const *pointer = dyn_cast<BinaryOperator>(callee); pointer && pointer->isPtrMemOp())
             return describeCallee(pointer->getRHS()); // `(object.*function)()`
         if (auto const *ref = dyn_cast<DeclRefExpr>(callee))
-            return qualifiedName(ref->getDecl(), ctx_);
+            return symbols_.nameOfCallee(ref->getDecl());
         if (auto const *member = dyn_cast<MemberExpr>(callee))
-            return qualifiedName(member->getMemberDecl(), ctx_);
-        return symbols_.print(callee);
+            return symbols_.nameOfCallee(member->getMemberDecl());
+        Name result{symbols_.print(callee)};
+        if (isa<LambdaExpr>(callee)) // all lambdas with the same parameters are printed the same
+            result.place = symbols_.place(callee->getBeginLoc());
+        return result;
     }
 
     // the name of `callee`, which `call` calls; that of the object for `std::ranges::sort(v)`
-    std::string nameOfCalled(Expr const *call, FunctionDecl const *callee) const {
+    Name nameOfCalled(Expr const *call, FunctionDecl const *callee) const {
         if (auto const *op = dyn_cast<CXXOperatorCallExpr>(call); op && op->getOperator() == OO_Call)
             if (auto const *ref = dyn_cast<DeclRefExpr>(op->getArg(0)->IgnoreParenImpCasts());
                 ref && isInStd(ref->getDecl()))
-                return qualifiedName(ref->getDecl(), ctx_);
-        return qualifiedName(callee, ctx_);
+                return symbols_.nameOfCallee(ref->getDecl());
+        return symbols_.nameOfCallee(callee);
     }
 
     // whether `type` is something that can be called, and that whoever gets it may call
@@ -475,13 +480,13 @@ export class CallAnalyzer {
 
     // The cost of the function `fd`, which has no body here that can be analyzed.
     // `name`: what to call it, if not by its own name
-    Poly opaqueCallCost(FunctionDecl const *fd, std::vector<Expr const *> const &args, std::string name = {}) {
+    Poly opaqueCallCost(FunctionDecl const *fd, std::vector<Expr const *> const &args, Name name = {}) {
         if (library_.isConstant(fd, args))
             return {};
-        if (name.empty())
-            name = qualifiedName(fd, ctx_);
+        if (name.text.empty())
+            name = symbols_.nameOfCallee(fd);
         if (!definition(fd) || !library_.isSystem(fd))
-            return Poly::symbol(Symbol{SizeKind::unknown, {std::move(name)}});
+            return Poly::symbol(Symbol{SizeKind::unknown, std::move(name)});
         // The library may call what it is given, which is not its own code: only a container just keeps it.
         auto const *method = dyn_cast<CXXMethodDecl>(fd);
         bool const isErased = method && Library::isTypeErased(method->getParent());
@@ -499,8 +504,8 @@ export class CallAnalyzer {
         };
         if ((isErased && method->getOverloadedOperator() == OO_Call) ||
             std::ranges::any_of(args, [&](Expr const *arg) { return isCallable(arg->getType()) && !isKept(arg); }))
-            return Poly::symbol(Symbol{SizeKind::unknown, {std::move(name)}});
-        evaluator_.leaveOut(std::move(name));
+            return Poly::symbol(Symbol{SizeKind::unknown, std::move(name)});
+        evaluator_.leaveOut(std::move(name.text));
         return {};
     }
 
@@ -540,7 +545,7 @@ export class CallAnalyzer {
         bool const isInitialized =
             allocation->hasInitializer() && !(construct && construct->getConstructor()->isTrivial());
         if (isInitialized && !(size && *size && constantSize(*size, ctx_)))
-            result += unknownCall(symbols_.print(allocation), allocation);
+            result += unknownCall({symbols_.print(allocation)}, allocation);
         return result;
     }
 
@@ -552,7 +557,7 @@ export class CallAnalyzer {
         if (type.isNull() || type->isDependentType() || type.isDestructedType() == QualType::DK_none)
             return result;
         if (deletion->isArrayForm())
-            return result + unknownCall(symbols_.print(deletion), deletion);
+            return result + unknownCall({symbols_.print(deletion)}, deletion);
         result += destructionCost(type);
         auto const *record = type->getAsCXXRecordDecl();
         auto const *destructor = record ? record->getDestructor() : nullptr;
@@ -585,7 +590,7 @@ export class CallAnalyzer {
     Poly unresolvedCallCost(Expr const *call) {
         auto const *ce = dyn_cast<CallExpr>(call);
         if (!ce) // because of errors
-            return unknownCall(calleeName(call), call);
+            return unknownCall({calleeName(call)}, call);
         Expr const *callee = ce->getCallee()->IgnoreParenImpCasts();
         if (isa<CXXPseudoDestructorExpr>(callee)) // of a number
             return {};
@@ -613,8 +618,10 @@ export class CallAnalyzer {
             return {};
         if (candidates.size() == 1)
             return opaqueCallCost(candidates.front(), arguments(call));
-        std::string const name = calleeName(call);
-        return unknownCall(name.empty() || isa<DeclRefExpr, MemberExpr>(callee) ? describeCallee(callee) : name, call);
+        Name name{calleeName(call)};
+        if (name.text.empty() || isa<DeclRefExpr, MemberExpr>(callee))
+            name = describeCallee(callee);
+        return unknownCall(std::move(name), call);
     }
 
     // What one call of the argument `arg` of an algorithm costs, besides a constant. Nothing if it is not a function
@@ -650,7 +657,7 @@ export class CallAnalyzer {
             else if (auto const *fd = dyn_cast<FunctionDecl>(member))
                 addFunction(fd);
         // it is inherited, or a template that is not instantiated here
-        return found ? result : unknownCall(qualifiedName(record, ctx_), e);
+        return found ? result : unknownCall(symbols_.nameOfCallee(record), e);
     }
 
     // What a call of `fd` by the library costs besides its body: making the parameters that are not references, and

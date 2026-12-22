@@ -4,7 +4,7 @@
 
 // csa-complexity: estimate the (pre-optimization) algorithmic complexity of functions from the Clang AST.
 // See analysis.cppm for the cost model. Exit status: 0 if every file was analyzed, also with compile errors; 1 if one
-// was not; 2 for invalid options.
+// was not, or an error stopped the tool; 2 for invalid options.
 
 #include "clang/Tooling/CommonOptionsParser.h"
 #include "clang/Tooling/CompilationDatabase.h"
@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <exception>
+#include <format>
 #include <ranges>
 #include <set>
 #include <string>
@@ -73,20 +75,20 @@ std::string jsonEscape(std::string const &s) {
 }
 
 // The terms in `O(...)`: a list of terms, each of which is a list of factors. A constant is one term without factors.
-std::string jsonTerms(csa::Poly const &cost) {
+std::string jsonTerms(csa::Result const &result) {
     std::string terms;
-    for (auto const &term : csa::leadingTerms(cost)) {
+    for (auto const &term : result.terms) {
         std::string factors;
         for (auto const &[symbol, exponent] : term) {
-            factors += factors.empty() ? "{" : ", {";
-            factors += "\"symbol\": \"" + jsonEscape(symbol.withoutLogarithm().text()) + "\"";
-            factors += ", \"kind\": \"" + std::string(csa::kindName(symbol.kind())) + "\"";
-            factors += std::string(", \"log\": ") + (symbol.isLog() ? "true" : "false");
-            factors += ", \"exponent\": " + std::to_string(exponent) + "}";
+            std::string const place =
+                symbol.place() ? std::format("\"{}\"", jsonEscape(result.places.at(*symbol.place()))) : "null";
+            factors += std::format(R"({}{{"symbol": "{}", "kind": "{}", "log": {}, "exponent": {}, "place": {}}})",
+                                   factors.empty() ? "" : ", ", jsonEscape(symbol.withoutLogarithm().text()),
+                                   csa::kindName(symbol.kind()), symbol.isLog(), exponent, place);
         }
-        terms += (terms.empty() ? "[" : ", [") + factors + "]";
+        terms += std::format("{}[{}]", terms.empty() ? "" : ", ", factors);
     }
-    return "[" + terms + "]";
+    return std::format("[{}]", terms);
 }
 
 std::string jsonList(auto const &strings) {
@@ -105,9 +107,7 @@ std::string shortList(std::set<std::string> const &names) {
     return shown < names.size() ? o + " and " + std::to_string(names.size() - shown) + " more" : o;
 }
 
-} // namespace
-
-int main(int argc, char const **argv) {
+int run(int argc, char const **argv) {
     // Flags after `--` replace the compilation database. The user typed them, like the command itself, so nothing is
     // gained by dropping any. But if they do not compile anything (`-E`, `-x nonsense`), the parser below silently
     // searches the analyzed code for a database instead, which must not be trusted: so read them here first, like it
@@ -167,7 +167,7 @@ int main(int argc, char const **argv) {
                          << ", \"not_counted\": " << jsonList(r.notCounted) << ", \"source\": \""
                          << jsonEscape(r.source) << "\", \"parameters\": \"" << jsonEscape(r.parameters)
                          << "\", \"terms\": "
-                         << jsonTerms(r.cost)
+                         << jsonTerms(r)
                          // of the whole run, because a file with a problem may have no entry of its own
                          << ", \"all_code_analyzed\": "
                          << (notAnalyzed.empty() && compileErrors.empty() ? "true" : "false") << "}"
@@ -184,4 +184,16 @@ int main(int argc, char const **argv) {
         }
     }
     return notAnalyzed.empty() ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char const **argv) {
+    try {
+        return run(argc, argv);
+    } catch (std::exception const &error) { // such as too little memory
+        llvm::errs() << "csa-complexity: stopped by an error: ";
+        llvm::errs().write_escaped(error.what()) << "\n";
+        return 1;
+    }
 }

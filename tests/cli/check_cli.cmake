@@ -260,3 +260,39 @@ list(JOIN expected "" expected)
 if(NOT terms STREQUAL expected)
     message(FATAL_ERROR "terms are:\n${terms}expected:\n${expected}")
 endif()
+
+# What has no name of its own has a place, which is another one for each: how many there are per function, by hand. The
+# formula does not show it.
+execute_process(
+    COMMAND "${CSA}" --hide-diagnostics --json "${SOURCE_DIR}/places.cpp" --
+    OUTPUT_VARIABLE json
+)
+string(JSON last LENGTH "${json}")
+math(EXPR last "${last} - 1")
+set(counts "")
+foreach(i RANGE ${last})
+    string(JSON function GET "${json}" ${i} function)
+    string(JSON terms GET "${json}" ${i} terms)
+    string(
+        REGEX MATCHALL "\"place\" : \"[^\"]*/places.cpp:[0-9]+:[0-9]+[^\"]*\""
+        places
+        "${terms}"
+    )
+    list(REMOVE_DUPLICATES places)
+    list(LENGTH places count)
+    string(APPEND counts "${function} ${count}\n")
+endforeach()
+foreach(
+    expected
+    "on_one_line 2\n"
+    "instances 1\n"
+    "two_paths 1\n"
+    "in_a_macro 2\n"
+    "calls_in_one_expression 2\n"
+    "recursions 2\n"
+)
+    string(FIND "${counts}" "${expected}" pos)
+    if(pos LESS 0)
+        message(FATAL_ERROR "no '${expected}' in:\n${counts}${json}")
+    endif()
+endforeach()

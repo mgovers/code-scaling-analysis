@@ -46,7 +46,9 @@ For programs that read the JSON output, every entry also has:
 - `"source"`: the name as in the source code, which is the same for all instances of a template;
 - `"parameters"`: their types, which tell overloads apart;
 - `"terms"`: the terms of `"big_o"`, each a list of factors with a `"symbol"`, its `"kind"`, whether it is the logarithm of
-  that symbol (`"log"`), and the `"exponent"`. A constant is one term without factors.
+  that symbol (`"log"`), and the `"exponent"`. A constant is one term without factors. What is called after its line
+  (`iter@5`, `lambda@7`), and a recursion, also has a `"place"`: its file, line and column. Two loops can have the same line
+  number, for example in two files. `"big_o"` has them as one symbol, but here each is one of its own.
 
 ### Compiler flags
 
