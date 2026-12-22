@@ -12,6 +12,7 @@
 // CHECK: ex::arithmetic O(1) complete
 // CHECK: ex::c_arithmetic O(1) complete
 // CHECK: ex::small_values O(1) complete
+// CHECK: ex::empty_optional O(1) complete
 // CHECK: ex::complex_numbers O(1) complete
 // CHECK: ex::pointers O(1) complete
 // CHECK: ex::views O(1) complete
@@ -37,6 +38,9 @@
 // CHECK: ex::map_element O(1) incomplete
 // CHECK: ex::destroys_elements O(1) incomplete
 // CHECK: ex::sorts_strings O(count(v)*log(count(v))) incomplete
+// CHECK: ex::optional_of_size O(1) incomplete
+// CHECK: ex::optional_in_place O(1) incomplete
+// CHECK: ex::optional_converted O(1) incomplete
 // CHECK: ex::filters O(count(v | views::filter(...)) + unknown(std::ranges::views::filter)) incomplete
 //
 // The same names, but not in the standard library.
@@ -110,6 +114,15 @@ int small_values(int a, int b) {
     std::swap(a, b);
     return p.first + std::get<0>(t) + *o + std::min({a, b, 3}) + std::clamp(a, 0, b);
 }
+struct Grid {
+    Grid(int n) {
+        for (int i = 0; i < n; ++i) {
+            sum += i;
+        }
+    }
+    int sum = 0;
+};
+std::optional<Grid> empty_optional() { return std::nullopt; }
 double complex_numbers(std::complex<double> a, std::complex<double> b) {
     a *= b;
     return std::abs(a * b + 1.0) + a.real() + std::real(std::conj(b));
@@ -187,6 +200,9 @@ std::size_t length_of_text(char const *text) { return std::string_view{text}.siz
 int map_element(std::map<int, int> &m) { return m[1]; }
 void destroys_elements(std::vector<std::vector<int>> &v) { std::vector<std::vector<int>> gone = std::move(v); }
 void sorts_strings(std::vector<std::string> &v) { std::sort(v.begin(), v.end()); }
+void optional_of_size(int n) { std::optional<std::vector<double>> work(std::in_place, n); }
+void optional_in_place(int n) { std::optional<Grid> grid(std::in_place, n); }
+std::optional<Grid> optional_converted(int n) { return n; }
 int filters(std::vector<int> const &v) {
     int sum = 0;
     for (int x : v | std::views::filter([](int y) { return y > 0; })) {

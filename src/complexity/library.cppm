@@ -609,8 +609,9 @@ export class Library {
                        isOneOf(standardClass(t), {"default_delete"});
             }))
             return true;
+        // empty; a number can be what the value is constructed from
         if (isOneOf(record, {"optional", "function"}) && allParameters(method, [](QualType t) {
-                return isPlain(t); // empty: `std::nullopt` or `nullptr`
+                return withoutReference(t)->isNullPtrType() || isOneOf(standardClass(t), {"nullopt_t"});
             }))
             return true;
         if (isOneOf(record, views)) // from a pointer and a size, or a container
