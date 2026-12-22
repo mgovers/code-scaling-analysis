@@ -42,7 +42,7 @@ Flag flag_of(std::vector<int> const &values) {
 Flag operand_calls(std::vector<int> const &a, std::vector<int> const &b) { return flag_of(a) | flag_of(b); }
 
 template <class T> auto doubled(T const &v) {
-    return v | transform([](int x) { return 2 * x; }) | reverse(0);
+    return v | transform([](int x) { return 2 * x; }) | filter([](int x) { return x > 0; });
 }
 
 template <class T> auto search_per_element(T const &v, T const &w) {
