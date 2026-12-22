@@ -119,7 +119,7 @@ std::string simplifyTypes(std::string text) {
                 arg = shortTypeName(type);
                 if (from > 0 && text[from - 1] == '*') // dereferenced downcast pointer: the object itself
                     --from;
-            } else if (from > 0 && text[from - 1] == '*' && arg.starts_with("&")) {
+            } else if (from > 0 && text[from - 1] == '*' && arg.starts_with('&')) {
                 --from; // *static_cast<T *>(&x) is x
                 arg.erase(0, 1);
             }

@@ -165,7 +165,7 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
         Result r;
         r.name = fd->getQualifiedNameAsString();
         if (auto const *args = fd->getTemplateSpecializationArgs()) {
-            r.name += "<";
+            r.name += '<';
             llvm::raw_string_ostream os(r.name);
             for (unsigned i = 0; i < args->size(); ++i) {
                 if (i)

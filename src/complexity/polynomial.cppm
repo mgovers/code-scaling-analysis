@@ -551,7 +551,7 @@ std::string toString(Monomial const &m) {
     std::string s;
     for (auto const &[sym, e] : m) {
         if (!s.empty())
-            s += "*";
+            s += '*';
         s += sym.text();
         if (e > 1)
             s += "^" + std::to_string(e);
