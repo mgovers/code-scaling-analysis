@@ -198,13 +198,18 @@ export class CallAnalyzer {
     }
 
   private:
+    struct TypeOrder {
+        bool operator()(QualType a, QualType b) const { return a.getAsOpaquePtr() < b.getAsOpaquePtr(); }
+    };
+
     ASTContext const &ctx_;
     Symbols &symbols_;
     LoopNest &loops_;
     Overriders overriders_;
     CostEvaluator &evaluator_;
-    std::map<VarDecl const *, Expr const *> fixedValues_; // see csa::fixedValue
-    std::map<Symbol, bool> changes_;                      // see isChanged
+    std::map<VarDecl const *, Expr const *> fixedValues_;                  // see csa::fixedValue
+    std::map<QualType, std::set<FunctionDecl const *>, TypeOrder> makers_; // see makersIn
+    std::map<Symbol, bool> changes_;                                       // see isChanged
 
     static std::vector<Expr const *> arguments(Expr const *call) {
         if (auto const *ce = dyn_cast<CallExpr>(call))
@@ -307,16 +312,21 @@ export class CallAnalyzer {
         FunctionDecl const *def = definition(callee);
         if (!def)
             return summary.cost;
-        Arguments arguments;
-        bindArguments(arguments, summary, def, call);
-        bindClosures(arguments, call);
-        return inCallerTerms(summary.cost, def, arguments);
+        Bindings bindings;
+        bindArguments(bindings.arguments, summary, def, call);
+        bindClosures(bindings, call);
+        return inCallerTerms(summary.cost, def, bindings);
     }
 
     // By parameter. There can be more than one for the parameters of a function that made several closures.
     using Arguments = std::map<VariableId, std::vector<Expr const *>>;
 
-    Poly inCallerTerms(Poly const &cost, FunctionDecl const *callee, Arguments const &arguments, int depth = 0) {
+    struct Bindings {
+        Arguments arguments;
+        std::set<FunctionDecl const *> open; // the functions whose variables a later caller may know, see bindClosures
+    };
+
+    Poly inCallerTerms(Poly const &cost, FunctionDecl const *callee, Bindings const &bindings, int depth = 0) {
         return cost.substitute([&](Symbol const &s) -> std::optional<Poly> {
             Symbol const size = loops_.closeOverCaller(s);
             if (!size.variable())
@@ -324,18 +334,22 @@ export class CallAnalyzer {
             auto const *variable = symbols_.declaration(*size.variable());
             auto const *function = owner(variable);
             if (size.name().length > 0) {
-                if (auto it = arguments.find(*size.variable()); it != arguments.end() && !isChanged(size, variable))
+                auto const it = bindings.arguments.find(*size.variable());
+                if (it != bindings.arguments.end() && !isChanged(size, variable))
                     if (auto value = argumentsSize(size, it->second))
                         return value;
                 if (function && isWithin(function, callee) && depth < 8)
                     if (auto const value = derivedSize(size, variable, callee))
-                        return inCallerTerms(*value, callee, arguments, depth + 1);
+                        return inCallerTerms(*value, callee, bindings, depth + 1);
             }
             // a lambda in an argument of an algorithm is analyzed as a part of the current function
             auto const *reader = evaluator_.currentFunction();
             if (function && function != callee && isWithin(function, reader) && !isWithin(reader, function))
                 return Poly::symbol(size);
-            return Poly::symbol(size.withName(symbols_.visibleFrom(reader, size.name())));
+            Name name = symbols_.visibleFrom(reader, size.name());
+            if (function && !isWithin(reader, function) && !bindings.open.contains(function->getCanonicalDecl()))
+                name = {std::move(name.text)}; // no one can tell its value any more: it is only a name from here on
+            return Poly::symbol(size.withName(std::move(name)));
         });
     }
 
@@ -389,22 +403,132 @@ export class CallAnalyzer {
                 arguments[*summary.params[i]].push_back(call->getArg(i + offset));
     }
 
+    // Where the closures that a call can reach come from. Its cost refers to the variables of the functions that they
+    // were made in, by function and not by closure.
+    struct Closures {
+        std::vector<std::pair<FunctionDecl const *, CallExpr const *>> made; // by this call to this function
+        std::set<FunctionDecl const *> passed; // in one of these, and given to the current function by its caller
+        std::set<FunctionDecl const *> unknown;
+    };
+
     // A closure that is called or passed on here, but was made by another function (`make(values)(n)`, or
-    // `auto job = make(values); job(n)`), refers to the parameters of that function: bind those too.
-    void bindClosures(Arguments &arguments, CallExpr const *call) {
-        for (auto const *arg : call->arguments()) {
-            Expr const *e = withoutCopies(arg);
-            if (auto const *ref = dyn_cast<DeclRefExpr>(e))
-                if (auto const *var = dyn_cast<VarDecl>(ref->getDecl());
-                    var && !isa<ParmVarDecl>(var) && var->hasInit())
-                    e = withoutCopies(var->getInit());
-            auto const *maker = dyn_cast<CallExpr>(e);
-            auto const *record = maker ? maker->getType()->getAsCXXRecordDecl() : nullptr;
-            if (!record || !record->isLambda() || !maker->getDirectCallee())
-                continue;
-            if (auto const *def = definition(maker->getDirectCallee()))
-                bindArguments(arguments, evaluator_.summary(def), def, maker);
+    // `auto job = make(values); job(n)`), refers to the parameters of that function: bind those too. That is only right
+    // if it is known for all closures from that function what it was called with. If all of them are parameters of the
+    // current function, its caller may know. Otherwise nobody does.
+    void bindClosures(Bindings &bindings, CallExpr const *call) {
+        Closures closures;
+        for (auto const *arg : call->arguments())
+            findClosures(closures, arg);
+        for (auto const &[maker, unused] : closures.made)
+            for (auto const *outer : functionsAround(maker))
+                if (outer != maker->getCanonicalDecl())
+                    closures.unknown.insert(outer);
+        bindings.open = closures.passed;
+        for (auto const *function : closures.unknown)
+            bindings.open.erase(function);
+        for (auto const &[maker, unused] : closures.made)
+            bindings.open.erase(maker->getCanonicalDecl());
+        for (auto const &[maker, made] : closures.made)
+            if (auto const *function = maker->getCanonicalDecl();
+                !closures.unknown.contains(function) && !closures.passed.contains(function))
+                bindArguments(bindings.arguments, evaluator_.summary(maker), maker, made);
+    }
+
+    void findClosures(Closures &closures, Expr const *e, int depth = 0) {
+        e = withoutCopies(e);
+        while (auto const *moved = movedFrom(e))
+            e = withoutCopies(moved);
+        if (auto const *conditional = dyn_cast<ConditionalOperator>(e); conditional && depth < 8) {
+            findClosures(closures, conditional->getTrueExpr(), depth + 1);
+            findClosures(closures, conditional->getFalseExpr(), depth + 1);
+            return;
         }
+        if (auto const *ref = dyn_cast<DeclRefExpr>(e))
+            if (auto const *var = dyn_cast<VarDecl>(ref->getDecl()); var && depth < 8)
+                return findClosures(closures, var, depth + 1);
+        auto const *type = e->getType()->getAsCXXRecordDecl();
+        if (auto const *lambda = dyn_cast<LambdaExpr>(e); lambda && depth < 8) { // it can call what it captures
+            for (auto const &capture : lambda->captures())
+                if (auto const *var =
+                        capture.capturesVariable() ? dyn_cast<VarDecl>(capture.getCapturedVar()) : nullptr)
+                    findClosures(closures, var, depth + 1);
+            return;
+        }
+        if (auto const *maker = dyn_cast<CallExpr>(e); maker && type && type->isLambda() && depth < 8)
+            if (auto const *def = maker->getDirectCallee() ? definition(maker->getDirectCallee()) : nullptr)
+                if (auto const *around = dyn_cast<FunctionDecl>(type->getDeclContext());
+                    around && around->getCanonicalDecl() == def->getCanonicalDecl()) {
+                    closures.made.emplace_back(def, maker);
+                    for (auto const *arg : maker->arguments()) // it can call these
+                        findClosures(closures, arg, depth + 1);
+                    return;
+                }
+        closures.unknown.insert_range(makersIn(e->getType()));
+    }
+
+    void findClosures(Closures &closures, VarDecl const *var, int depth) {
+        QualType const type = var->getType().getNonReferenceType();
+        auto const *record = type->getAsCXXRecordDecl();
+        bool const isClosure = record && record->isLambda(); // which cannot be assigned to, if it has captures
+        auto const *function = owner(var);
+        if (isClosure && isa<ParmVarDecl>(var) && function && isWithin(evaluator_.currentFunction(), function))
+            closures.passed.insert_range(makersIn(type));
+        else if (isClosure && !isa<ParmVarDecl>(var) && !var->isCXXForRangeDecl() && var->hasInit() && depth < 8)
+            findClosures(closures, var->getInit(), depth);
+        else
+            closures.unknown.insert_range(makersIn(type));
+        // what a `std::function` calls is not known, but at least what it starts with can be counted
+        if (record && record->isInStdNamespace() && record->getName() == "function" && !isa<ParmVarDecl>(var) &&
+            var->hasInit() && depth < 8)
+            findClosures(closures, var->getInit(), depth);
+    }
+
+    static std::vector<FunctionDecl const *> functionsAround(Decl const *decl) {
+        std::vector<FunctionDecl const *> functions;
+        if (auto const *function = dyn_cast<FunctionDecl>(decl))
+            functions.push_back(function->getCanonicalDecl());
+        for (auto const *dc = decl->getDeclContext(); dc; dc = dc->getParent())
+            if (auto const *function = dyn_cast<FunctionDecl>(dc))
+                functions.push_back(function->getCanonicalDecl());
+        return functions;
+    }
+
+    // the functions around the closures that an object of this type may have, or refer to
+    std::set<FunctionDecl const *> const &makersIn(QualType type) {
+        auto const [it, isNew] = makers_.try_emplace(type.getCanonicalType());
+        if (isNew) {
+            std::set<Type const *> visited;
+            collectMakers(it->second, type, visited);
+        }
+        return it->second;
+    }
+
+    static void collectMakers(std::set<FunctionDecl const *> &makers, QualType type, std::set<Type const *> &visited) {
+        type = type.getCanonicalType();
+        while (type->isPointerType() || type->isReferenceType() || type->isArrayType())
+            type = type->isArrayType() ? QualType(type->getBaseElementTypeUnsafe(), 0) : type->getPointeeType();
+        auto const *record = type->getAsCXXRecordDecl();
+        if (!record || !record->hasDefinition() || !visited.insert(type.getCanonicalType().getTypePtr()).second)
+            return;
+        if (record->isLambda())
+            makers.insert_range(functionsAround(record));
+        if (auto const *instance = dyn_cast<ClassTemplateSpecializationDecl>(record)) {
+            auto collect = [&](this auto &&self, TemplateArgument const &argument) -> void {
+                if (argument.getKind() == TemplateArgument::Type)
+                    collectMakers(makers, argument.getAsType(), visited);
+                else if (argument.getKind() == TemplateArgument::Pack)
+                    for (auto const &element : argument.pack_elements())
+                        self(element);
+            };
+            for (auto const &argument : instance->getTemplateArgs().asArray())
+                collect(argument);
+        }
+        if (record->isInStdNamespace()) // what they hold is in the arguments
+            return;
+        for (auto const &base : record->bases())
+            collectMakers(makers, base.getType(), visited);
+        for (auto const *field : record->fields())
+            collectMakers(makers, field->getType(), visited);
     }
 
     // `size`, which depends on a parameter, for any of `args`: it is not known which of them it is about, so at most
