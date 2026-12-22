@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap G3: `std::ranges::` algorithms are function objects and cost O(1), and binary searches have no log class.
+// Gap: `std::ranges::` algorithms are function objects and cost O(1), and binary searches have no log class.
 //
 // XFAIL: ex::sort O(count(v)*log(count(v)))
 // XFAIL: ex::fill O(count(v))

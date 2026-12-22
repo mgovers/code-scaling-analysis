@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap G1: the overrider of a virtual function is compiled in another source file (power-grid-model: MathSolver<sym> is
+// Gap: the overrider of a virtual function is compiled in another source file (power-grid-model: MathSolver<sym> is
 // instantiated in math_solver.cpp only, and called through MathSolverBase from model.cpp).
 //
 // OPTION: source=solver.cpp

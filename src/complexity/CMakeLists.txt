@@ -61,7 +61,6 @@ else()
             clangTooling
             clangFrontend
             clangAST
-            clangUnifiedSymbolResolution
             clangASTMatchers
             clangBasic
             clangDriver

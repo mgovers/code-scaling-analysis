@@ -50,7 +50,7 @@ Put temporary files in `tmp/`, which git ignores.
 ## Tests
 
 Every change in behavior needs a test. Changes to the analysis get a case in `tests/cases/<name>/<name>.cpp`; the
-[README](README.md#tests) describes the format. The command line is tested in `tests/cli/`, the flag filter in
+start of `tests/test_cases.cpp` describes the format. The command line is tested in `tests/cli/`, the flag filter in
 `tests/test_flags.cpp`, and the arithmetic in `tests/test_polynomial.cpp`. The comparison of two results is tested in
 `tests/compare/`, with one made-up example per rule.
 
@@ -62,7 +62,7 @@ Every change in behavior needs a test. Changes to the analysis get a case in `te
   that looks alike but is not cheap.
 - **Keep cases small and self-contained.** Reduce them from real code; do not copy code with another license.
 - Keep each expectation on a line of its own, with an empty comment line or code around the list. The formatter can merge
-  it into running text otherwise, and then it is not checked.
+  it into running text otherwise, and then the test fails.
 
 ## When results change
 
@@ -122,9 +122,8 @@ run-clang-tidy -p tmp/build -quiet -j 1 '/src/complexity/' '/tests/[^/]*\.cpp$'
 It takes about 7 minutes, and up to 4.5 GB of memory for the largest files: raise `-j` only if you have that much for each.
 For one file, give only its name, such as `'/flags\.cppm$'`.
 
-Of the style above, it reports `printf`, loops with an index that can be range-`for` loops, some algorithms on a pair of
-iterators that have a ranges version, and `std::enable_if`. It does not check the rest: streams, joining strings with
-`std::to_string`, templates without constraints, monadic operations and curly braces are for you and the reviewer.
+It checks only a part of the style above: streams, joining strings with `std::to_string`, templates without constraints,
+monadic operations and curly braces are for you and the reviewer.
 
 ## Commits and pull requests
 

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap G9: a member of a class template is reported as written (`ex::Solver::call`) next to its instantiation
+// Gap: a member of a class template is reported as written (`ex::Solver::call`) next to its instantiation
 // (`ex::Solver<int>::call`). The former is noise, and wrong where an overload cannot be resolved without the type.
 //
 // XFAIL: ex::Solver::call absent

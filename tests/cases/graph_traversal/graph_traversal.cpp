@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap G13: in Boost compressed sparse row graph code, a loop over all vertices with a loop over the out-edges of each
+// Gap: in Boost compressed sparse row graph code, a loop over all vertices with a loop over the out-edges of each
 // costs vertices + edges, and so does a depth-first search, which visits each vertex once (power-grid-model:
 // topology.hpp). `n_vertices` is the number of vertices and `total(...)` of the accessor that
 // the function walks, `g.out_edges(...)` or `g.edge_range(...)`, the number of edges.

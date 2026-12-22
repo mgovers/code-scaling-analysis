@@ -12,18 +12,6 @@
 //  - a call that is known to be constant is (see csa.library); any other is `unknown(<function>)`
 //  - the cost of other library functions is left out, and the result says so
 //  - branches are summed (upper bound)
-// Modules, each building on the ones before it:
-//  - csa.polynomial: symbolic polynomials
-//  - csa.symbols: names of sizes
-//  - csa.ranges: what a range or loop bound is about
-//  - csa.counters: what a loop counts up to
-//  - csa.loops: how often loops run
-//  - csa.summary: what is known about a function
-//  - csa.library: which library functions are constant
-//  - csa.calls: what calls cost
-//  - csa.cost: the recursion over statements and functions
-//  - csa.flags: which compiler flags are passed on
-//  - csa.analysis (this file): finds the functions to analyze, and drives Clang
 // The input may contain errors: Clang's error recovery still yields an AST that is analyzed as far as possible.
 module;
 
@@ -314,8 +302,8 @@ export Analysis analyze(tooling::CompilationDatabase const &compilations, std::v
             tool.appendArgumentsAdjuster([&](tooling::CommandLineArguments const &args, StringRef file) {
                 return allowedFlags(args, file.str(), CSA_CLANG_COMPILER, analysis.droppedFlags);
             });
-        tool.appendArgumentsAdjuster(
-            preferCxx); // after the filter, which it does not need: it adds nothing of the database
+        // after the filter, which it does not need: it adds nothing of the database
+        tool.appendArgumentsAdjuster(preferCxx);
         tool.appendArgumentsAdjuster(tooling::getInsertArgumentAdjuster(
             // no error may stop the rest, see Action::EndSourceFileAction
             {"-fsyntax-only", "-resource-dir", CSA_CLANG_RESOURCE_DIR, "-ferror-limit=0", "-Wno-fatal-errors"},

@@ -2,8 +2,8 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
-# Regression test for the csa-complexity command line: runs the tool on the sparse snippet in text and JSON mode and
-# checks the output. Invoked as `cmake -DCSA=<tool> -DSOURCE_DIR=<tests/cli> -P check_cli.cmake`.
+# Test of the text and JSON output of csa-complexity.
+# Invoked as `cmake -DCSA=<tool> -DSOURCE_DIR=<tests/cli> -P check_cli.cmake`.
 
 if(NOT CSA OR NOT SOURCE_DIR)
     message(
@@ -12,185 +12,114 @@ if(NOT CSA OR NOT SOURCE_DIR)
     )
 endif()
 
-set(SOURCE "${SOURCE_DIR}/sparse.cpp")
-set(HEADER_FILTER "cli/sparse.hpp")
+set(WORK_DIR "${SOURCE_DIR}")
+include("${CMAKE_CURRENT_LIST_DIR}/helpers.cmake")
+
+function(expect_equal actual expected)
+    if(NOT actual STREQUAL expected)
+        message(FATAL_ERROR "'${actual}' is not '${expected}':\n${out}${err}")
+    endif()
+endfunction()
+
+# sets each of the fields to its value in entry `i` of the JSON output
+function(get_fields i)
+    foreach(field IN LISTS ARGN)
+        string(JSON value GET "${out}" ${i} ${field})
+        set(${field} "${value}" PARENT_SCOPE)
+    endforeach()
+endfunction()
+
+# a function in a header is only reported with --path-filter
 set(HEADER_FUNCTION "grid::injected_current")
 set(HEADER_BIGO "O(total(y_bus.row_indptr[...]) + y_bus.n_bus)")
-
-# text mode: the main file's function is reported, the header function only with --path-filter
-execute_process(
-    COMMAND "${CSA}" --hide-diagnostics "${SOURCE}" -- -std=c++23
-    RESULT_VARIABLE rc
-    OUTPUT_VARIABLE text
-    ERROR_VARIABLE err
-)
-if(NOT rc EQUAL 0)
-    message(FATAL_ERROR "text run failed (${rc}):\n${err}")
+run(0 --hide-diagnostics sparse.cpp -- -std=c++23)
+if(NOT out MATCHES "sparse\\.cpp:[0-9]+: iterate\n")
+    message(FATAL_ERROR "text output lacks the iterate entry:\n${out}")
 endif()
-if(NOT text MATCHES "sparse\\.cpp:[0-9]+: iterate\n")
-    message(FATAL_ERROR "text output lacks the iterate entry:\n${text}")
-endif()
-if(text MATCHES "${HEADER_FUNCTION}")
-    message(
-        FATAL_ERROR
-        "header function reported without --path-filter:\n${text}"
-    )
+if(out MATCHES "${HEADER_FUNCTION}")
+    message(FATAL_ERROR "header function without --path-filter:\n${out}")
 endif()
 
-# with --path-filter the header function is analyzed too, with its cost
-execute_process(
-    COMMAND
-        "${CSA}" --hide-diagnostics --path-filter=${HEADER_FILTER} "${SOURCE}"
-        -- -std=c++23
-    RESULT_VARIABLE rc
-    OUTPUT_VARIABLE filtered
-    ERROR_VARIABLE err
-)
-if(NOT rc EQUAL 0)
-    message(FATAL_ERROR "filtered text run failed (${rc}):\n${err}")
-endif()
-string(FIND "${filtered}" "${HEADER_FUNCTION}" pos)
-if(pos LESS 0)
-    message(
-        FATAL_ERROR
-        "--path-filter does not include ${HEADER_FUNCTION}:\n${filtered}"
-    )
-endif()
-string(FIND "${filtered}" "${HEADER_BIGO}" pos)
-if(pos LESS 0)
-    message(
-        FATAL_ERROR
-        "text output lacks the expected cost of ${HEADER_FUNCTION}:\n${filtered}"
-    )
-endif()
+set(filtered --hide-diagnostics --path-filter=cli/sparse.hpp sparse.cpp)
+run(0 ${filtered} -- -std=c++23)
+expect("${out}" "${HEADER_FUNCTION}")
+expect("${out}" "${HEADER_BIGO}")
 
-# JSON mode: must parse, and carry the same entries with their class
-execute_process(
-    COMMAND
-        "${CSA}" --hide-diagnostics --json --path-filter=${HEADER_FILTER}
-        "${SOURCE}" -- -std=c++23
-    RESULT_VARIABLE rc
-    OUTPUT_VARIABLE json
-    ERROR_VARIABLE err
+run(0 --json ${filtered} -- -std=c++23)
+string(JSON count LENGTH "${out}")
+expect_equal("${count}" 2)
+get_fields(0 function)
+if(function STREQUAL HEADER_FUNCTION)
+    set(i 0)
+else()
+    set(i 1)
+endif()
+get_fields(
+    ${i}
+    function
+    big_o
+    class
+    recursive
+    incomplete
+    unknown
+    not_counted
 )
-if(NOT rc EQUAL 0)
-    message(FATAL_ERROR "JSON run failed (${rc}):\n${err}")
-endif()
-string(JSON count LENGTH "${json}")
-if(NOT count EQUAL 2)
-    message(FATAL_ERROR "expected 2 JSON entries, got ${count}:\n${json}")
-endif()
-set(found FALSE)
-math(EXPR last "${count} - 1")
-foreach(i RANGE ${last})
-    string(JSON name GET "${json}" ${i} function)
-    if(name STREQUAL "${HEADER_FUNCTION}")
-        set(found TRUE)
-        string(JSON big_o GET "${json}" ${i} big_o)
-        string(JSON cls GET "${json}" ${i} class)
-        string(JSON recursive GET "${json}" ${i} recursive)
-        if(NOT big_o STREQUAL "${HEADER_BIGO}")
-            message(FATAL_ERROR "JSON big_o of ${name} is '${big_o}'")
-        endif()
-        if(NOT cls STREQUAL "linear")
-            message(
-                FATAL_ERROR
-                "JSON class of ${name} is '${cls}', expected linear"
-            )
-        endif()
-        string(JSON incomplete GET "${json}" ${i} incomplete)
-        string(JSON unknown GET "${json}" ${i} unknown)
-        string(JSON not_counted GET "${json}" ${i} not_counted)
-        if(NOT "${incomplete} ${unknown} ${not_counted}" STREQUAL "OFF [] []")
-            message(
-                FATAL_ERROR
-                "JSON of ${name} is not complete: ${incomplete} ${unknown} ${not_counted}"
-            )
-        endif()
-        if(NOT recursive STREQUAL "OFF")
-            message(
-                FATAL_ERROR
-                "JSON recursive of ${name} is '${recursive}', expected false"
-            )
-        endif()
-    endif()
-endforeach()
-if(NOT found)
-    message(FATAL_ERROR "JSON output lacks ${HEADER_FUNCTION}:\n${json}")
-endif()
+expect_equal(
+    "${function} ${big_o} ${class} ${recursive} ${incomplete} ${unknown} ${not_counted}"
+    "${HEADER_FUNCTION} ${HEADER_BIGO} linear OFF OFF [] []"
+)
 
 # results that do not cover everything say so, and what is not known can be filled in
-set(UNKNOWN "${SOURCE_DIR}/unknown.cpp")
-execute_process(
-    COMMAND "${CSA}" --hide-diagnostics "${UNKNOWN}" -- -std=c++23
-    RESULT_VARIABLE rc
-    OUTPUT_VARIABLE text
-    ERROR_VARIABLE err
-)
-foreach(
-    expected
-    "class = at least linear O(n*unknown(lib::solve))\n"
+run(0 --hide-diagnostics unknown.cpp -- -std=c++23)
+expect("${out}" "class = at least linear O(n*unknown(lib::solve))\n")
+expect(
+    "${out}"
     "class = at least constant O(1)\n    not counted = std::vector::vector\n"
-    "class = linear O(n)\n"
 )
-    string(FIND "${text}" "${expected}" pos)
-    if(NOT rc EQUAL 0 OR pos LESS 0)
-        message(FATAL_ERROR "text output lacks '${expected}':\n${text}${err}")
-    endif()
-endforeach()
+expect("${out}" "class = linear O(n)\n")
 
-execute_process(
-    COMMAND "${CSA}" --hide-diagnostics --json "${UNKNOWN}" -- -std=c++23
-    RESULT_VARIABLE rc
-    OUTPUT_VARIABLE json
-    ERROR_VARIABLE err
+run(0
+    --hide-diagnostics
+    --json
+    unknown.cpp
+    --
+    -std=c++23
 )
-string(JSON unknown GET "${json}" 0 unknown 0)
-string(JSON incomplete GET "${json}" 0 incomplete)
-string(JSON not_counted GET "${json}" 1 not_counted 0)
-if(
-    NOT "${incomplete} ${unknown} ${not_counted}"
-        STREQUAL
-        "ON unknown(lib::solve) std::vector::vector"
+string(JSON unknown GET "${out}" 0 unknown 0)
+string(JSON not_counted GET "${out}" 1 not_counted 0)
+get_fields(0 incomplete)
+expect_equal(
+    "${incomplete} ${unknown} ${not_counted}"
+    "ON unknown(lib::solve) std::vector::vector"
 )
-    message(FATAL_ERROR "JSON does not say what is missing:\n${json}${err}")
-endif()
 
-execute_process(
-    COMMAND
-        "${CSA}" --hide-diagnostics --json "--bound=unknown(lib::solve)=m^2"
-        "${UNKNOWN}" -- -std=c++23
-    RESULT_VARIABLE rc
-    OUTPUT_VARIABLE json
-    ERROR_VARIABLE err
+run(0
+    --hide-diagnostics
+    --json
+    "--bound=unknown(lib::solve)=m^2"
+    unknown.cpp
+    --
+    -std=c++23
 )
-string(JSON big_o GET "${json}" 0 big_o)
-string(JSON incomplete GET "${json}" 0 incomplete)
-if(NOT "${big_o} ${incomplete}" STREQUAL "O(m^2*n) OFF")
-    message(FATAL_ERROR "--bound does not fill in an unknown:\n${json}${err}")
-endif()
+get_fields(0 big_o incomplete)
+expect_equal("${big_o} ${incomplete}" "O(m^2*n) OFF")
 
 # The names of lambdas and of classes without a name say where these are, but not in which directory. The file of the
 # function itself is still a path.
-execute_process(
-    COMMAND
-        "${CSA}" --hide-diagnostics --json "${SOURCE_DIR}/names.cpp" --
-        -std=c++23
-    RESULT_VARIABLE rc
-    OUTPUT_VARIABLE json
-    ERROR_VARIABLE err
+run(0
+    --hide-diagnostics
+    --json
+    "${SOURCE_DIR}/names.cpp"
+    --
+    -std=c++23
 )
-string(JSON last LENGTH "${json}")
+string(JSON last LENGTH "${out}")
 math(EXPR last "${last} - 1")
 set(entries "")
 foreach(i RANGE ${last})
-    foreach(field IN ITEMS function source parameters file)
-        string(JSON ${field} GET "${json}" ${i} ${field})
-    endforeach()
+    get_fields(${i} function source parameters file)
     string(APPEND entries "${function} | ${source} | ${parameters}\n")
-    if(NOT file STREQUAL "${SOURCE_DIR}/names.cpp")
-        message(FATAL_ERROR "file of ${function} is '${file}'")
-    endif()
+    expect_equal("${file}" "${SOURCE_DIR}/names.cpp")
 endforeach()
 # `source` is the same for all instances of a template, and `parameters` tells overloads apart
 foreach(
@@ -207,17 +136,11 @@ foreach(
     "Box<int>::operator<<<long> | (anonymous namespace)::Box::operator<< | (long)\n"
     "{\"a<b\"}> | (anonymous namespace)::titled | (int)\n"
 )
-    string(FIND "${entries}" "${expected}" pos)
-    if(NOT rc EQUAL 0 OR pos LESS 0)
-        message(FATAL_ERROR "no '${expected}' in:\n${entries}${err}")
-    endif()
+    expect("${entries}" "${expected}")
 endforeach()
 
 # the terms of the formula as data: m*n^2 + unknown(work), then count(v)*log(count(v)), then a constant
-execute_process(
-    COMMAND "${CSA}" --hide-diagnostics --json "${SOURCE_DIR}/terms.cpp" --
-    OUTPUT_VARIABLE json
-)
+run(0 --hide-diagnostics --json terms.cpp --)
 set(terms "")
 foreach(i RANGE 2)
     foreach(t RANGE 1)
@@ -225,7 +148,7 @@ foreach(i RANGE 2)
             string(
                 JSON symbol
                 ERROR_VARIABLE none
-                GET "${json}"
+                GET "${out}"
                 ${i}
                 terms
                 ${t}
@@ -236,7 +159,7 @@ foreach(i RANGE 2)
                 foreach(field IN ITEMS kind log exponent)
                     string(
                         JSON ${field}
-                        GET "${json}"
+                        GET "${out}"
                         ${i}
                         terms
                         ${t}
@@ -248,7 +171,7 @@ foreach(i RANGE 2)
             endif()
         endforeach()
     endforeach()
-    string(JSON count LENGTH "${json}" ${i} terms)
+    string(JSON count LENGTH "${out}" ${i} terms)
     string(APPEND terms "${count} terms\n")
 endforeach()
 set(expected
@@ -257,22 +180,17 @@ set(expected
     "1 terms\n"
 )
 list(JOIN expected "" expected)
-if(NOT terms STREQUAL expected)
-    message(FATAL_ERROR "terms are:\n${terms}expected:\n${expected}")
-endif()
+expect_equal("${terms}" "${expected}")
 
 # What has no name of its own has a place, which is another one for each: how many there are per function, by hand. The
 # formula does not show it.
-execute_process(
-    COMMAND "${CSA}" --hide-diagnostics --json "${SOURCE_DIR}/places.cpp" --
-    OUTPUT_VARIABLE json
-)
-string(JSON last LENGTH "${json}")
+run(0 --hide-diagnostics --json places.cpp --)
+string(JSON last LENGTH "${out}")
 math(EXPR last "${last} - 1")
 set(counts "")
 foreach(i RANGE ${last})
-    string(JSON function GET "${json}" ${i} function)
-    string(JSON terms GET "${json}" ${i} terms)
+    string(JSON function GET "${out}" ${i} function)
+    string(JSON terms GET "${out}" ${i} terms)
     string(
         REGEX MATCHALL "\"place\" : \"[^\"]*/places.cpp:[0-9]+:[0-9]+[^\"]*\""
         places
@@ -291,8 +209,5 @@ foreach(
     "calls_in_one_expression 2\n"
     "recursions 2\n"
 )
-    string(FIND "${counts}" "${expected}" pos)
-    if(pos LESS 0)
-        message(FATAL_ERROR "no '${expected}' in:\n${counts}${json}")
-    endif()
+    expect("${counts}" "${expected}")
 endforeach()

@@ -3,7 +3,7 @@
 SPDX-License-Identifier: MPL-2.0 -->
 
 # code-scaling-analysis
-A tool to analyze the scaling of compiled code sections
+A tool to analyze the scaling of source code
 
 ## Complexity analysis (prototype)
 
@@ -11,93 +11,39 @@ A tool to analyze the scaling of compiled code sections
 functions from the AST, as a symbolic polynomial in loop/range sizes. Input that does not fully compile is analyzed as
 far as Clang's error recovery allows.
 
-Set up the development environment (CMake, Ninja, clang-format, gersemi, reuse, pre-commit) with
-[uv](https://docs.astral.sh/uv/), and install the git hooks:
+Building needs [uv](https://docs.astral.sh/uv/) and LLVM/Clang 23 with development files, with its `clang++` on the
+`PATH`. [CONTRIBUTING.md](CONTRIBUTING.md) has the details, and how to change the tool.
 
 ```bash
 uv sync
-uv run pre-commit install
-```
-
-Building needs an LLVM/Clang installation with development files, with its `clang++` on the `PATH`. The preset builds
-with that, also when the default compiler of the system is another one, such as GCC:
-
-```bash
 uv run cmake --preset default
-uv run cmake --build --preset default --target analyze_cases
-# or directly, with `--path-filter` to include functions from headers:
-tmp/build/src/complexity/csa-complexity --json file.cpp -- -std=c++23 -Iinclude
+uv run cmake --build --preset default --target csa-complexity
+tmp/build/src/complexity/csa-complexity tests/cli/unknown.cpp -- -std=c++23
 ```
 
-If CMake finds the wrong LLVM, add `-DLLVM_DIR=$(llvm-config --cmakedir) -DClang_DIR=$(llvm-config
---libdir)/cmake/clang`. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to change the tool, and
-[SECURITY.md](SECURITY.md) for which input it trusts.
-
-The exit status is 0 if every source file was analyzed, also if it has compile errors; 1 if a file was not analyzed, for
-example because it, or the directory of its compile command, does not exist (stderr names it, the other files are still
-reported); and 2 for invalid options.
-
-A function that does not compile, or is in a file that was not analyzed, is missing from the results. stderr names the
-files with compile errors as well, and `"all_code_analyzed"` is then false in every entry of the JSON output, also in those
-of other files. A file without any function left has no entry of its own that could say so.
-
-For programs that read the JSON output, every entry also has:
-
-- `"source"`: the name as in the source code, which is the same for all instances of a template;
-- `"parameters"`: their types, which tell overloads apart;
-- `"terms"`: the terms of `"big_o"`, each a list of factors with a `"symbol"`, its `"kind"`, whether it is the logarithm of
-  that symbol (`"log"`), and the `"exponent"`. A constant is one term without factors. What is called after its line
-  (`iter@5`, `lambda@7`), and a recursion, also has a `"place"`: its file, line and column. Two loops can have the same line
-  number, for example in two files. `"big_o"` has them as one symbol, but here each is one of its own.
-
-### Compiler flags
-
-The tool parses the code with the compiler flags after `--`. Without `--`, it takes them from the
-`compile_commands.json` or `compile_flags.txt` in the directory given with `-p`, or else in the directory of the source
-file or one of its parents.
-
-- **Flags from such a database are filtered.** It belongs to the analyzed code, and some flags make Clang run a program
-  or overwrite a file. Only flags that affect parsing are passed on: include paths, macros, the language standard and
-  dialect, sanitizers, the target and its features, the choice of standard library, and warnings. The tool ignores all
-  others, and names those that could matter on stderr (not `-c`, `-o`, `-g` and the like). The list is in
-  `src/complexity/flags.cppm`. The compiler that the database names is not used either, but the Clang that the tool was
-  built with; if that finds the wrong standard library, name one with `--gcc-toolchain=` or `--sysroot=`.
-- **`--trust-compile-flags` passes on all of them.** Only use it for code that you would also build. It is needed for
-  code that imports C++20 modules, because the compiled modules (`-fmodule-file=`) are binary files that Clang trusts.
-- **Flags after `--` are all passed on.** You typed them, like the command itself. Do not copy them from code that you
-  do not trust. If they do not compile anything, such as `-E`, the tool stops with exit status 2. Flags given with
-  `--extra-arg` are added to the database, and are filtered with it.
-
-Files are read as C++, also headers named `.h` and files with an unknown extension. Read as C are only `.c` files, files
-of which the flags say so with `-x c`, and headers that are not in the database and get the flags of a similar `.c`
-file.
-
-### Partitions (sparse structures)
-
-Nested loops over a sparse representation are linear, not quadratic: summed over the rows, every element is visited
-once. The analysis decodes this from the code:
-
-- a loop whose bound or range uses an enclosing loop variable (`for (k = indptr[g]; k < indptr[g + 1]; ++k)` inside a
-  loop over `g`, or `for (x : group)` inside `for (group : groups)`) walks a partition, and costs `total(...)` over the
-  enclosing loop instead of a product;
-- a second loop over the same partition inside the first costs `max(...)` per part: `total(X)*max(X)` (nnz times the
-  longest row), the usual sparse bound.
-
-When the partition cannot be derived, e.g. because the row is looked up through an indirection (`starts[cols[r]]`), the
-analysis stays conservative and multiplies. Hint the structure from the command line instead of editing the code:
-
-```bash
-csa-complexity --partitioned=row_indptr_ --partitioned=starts file.cpp -- <compiler flags>
+```text
+.../tests/cli/unknown.cpp:12: solve_all
+    cost  = n*unknown(lib::solve) + 4*n + 1
+    class = at least linear O(n*unknown(lib::solve))
+.../tests/cli/unknown.cpp:18: copy
+    cost  = 1
+    class = at least constant O(1)
+    not counted = std::vector::vector
+.../tests/cli/unknown.cpp:20: sum
+    cost  = 5*n + 2
+    class = linear O(n)
 ```
 
-Every loop whose bound or range text (as printed in the results, e.g. `starts[...]`) contains the substring is then
-treated as walking a partition. See `tests/cases/partitioned`, `hinted` and `unhinted`.
+`at least` means that a part of the cost is [not known](#what-is-not-known). `--path-filter=<part of a path>` also analyzes
+functions in other files, such as headers, and `--json` prints data for other programs.
+
+[SECURITY.md](SECURITY.md) says which input the tool trusts.
 
 ### Reading the results
 
 Symbols are printed from the code: `count(X)` is the length of a range `X`, `total(X)` and `max(X)` the sum and maximum
-of the parts of a partition (see above), `iter@N` the unknown iteration count of the loop on line `N`, `log(...)` a
-logarithm. `unknown(f)` is what a call of `f` costs, see [below](#what-is-not-known).
+of the parts of a [partition](#partitions-sparse-structures), `iter@N` the unknown iteration count of the loop on line
+`N`, `log(...)` a logarithm. `unknown(f)` is what a call of `f` costs, see [below](#what-is-not-known).
 
 `depth(f)` is how deep the recursion of `f` goes, which the analysis does not derive; `(recursive)` after the class
 (`"recursive": true` in JSON) marks the recursive function itself, and not always its callers. Take these results as a
@@ -167,6 +113,27 @@ And these are known gaps, which do not show in the result:
 
 The `XFAIL` lines in `tests/cases` have more, with the right answers.
 
+### Partitions (sparse structures)
+
+Nested loops over a sparse representation are linear, not quadratic: summed over the rows, every element is visited
+once. The analysis decodes this from the code:
+
+- a loop whose bound or range uses an enclosing loop variable (`for (k = indptr[g]; k < indptr[g + 1]; ++k)` inside a
+  loop over `g`, or `for (x : group)` inside `for (group : groups)`) walks a partition, and costs `total(...)` over the
+  enclosing loop instead of a product;
+- a second loop over the same partition inside the first costs `max(...)` per part: `total(X)*max(X)` (nnz times the
+  longest row), the usual sparse bound.
+
+When the partition cannot be derived, e.g. because the row is looked up through an indirection (`starts[cols[r]]`), the
+analysis stays conservative and multiplies. Hint the structure from the command line instead of editing the code:
+
+```bash
+csa-complexity --partitioned=row_indptr_ --partitioned=starts file.cpp -- <compiler flags>
+```
+
+Every loop whose bound or range text (as printed in the results, e.g. `starts[...]`) contains the substring is then
+treated as walking a partition. See `tests/cases/partitioned`, `hinted` and `unhinted`.
+
 ### Bounds in graph terms
 
 The analysis expresses cost in the sizes it finds in the code, such as `total(row_indptr_[...])` (the number of
@@ -180,55 +147,67 @@ csa-complexity --bound 'total(row_indptr_[...])=nnz' --bound 'nnz=n_tree + n_cyc
 `--bound '<pattern>=<expression>'` replaces the symbol `<pattern>`, spelled as the results print it, by
 `<expression>`, a polynomial in symbols and integers with `+`, `*`, `^` and parentheses. The pattern may also be a
 product of symbols (`max(X)*total(X)`), which is replaced wherever it divides a term. Bounds apply in the order given,
-so a later one can rewrite what an earlier one introduced. In a test case, `// OPTION: bound=<pattern>=<expression>`
-does the same.
+so a later one can rewrite what an earlier one introduced.
 
-A bound is an assumption that you supply. The analysis does not check it: it only does the arithmetic. A result that
-contains a hinted symbol is only as good as the hint, so keep the hints next to the results they produced.
+The analysis does not check a bound. A result is only as good as its hints, so keep them next to it.
 
 #### Example: sparse LU on a power grid
 
-`tests/cases/graph_bounds` is a sparse LU factorization shaped like power-grid-model's
-`SparseLUSolver::prefactorize`. This part is **derived from the code**: for every pivot row, the factorization updates
-every pair of entries in the row. That gives `O(max(row_indptr_[...])*total(row_indptr_[...]))`, the number of nonzeros
-times the longest row. The solve is linear in the nonzeros.
+`tests/cases/graph_bounds` is a sparse LU factorization in the shape of the one in power-grid-model. **Derived from the
+code** is `O(max(row_indptr_[...])*total(row_indptr_[...]) + size_)`: the number of nonzeros times the longest row, plus
+the number of rows.
 
-The matrix is the admittance matrix of the grid. There is one row per node, and a node's row has an entry for each of
-its neighbours plus fill-in. The following is **not in the code**. It is domain knowledge about grids and the node
-ordering:
+The matrix has one row per node of the grid. The rest is **not in the code**, but knowledge about grids: if nodes with few
+neighbours are eliminated first, the `n_tree` nodes in the radial part create no fill-in, and have `O(n_tree)` nonzeros and
+work. Only the `n_cycle` nodes on cycles, and on the paths from the source to them, fill in: at most `n_cycle^2` nonzeros.
+With the hints in that file, the result of `factorize` is `O(n_cycle^2 + n_tree)`.
 
-- *Radial (tree) part.* Minimum-degree ordering eliminates the tree nodes first, from the leaves inward. Removing a
-  leaf creates no fill-in, so a tree node's row keeps its original length, its degree + 1. With bounded node degree,
-  the tree part has `O(n_tree)` nonzeros and `O(n_tree)` factorization work.
-- *Meshed (cyclic) part.* Only the cycles create fill-in. A row of the cyclic block has at most `n_cycle` entries, so
-  that part has at most `n_cycle^2` nonzeros.
+- The hints replace the product `max(...)*total(...)` as a whole. The longest row is in the meshed part, so multiplying it
+  by all nonzeros would give a term `n_tree*n_cycle` that no pivot costs.
+- `n_cycle^2` for the work, unlike for the nonzeros, is an assumption about how much the meshed part fills in, not a bound.
+  A sparse matrix alone does not rule out `n_cycle^3`: random 3-regular graphs, measured with power-grid-model's ordering,
+  are cubic. Hint `n_tree + n_cycle^3` for a worst case.
 
-So `nnz = O(n_tree + n_cycle^2)`. The derived product `max(row) * nnz` would be needlessly pessimistic here: the
-longest row comes from the cyclic block, and multiplying it by the tree nonzeros gives an `n_tree*n_cycle` term that no
-pivot actually costs. The hint therefore replaces the product as a whole, with the per-part cost:
+### Compiler flags
 
-```text
-// OPTION: bound=max(row_indptr_[...])*total(row_indptr_[...])=n_tree + n_cycle^2
-// OPTION: bound=total(row_indptr_[...])=nnz
-// OPTION: bound=total(diag_lu_[...])=nnz
-// OPTION: bound=size_=n_tree + n_cycle
-// OPTION: bound=nnz=n_tree + n_cycle^2
-// CHECK: ex::SparseLU::factorize O(n_cycle^2 + n_tree)
-```
+The tool parses the code with the compiler flags after `--`. Without `--`, it takes them from the
+`compile_commands.json` or `compile_flags.txt` in the directory given with `-p`, or else in the directory of the source
+file or one of its parents.
 
-The `n_cycle^2` in the factorization bound is an assumption about how much the meshed part fills in, not a bound.
-Factorization costs `n` plus the sum over the pivots of (blocks right of the pivot)^2. Here `n_cycle` counts the nodes
-on cycles and on the paths from the source to them. Measured with power-grid-model's own ordering on synthetic graphs:
+- **Flags from such a database are filtered.** It belongs to the analyzed code, and some flags make Clang run a program
+  or overwrite a file. Only flags that affect parsing are passed on: include paths, macros, the language standard and
+  dialect, sanitizers, the target and its features, the choice of standard library, and warnings. The tool ignores all
+  others, and names those that could matter on stderr (not `-c`, `-o`, `-g` and the like). The list is in
+  `src/complexity/flags.cppm`. The compiler that the database names is not used either, but the Clang that the tool was
+  built with; if that finds the wrong standard library, name one with `--gcc-toolchain=` or `--sysroot=`.
+- **`--trust-compile-flags` passes on all of them.** Only use it for code that you would also build. It is needed for
+  code that imports C++20 modules, because the compiled modules (`-fmodule-file=`) are binary files that Clang trusts.
+- **Flags after `--` are all passed on.** You typed them, like the command itself. Do not copy them from code that you
+  do not trust. If they do not compile anything, such as `-E`, the tool stops with exit status 2. Flags given with
+  `--extra-arg` are added to the database, and are filtered with it.
 
-- radial grids, rings, ladders and a feeder with a fixed-size mesh are linear;
-- growing 2D meshes are about `n^1.7`, sparse planar graphs about `n^1.6`;
-- random 3-regular and complete graphs, which need long-range connections everywhere, are cubic.
+Files are read as C++, also headers named `.h` and files with an unknown extension. Read as C are only `.c` files, files
+of which the flags say so with `-x c`, and headers that are not in the database and get the flags of a similar `.c`
+file.
 
-So a sparse matrix alone does not rule out `n_cycle^3`; hint `n_tree + n_cycle^3` for a worst case. Either way, the
-result is linear in the radial part. That follows from the tree argument above, not from the tool.
+### Exit status and JSON output
 
-On power-grid-model itself, the same kind of hints rename the solver's symbols, for example
-`--bound 'total(row_indptr_[...])=nnz' --bound 'size_=n_tree + n_cycle'`. Spell each pattern as that run prints it.
+The exit status is 0 if every source file was analyzed, also if it has compile errors; 1 if a file was not analyzed, for
+example because it, or the directory of its compile command, does not exist (stderr names it, the other files are still
+reported); and 2 for invalid options.
+
+A function that does not compile, or is in a file that was not analyzed, is missing from the results. stderr names the
+files with compile errors as well, and `"all_code_analyzed"` is then false in every entry of the JSON output, also in those
+of other files. A file without any function left has no entry of its own that could say so.
+
+For programs that read the JSON output, every entry also has:
+
+- `"source"`: the name as in the source code, which is the same for all instances of a template;
+- `"parameters"`: their types, which tell overloads apart;
+- `"terms"`: the terms of `"big_o"`, each a list of factors with a `"symbol"`, its `"kind"`, whether it is the logarithm of
+  that symbol (`"log"`), and the `"exponent"`. A constant is one term without factors. What is called after its line
+  (`iter@5`, `lambda@7`), and a recursion, also has a `"place"`: its file, line and column. Two loops can have the same line
+  number, for example in two files. `"big_o"` has them as one symbol, but here each is one of its own.
 
 ## Comparing two versions of the code
 
@@ -302,22 +281,3 @@ says so, and also if one is gone. The start of `compare.py` has the exact rule.
 An unknown function with another name is yellow, although it can be the same one. "Not there any more" in the report
 helps to see that. Functions that call each other recursively can also give a yellow if only their order in the file
 changes, because which `depth(f)` is left depends on the one that is analyzed first.
-
-## Tests
-
-Test cases live in `tests/cases/<name>/<name>.cpp`. Each carries `// CHECK: <function> O(...)` expectations that are
-verified by `ctest` (`tests/test_cases.cpp`, doctest); cases may deliberately not compile. `tests/test_polynomial.cpp`
-unit tests the polynomial module.
-
-A known gap is written down as `// XFAIL: <function> O(...)`: the correct answer, which the analysis does not give yet.
-The test fails as soon as it does, so that the fix turns the line into a `CHECK`. `absent` instead of `O(...)` expects
-that the function is not reported; in every other case a function that is not reported is a failure. An expectation must
-hold for every overload and template instantiation of the function; when instantiations differ, name one as the results
-do (`f<int>`). `complete` or `incomplete` after `O(...)` expects that the result is marked as such. `CHECK:` or `XFAIL:`
-anywhere else in the files of a case is an error, so that no expectation is skipped silently. A new directory in
-`tests/cases` is picked up by itself. A case that needs several source files names the others with `// OPTION:
-source=<file>`.
-
-```bash
-uv run ctest --preset default
-```
