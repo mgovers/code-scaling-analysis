@@ -196,3 +196,30 @@ expect("${err}" "not analyzed: missing.cpp")
 run(1 --hide-diagnostics good.cpp -- --target=nonsense)
 expect("${err}" "not analyzed: good.cpp")
 run(2 --bound=nonsense good.cpp --)
+
+# a directory that does not exist, as in an outdated database, does not end the run
+file(WRITE "${WORK_DIR}/stale/a.cpp" "void stale() {}\n")
+file(WRITE "${WORK_DIR}/stale/b.cpp" "void fresh() {}\n")
+file(
+    WRITE "${WORK_DIR}/stale/compile_commands.json"
+    "[{\"directory\": \"${WORK_DIR}/gone\", \"file\": \"${WORK_DIR}/stale/a.cpp\",
+       \"arguments\": [\"c++\", \"-c\", \"${WORK_DIR}/stale/a.cpp\"]},
+      {\"directory\": \"${WORK_DIR}/stale\", \"file\": \"b.cpp\",
+       \"arguments\": [\"c++\", \"-c\", \"b.cpp\"]}]\n"
+)
+run(1 stale/a.cpp stale/b.cpp)
+expect("${out}" "fresh")
+expect("${err}" "not analyzed: stale/a.cpp")
+
+# a file with several commands is only analyzed if all of them work
+file(WRITE "${WORK_DIR}/several/a.cpp" "void several() {}\n")
+file(
+    WRITE "${WORK_DIR}/several/compile_commands.json"
+    "[{\"directory\": \"${WORK_DIR}/several\", \"file\": \"a.cpp\",
+       \"arguments\": [\"c++\", \"-c\", \"a.cpp\"]},
+      {\"directory\": \"${WORK_DIR}/several\", \"file\": \"a.cpp\",
+       \"arguments\": [\"c++\", \"--target=nonsense\", \"-c\", \"a.cpp\"]}]\n"
+)
+run(1 --hide-diagnostics several/a.cpp)
+expect("${out}" "several")
+expect("${err}" "not analyzed: several/a.cpp")

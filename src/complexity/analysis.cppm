@@ -32,6 +32,7 @@ module;
 #include "clang/Tooling/ArgumentsAdjusters.h"
 #include "clang/Tooling/CompilationDatabase.h"
 #include "clang/Tooling/Tooling.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
@@ -200,6 +201,29 @@ class Factory : public tooling::FrontendActionFactory {
     std::size_t &analyzed_;
 };
 
+// The commands of one file. Clang ends the program if it cannot enter the directory of a command, which is common in an
+// outdated database, so the commands for which that would happen are left out.
+class UsableCommands : public tooling::CompilationDatabase {
+  public:
+    UsableCommands(CompilationDatabase const &all, std::string const &path)
+        : commands_(all.getCompileCommands(tooling::getAbsolutePath(path))) {
+        auto const found = commands_.size();
+        std::erase_if(commands_, [](tooling::CompileCommand const &command) {
+            // the `/.` can only be found if the directory can be entered
+            return !command.Directory.empty() && !llvm::sys::fs::is_directory(command.Directory + "/.");
+        });
+        complete_ = found > 0 && commands_.size() == found;
+    }
+    std::vector<tooling::CompileCommand> getCompileCommands(StringRef) const override { return commands_; }
+
+    std::size_t size() const { return commands_.size(); }
+    bool complete() const { return complete_; } // there are commands, and none was left out
+
+  private:
+    std::vector<tooling::CompileCommand> commands_;
+    bool complete_ = false;
+};
+
 } // namespace
 
 // Analyze the given source files (compiled with the flags from the compilation database, see csa.flags). The input need
@@ -210,7 +234,8 @@ export Analysis analyze(tooling::CompilationDatabase const &compilations, std::v
     IgnoringDiagConsumer ignore;
     // one tool per file: the status of a run does not say which file failed, nor whether it was analyzed nevertheless
     for (auto const &path : sourcePaths) {
-        tooling::ClangTool tool(compilations, path);
+        UsableCommands const commands(compilations, path);
+        tooling::ClangTool tool(commands, path);
         if (!options.trustCompileFlags)
             tool.appendArgumentsAdjuster([&](tooling::CommandLineArguments const &args, StringRef file) {
                 return allowedFlags(args, file.str(), CSA_CLANG_COMPILER, analysis.droppedFlags);
@@ -225,7 +250,7 @@ export Analysis analyze(tooling::CompilationDatabase const &compilations, std::v
         Factory factory(options, analysis.results, analyzed);
         tool.run(&factory); // return code ignored: it is also an error if the input does not compile
         // a database can have several commands for one file
-        if (analyzed < std::max<std::size_t>(compilations.getCompileCommands(tooling::getAbsolutePath(path)).size(), 1))
+        if (!commands.complete() || analyzed < commands.size())
             analysis.notAnalyzed.push_back(path);
     }
     std::ranges::sort(analysis.results, [](Result const &a, Result const &b) {
