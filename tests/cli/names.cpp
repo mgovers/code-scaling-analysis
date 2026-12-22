@@ -11,7 +11,30 @@ struct {
 
 template <class T> T copied(T t) { return t; }
 
+namespace {
+template <class T> struct Box {
+    ~Box() { value = 0; }
+    int get(int, char const *, ...) const & { return 1; }
+    int get() & { return 2; }
+    template <class U> operator U *() { return nullptr; }
+    template <class U> bool operator<<(U) { return true; }
+    T value{};
+};
+template <unsigned N> struct Text {
+    char text[N];
+    constexpr Text(char const (&from)[N]) {
+        for (unsigned i = 0; i < N; ++i)
+            text[i] = from[i];
+    }
+};
+template <Text T> int titled(int n) { return n; }
+} // namespace
+
 void calls() {
     apply([] {});
     copied(unnamed);
+    Box<int> box;
+    int *pointer = box;
+    box << 1L;
+    titled<"a<b">(box.get(1, "") + box.get());
 }

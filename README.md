@@ -37,9 +37,16 @@ The exit status is 0 if every source file was analyzed, also if it has compile e
 example because it, or the directory of its compile command, does not exist (stderr names it, the other files are still
 reported); and 2 for invalid options.
 
-A function that does not compile can be missing from the results. If any file has compile errors, stderr names it, and
-`"compile_errors"` is true in every entry of the JSON output, also in those of other files. A file without any function
-left has no entry of its own that could say so.
+A function that does not compile, or is in a file that was not analyzed, is missing from the results. stderr names the
+files with compile errors as well, and `"all_code_analyzed"` is then false in every entry of the JSON output, also in those
+of other files. A file without any function left has no entry of its own that could say so.
+
+For programs that read the JSON output, every entry also has:
+
+- `"source"`: the name as in the source code, which is the same for all instances of a template;
+- `"parameters"`: their types, which tell overloads apart;
+- `"terms"`: the terms of `"big_o"`, each a list of factors with a `"symbol"`, its `"kind"`, whether it is the logarithm of
+  that symbol (`"log"`), and the `"exponent"`. A constant is one term without factors.
 
 ### Compiler flags
 

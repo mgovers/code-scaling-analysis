@@ -266,23 +266,67 @@ export bool isWithin(FunctionDecl const *inner, FunctionDecl const *outer) {
     return false;
 }
 
+// the name of a declaration itself, without template arguments
+std::string ownName(NamedDecl const *named) {
+    if (auto const *constructor = dyn_cast<CXXConstructorDecl>(named))
+        return constructor->getParent()->getNameAsString();
+    if (auto const *destructor = dyn_cast<CXXDestructorDecl>(named))
+        return "~" + destructor->getParent()->getNameAsString();
+    return named->getDeclName().getAsString();
+}
+
+// The name of a function as it is in the source code, with all that is around it: the same for all instances of a
+// template, and without the line of anything. What has no name is called `(anonymous namespace)` or `(anonymous
+// class)`.
+export std::string sourceName(FunctionDecl const *fd) {
+    std::string name = ownName(fd);
+    // of a template: `operator T *`, and not `operator int *`
+    auto const *primary = fd->getPrimaryTemplate() ? fd->getPrimaryTemplate() : fd->getDescribedFunctionTemplate();
+    while (primary && primary->getInstantiatedFromMemberTemplate())
+        primary = primary->getInstantiatedFromMemberTemplate();
+    if (auto const *conversion = primary ? dyn_cast<CXXConversionDecl>(primary->getTemplatedDecl()) : nullptr)
+        name = "operator " + conversion->getConversionType().getAsString(fd->getASTContext().getPrintingPolicy());
+    for (auto const *dc = fd->getDeclContext(); dc; dc = dc->getParent()) {
+        auto const *around = dyn_cast<NamedDecl>(dc);
+        if (!around)
+            continue;
+        std::string scope = ownName(around);
+        if (scope.empty())
+            scope = isa<NamespaceDecl>(around) ? "(anonymous namespace)" : "(anonymous class)";
+        name = scope + "::" + name;
+    }
+    return name;
+}
+
+// The types of the parameters of a function, and for which objects it can be called: what tells overloads apart
+export std::string parameterTypes(FunctionDecl const *fd, PrintingPolicy const &policy) {
+    std::string types;
+    for (auto const *parameter : fd->parameters())
+        types += (types.empty() ? "" : ", ") + parameter->getType().getAsString(policy);
+    if (fd->isVariadic())
+        types += types.empty() ? "..." : ", ...";
+    types = "(" + types + ")";
+    if (auto const *proto = fd->getType()->getAs<FunctionProtoType>()) {
+        if (proto->isConst())
+            types += " const";
+        if (proto->isVolatile())
+            types += " volatile";
+        if (proto->getRefQualifier() != RQ_None)
+            types += proto->getRefQualifier() == RQ_LValue ? " &" : " &&";
+    }
+    return types;
+}
+
 // The name of a function or variable with its namespaces and classes, and the function that it is local to, but without
 // template arguments: `lib::Shape::area`, `apply::callback`. A lambda is `lambda@<line>`.
 export std::string qualifiedName(NamedDecl const *decl, ASTContext const &ctx) {
     auto lambdaName = [&](CXXRecordDecl const *closure) {
         return "lambda@" + std::to_string(ctx.getSourceManager().getPresumedLineNumber(closure->getBeginLoc()));
     };
-    auto own = [&](NamedDecl const *named) -> std::string {
-        if (auto const *constructor = dyn_cast<CXXConstructorDecl>(named))
-            return constructor->getParent()->getNameAsString();
-        if (auto const *destructor = dyn_cast<CXXDestructorDecl>(named))
-            return "~" + destructor->getParent()->getNameAsString();
-        return named->getDeclName().getAsString();
-    };
     auto const *method = dyn_cast<CXXMethodDecl>(decl);
     if (method && method->getParent()->isLambda())
         return lambdaName(method->getParent());
-    std::string name = own(decl);
+    std::string name = ownName(decl);
     for (auto const *dc = decl->getDeclContext(); dc; dc = dc->getParent()) {
         if (auto const *around = dyn_cast<CXXRecordDecl>(dc); around && around->isLambda())
             return lambdaName(around) + "::" + name;
@@ -292,7 +336,7 @@ export std::string qualifiedName(NamedDecl const *decl, ASTContext const &ctx) {
             continue;
         if (auto const *space = dyn_cast<NamespaceDecl>(around); space && space->isInline())
             continue;
-        if (std::string const scope = own(around); !scope.empty())
+        if (std::string const scope = ownName(around); !scope.empty())
             name = scope + "::" + name;
     }
     return name;

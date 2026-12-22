@@ -92,6 +92,28 @@ export enum class SizeKind {
     unknown,    // unknown(f): what a call of f costs, at least 1 and at most this much each time
 };
 
+// what the results call a kind of size
+export std::string_view kindName(SizeKind kind) {
+    switch (kind) {
+    case SizeKind::plain:
+        return "plain";
+    case SizeKind::count:
+        return "count";
+    case SizeKind::part: // printed as a total as well
+    case SizeKind::total:
+        return "total";
+    case SizeKind::max:
+        return "max";
+    case SizeKind::depth:
+        return "depth";
+    case SizeKind::iterations:
+        return "iterations";
+    case SizeKind::unknown:
+        return "unknown";
+    }
+    std::unreachable();
+}
+
 // whether a size of this kind stands for something that the analysis could not derive
 export bool isPlaceholder(SizeKind kind) { return kind == SizeKind::iterations || kind == SizeKind::unknown; }
 
@@ -539,18 +561,25 @@ bool dominatedBy(Monomial const &a, Monomial const &b) {
     });
 }
 
-export std::string bigO(Poly const &p) {
-    auto v = sortedTerms(p);
+// The terms that matter for large sizes, those of the highest degree first; an empty one for a constant. That is every
+// term that no other term dominates: without knowing how the sizes relate, `n_tree + n_cycle^2` cannot be reduced
+// further, while `n^2 + n*m` can drop nothing and `n^2 + n` drops `n`.
+export std::vector<Monomial> leadingTerms(Poly const &p) {
+    auto const v = sortedTerms(p);
     if (v.empty() || v.front().first.empty())
-        return "O(1)";
-    // every term that no other term dominates: without knowing how the sizes relate, `n_tree + n_cycle^2` cannot be
-    // reduced further, while `n^2 + n*m` can drop nothing and `n^2 + n` drops `n`
+        return {Monomial{}};
+    std::vector<Monomial> leading;
+    for (auto const &[m, c] : v)
+        if (!m.empty() &&
+            std::ranges::none_of(v, [&](auto const &o) { return o.first != m && dominatedBy(m, o.first); }))
+            leading.push_back(m);
+    return leading;
+}
+
+export std::string bigO(Poly const &p) {
     std::string s;
-    for (auto const &[m, c] : v) {
-        if (m.empty() || std::ranges::any_of(v, [&](auto const &o) { return o.first != m && dominatedBy(m, o.first); }))
-            continue;
-        s += (s.empty() ? "" : " + ") + toString(m);
-    }
+    for (auto const &m : leadingTerms(p))
+        s += (s.empty() ? "" : " + ") + (m.empty() ? "1" : toString(m));
     return "O(" + s + ")";
 }
 

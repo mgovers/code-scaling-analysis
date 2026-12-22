@@ -180,13 +180,81 @@ execute_process(
     OUTPUT_VARIABLE json
     ERROR_VARIABLE err
 )
-foreach(
-    expected
-    "\"function\": \"apply<(lambda at names.cpp:15:11)>\", \"file\": \"${SOURCE_DIR}/names.cpp\""
-    "\"function\": \"copied<(unnamed struct at names.cpp:8:1)>\""
-)
-    string(FIND "${json}" "${expected}" pos)
-    if(NOT rc EQUAL 0 OR pos LESS 0)
-        message(FATAL_ERROR "JSON output lacks '${expected}':\n${json}${err}")
+string(JSON last LENGTH "${json}")
+math(EXPR last "${last} - 1")
+set(entries "")
+foreach(i RANGE ${last})
+    foreach(field IN ITEMS function source parameters file)
+        string(JSON ${field} GET "${json}" ${i} ${field})
+    endforeach()
+    string(APPEND entries "${function} | ${source} | ${parameters}\n")
+    if(NOT file STREQUAL "${SOURCE_DIR}/names.cpp")
+        message(FATAL_ERROR "file of ${function} is '${file}'")
     endif()
 endforeach()
+# `source` is the same for all instances of a template, and `parameters` tells overloads apart
+foreach(
+    expected
+    "apply<(lambda at names.cpp:34:11)> | apply | ((lambda at names.cpp:34:11))\n"
+    "copied<(unnamed struct at names.cpp:8:1)> | copied | "
+    "Box<int>::~Box | (anonymous namespace)::Box::~Box | ()\n"
+    "Box::~Box<T> | (anonymous namespace)::Box::~Box | ()\n"
+    "Box<int>::get | (anonymous namespace)::Box::get | (int, const char *, ...) const &\n"
+    "Box<int>::get | (anonymous namespace)::Box::get | () &\n"
+    "Box<int>::operator int *<int> | (anonymous namespace)::Box::operator U * | ()\n"
+    "Box<int>::operator<<<long> | (anonymous namespace)::Box::operator<< | (long)\n"
+    "{\"a<b\"}> | (anonymous namespace)::titled | (int)\n"
+)
+    string(FIND "${entries}" "${expected}" pos)
+    if(NOT rc EQUAL 0 OR pos LESS 0)
+        message(FATAL_ERROR "no '${expected}' in:\n${entries}${err}")
+    endif()
+endforeach()
+
+# the terms of the formula as data: m*n^2 + unknown(work), then count(v)*log(count(v)), then a constant
+execute_process(
+    COMMAND "${CSA}" --hide-diagnostics --json "${SOURCE_DIR}/terms.cpp" --
+    OUTPUT_VARIABLE json
+)
+set(terms "")
+foreach(i RANGE 2)
+    foreach(t RANGE 1)
+        foreach(f RANGE 1)
+            string(
+                JSON symbol
+                ERROR_VARIABLE none
+                GET "${json}"
+                ${i}
+                terms
+                ${t}
+                ${f}
+                symbol
+            )
+            if(none STREQUAL "NOTFOUND")
+                foreach(field IN ITEMS kind log exponent)
+                    string(
+                        JSON ${field}
+                        GET "${json}"
+                        ${i}
+                        terms
+                        ${t}
+                        ${f}
+                        ${field}
+                    )
+                endforeach()
+                string(APPEND terms "${symbol} ${kind} ${log} ${exponent}, ")
+            endif()
+        endforeach()
+    endforeach()
+    string(JSON count LENGTH "${json}" ${i} terms)
+    string(APPEND terms "${count} terms\n")
+endforeach()
+set(expected
+    "m plain OFF 1, n plain OFF 2, unknown(work) unknown OFF 1, 2 terms\n"
+    "count(v) count OFF 1, count(v) count ON 1, 1 terms\n"
+    "1 terms\n"
+)
+list(JOIN expected "" expected)
+if(NOT terms STREQUAL expected)
+    message(FATAL_ERROR "terms are:\n${terms}expected:\n${expected}")
+endif()

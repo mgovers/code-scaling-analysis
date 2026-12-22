@@ -72,6 +72,23 @@ std::string jsonEscape(std::string const &s) {
     return o;
 }
 
+// The terms in `O(...)`: a list of terms, each of which is a list of factors. A constant is one term without factors.
+std::string jsonTerms(csa::Poly const &cost) {
+    std::string terms;
+    for (auto const &term : csa::leadingTerms(cost)) {
+        std::string factors;
+        for (auto const &[symbol, exponent] : term) {
+            factors += factors.empty() ? "{" : ", {";
+            factors += "\"symbol\": \"" + jsonEscape(symbol.withoutLogarithm().text()) + "\"";
+            factors += ", \"kind\": \"" + std::string(csa::kindName(symbol.kind())) + "\"";
+            factors += std::string(", \"log\": ") + (symbol.isLog() ? "true" : "false");
+            factors += ", \"exponent\": " + std::to_string(exponent) + "}";
+        }
+        terms += (terms.empty() ? "[" : ", [") + factors + "]";
+    }
+    return "[" + terms + "]";
+}
+
 std::string jsonList(auto const &strings) {
     std::string o = "[";
     for (auto const &s : strings)
@@ -146,10 +163,14 @@ int main(int argc, char const **argv) {
                          << "\", \"big_o\": \"" << jsonEscape(bigO(r.cost)) << "\", \"class\": \""
                          << complexityClass(r.cost) << "\", \"recursive\": " << (r.recursive ? "true" : "false")
                          << ", \"incomplete\": " << (r.isIncomplete() ? "true" : "false")
-                         << ", \"unknown\": " << jsonList(csa::placeholders(r.cost)) << ", \"not_counted\": "
-                         << jsonList(r.notCounted)
-                         // of the whole run, because a file with errors may have no entry of its own
-                         << ", \"compile_errors\": " << (compileErrors.empty() ? "false" : "true") << "}"
+                         << ", \"unknown\": " << jsonList(csa::placeholders(r.cost))
+                         << ", \"not_counted\": " << jsonList(r.notCounted) << ", \"source\": \""
+                         << jsonEscape(r.source) << "\", \"parameters\": \"" << jsonEscape(r.parameters)
+                         << "\", \"terms\": "
+                         << jsonTerms(r.cost)
+                         // of the whole run, because a file with a problem may have no entry of its own
+                         << ", \"all_code_analyzed\": "
+                         << (notAnalyzed.empty() && compileErrors.empty() ? "true" : "false") << "}"
                          << (i + 1 < results.size() ? "," : "") << "\n";
         }
         llvm::outs() << "]\n";

@@ -54,6 +54,7 @@ module;
 export module csa.analysis;
 
 import csa.polynomial;
+import csa.symbols;
 import csa.summary;
 import csa.calls;
 import csa.cost;
@@ -79,6 +80,8 @@ export struct Options {
 
 export struct Result {
     std::string name;
+    std::string source;     // the name as in the source code: the same for all instances of a template
+    std::string parameters; // their types
     std::string file;
     unsigned line;
     Poly cost;
@@ -168,6 +171,8 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
             }
             os << ">";
         }
+        r.source = sourceName(fd);
+        r.parameters = parameterTypes(fd, ctx_.getPrintingPolicy());
         r.file = sm.getFilename(fd->getLocation()).str();
         r.line = sm.getPresumedLineNumber(fd->getLocation());
         auto const &summary = an_.analyze(fd);
@@ -219,8 +224,10 @@ class Action : public ASTFrontendAction {
         return std::make_unique<Consumer>(opts_, results_, analyzed_);
     }
     void EndSourceFileAction() override {
-        // not for a warning that `-Werror` makes an error: that leaves nothing out
-        hasErrors_ |= getCompilerInstance().getDiagnostics().hasUncompilableErrorOccurred();
+        // Not for a warning that `-Werror` makes an error: that leaves nothing out. But if a warning is fatal, Clang
+        // drops all errors after it without a trace, and stops instantiating templates.
+        auto const &diagnostics = getCompilerInstance().getDiagnostics();
+        hasErrors_ |= diagnostics.hasUncompilableErrorOccurred() || diagnostics.hasFatalErrorOccurred();
     }
 
   private:
@@ -301,7 +308,8 @@ export Analysis analyze(tooling::CompilationDatabase const &compilations, std::v
         tool.appendArgumentsAdjuster(
             preferCxx); // after the filter, which it does not need: it adds nothing of the database
         tool.appendArgumentsAdjuster(tooling::getInsertArgumentAdjuster(
-            {"-fsyntax-only", "-resource-dir", CSA_CLANG_RESOURCE_DIR, "-ferror-limit=0"},
+            // no error may stop the rest, see Action::EndSourceFileAction
+            {"-fsyntax-only", "-resource-dir", CSA_CLANG_RESOURCE_DIR, "-ferror-limit=0", "-Wno-fatal-errors"},
             tooling::ArgumentInsertPosition::END));
         if (hideDiagnostics)
             tool.setDiagnosticConsumer(&ignore);
