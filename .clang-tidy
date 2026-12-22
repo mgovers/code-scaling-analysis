@@ -20,10 +20,9 @@
 #   cppcoreguidelines-special-member-functions)
 #
 # Not yet: existing code has findings. Turn each on together with the fix:
-#   cppcoreguidelines-slicing, modernize-avoid-c-arrays, modernize-use-string-view,
-#   performance-inefficient-string-concatenation, performance-no-automatic-move,
-#   performance-prefer-single-char-overloads (and its old name performance-faster-string-find),
-#   performance-unnecessary-value-param, performance-use-std-move
+#   modernize-avoid-c-arrays, modernize-use-string-view, performance-inefficient-string-concatenation,
+#   performance-no-automatic-move, performance-prefer-single-char-overloads (and its old name
+#   performance-faster-string-find), performance-unnecessary-value-param, performance-use-std-move
 
 Checks: >
   -*,
@@ -57,6 +56,7 @@ Checks: >
   cppcoreguidelines-prefer-member-initializer,
   cppcoreguidelines-pro-type-member-init,
   cppcoreguidelines-rvalue-reference-param-not-moved,
+  cppcoreguidelines-slicing,
   cppcoreguidelines-virtual-class-destructor,
   misc-misplaced-const,
   misc-non-copyable-objects,

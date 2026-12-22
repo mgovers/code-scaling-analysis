@@ -126,7 +126,7 @@ int run(int argc, char const **argv) {
         llvm::errs() << parser.takeError();
         return 2;
     }
-    csa::Options options{.pathFilter = pathFilter,
+    csa::Options options{.pathFilter = pathFilter.getValue(),
                          .partitioned = {partitioned.begin(), partitioned.end()},
                          .bounds = {},
                          .trustCompileFlags = trustCompileFlags || typedFlags};
