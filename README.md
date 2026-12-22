@@ -19,8 +19,8 @@ uv sync
 uv run pre-commit install
 ```
 
-Building needs an LLVM/Clang installation with development files, with its `clang++` on the `PATH`. The preset builds with
-that, also when the default compiler of the system is another one, such as GCC:
+Building needs an LLVM/Clang installation with development files, with its `clang++` on the `PATH`. The preset builds
+with that, also when the default compiler of the system is another one, such as GCC:
 
 ```bash
 uv run cmake --preset default
@@ -29,11 +29,13 @@ uv run cmake --build --preset default --target analyze_cases
 tmp/build/src/complexity/csa-complexity --json file.cpp -- -std=c++23 -Iinclude
 ```
 
-If CMake finds the wrong LLVM, add `-DLLVM_DIR=$(llvm-config --cmakedir) -DClang_DIR=$(llvm-config --libdir)/cmake/clang`.
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how to change the tool, and [SECURITY.md](SECURITY.md) for which input it trusts.
+If CMake finds the wrong LLVM, add `-DLLVM_DIR=$(llvm-config --cmakedir) -DClang_DIR=$(llvm-config
+--libdir)/cmake/clang`. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to change the tool, and
+[SECURITY.md](SECURITY.md) for which input it trusts.
 
 The exit status is 0 if every source file was analyzed, also if it has compile errors; 1 if a file was not analyzed, for
-example because it, or the directory of its compile command, does not exist (stderr names it, the other files are still reported); and 2 for invalid options.
+example because it, or the directory of its compile command, does not exist (stderr names it, the other files are still
+reported); and 2 for invalid options.
 
 ### Compiler flags
 
@@ -41,25 +43,26 @@ The tool parses the code with the compiler flags after `--`. Without `--`, it ta
 `compile_commands.json` or `compile_flags.txt` in the directory given with `-p`, or else in the directory of the source
 file or one of its parents.
 
-- **Flags from such a database are filtered.** It belongs to the analyzed code, and some flags make Clang run a program or
-  overwrite a file. Only flags that affect parsing are passed on: include paths, macros, the language standard and
+- **Flags from such a database are filtered.** It belongs to the analyzed code, and some flags make Clang run a program
+  or overwrite a file. Only flags that affect parsing are passed on: include paths, macros, the language standard and
   dialect, sanitizers, the target and its features, the choice of standard library, and warnings. The tool ignores all
-  others, and names those that could matter on stderr (not `-c`, `-o`, `-g` and the like). The list is in `src/complexity/flags.cppm`. The compiler
-  that the database names is not used either, but the Clang that the tool was built with; if that finds the wrong
-  standard library, name one with `--gcc-toolchain=` or `--sysroot=`.
-- **`--trust-compile-flags` passes on all of them.** Only use it for code that you would also build. It is needed for code
-  that imports C++20 modules, because the compiled modules (`-fmodule-file=`) are binary files that Clang trusts.
-- **Flags after `--` are all passed on.** You typed them, like the command itself. Do not copy them from code that you do
-  not trust. If they do not compile anything, such as `-E`, the tool stops with exit status 2. Flags given
-  with `--extra-arg` are added to the database, and are filtered with it.
+  others, and names those that could matter on stderr (not `-c`, `-o`, `-g` and the like). The list is in
+  `src/complexity/flags.cppm`. The compiler that the database names is not used either, but the Clang that the tool was
+  built with; if that finds the wrong standard library, name one with `--gcc-toolchain=` or `--sysroot=`.
+- **`--trust-compile-flags` passes on all of them.** Only use it for code that you would also build. It is needed for
+  code that imports C++20 modules, because the compiled modules (`-fmodule-file=`) are binary files that Clang trusts.
+- **Flags after `--` are all passed on.** You typed them, like the command itself. Do not copy them from code that you
+  do not trust. If they do not compile anything, such as `-E`, the tool stops with exit status 2. Flags given with
+  `--extra-arg` are added to the database, and are filtered with it.
 
-Files are read as C++, also headers named `.h` and files with an unknown extension. Read as C are only `.c` files, files of
-which the flags say so with `-x c`, and headers that are not in the database and get the flags of a similar `.c` file.
+Files are read as C++, also headers named `.h` and files with an unknown extension. Read as C are only `.c` files, files
+of which the flags say so with `-x c`, and headers that are not in the database and get the flags of a similar `.c`
+file.
 
 ### Partitions (sparse structures)
 
-Nested loops over a sparse representation are linear, not quadratic: summed over the rows, every element is visited once.
-The analysis decodes this from the code:
+Nested loops over a sparse representation are linear, not quadratic: summed over the rows, every element is visited
+once. The analysis decodes this from the code:
 
 - a loop whose bound or range uses an enclosing loop variable (`for (k = indptr[g]; k < indptr[g + 1]; ++k)` inside a
   loop over `g`, or `for (x : group)` inside `for (group : groups)`) walks a partition, and costs `total(...)` over the
@@ -81,10 +84,12 @@ treated as walking a partition. See `tests/cases/partitioned`, `hinted` and `unh
 
 Symbols are printed from the code: `count(X)` is the length of a range `X`, `total(X)` and `max(X)` the sum and maximum
 of the parts of a partition (see above), `iter@N` the unknown iteration count of the loop on line `N`, `log(...)` a
-logarithm. `unknown(f)` is what a call of `f` costs, see [below](#what-is-not-known). `depth(f)` is how deep the recursion of `f` goes, which the analysis does not derive; `(recursive)` after the
-class (`"recursive": true` in JSON) marks the recursive function itself, and not always its callers. Take these results as a
-lower bound: the cost of one call is added to `depth(f)`, not multiplied by it, and a function that calls itself more than
-once per level, which can be exponential in its depth, gets the same `depth(f)`.
+logarithm. `unknown(f)` is what a call of `f` costs, see [below](#what-is-not-known).
+
+`depth(f)` is how deep the recursion of `f` goes, which the analysis does not derive; `(recursive)` after the class
+(`"recursive": true` in JSON) marks the recursive function itself, and not always its callers. Take these results as a
+lower bound: the cost of one call is added to `depth(f)`, not multiplied by it, and a function that calls itself more
+than once per level, which can be exponential in its depth, gets the same `depth(f)`.
 
 Symbols are shortened so generic code stays readable: contents of brackets become `...`, casts are dropped
 (`static_cast<int>(n)` is `n`), a CRTP downcast of `this` (`*static_cast<Derived const *>(this)`) is named after the
@@ -97,33 +102,53 @@ is, because which of the two is larger depends on the input.
 
 ### What is not known
 
-A result shows what the analysis could not work out, instead of counting it as constant:
+A result shows most of what the analysis could not work out, instead of counting it as constant. The exceptions are at
+the end of this section.
 
-- **`unknown(f)`** is the cost of one call of `f`, if its body is not visible and it is not known to be constant: a function
-  that is only declared, a function pointer or `std::function` (named after the variable, `unknown(apply::callback)`), a
-  virtual function without a visible overrider, or a callable that an algorithm or the library calls. Constructors,
-  destructors and operators count as well. It stands for the most expensive of all calls to functions of that name, so
-  `O(n*unknown(f))` is a bound, however much the calls differ. If the body of a constructor or of a named callable is
-  visible, but its cost depends on a size, it is unknown too: what that size is for the caller is not worked out yet.
-- **`iter@N`** is a loop without a size that can be derived.
-- **Library functions that are left out.** The bodies of functions in system headers, such as the standard library, are not
-  analyzed. Some algorithms are modelled, and a list in `src/complexity/library.cppm` has the functions that are known to be
-  constant. Any other one, such as copying a vector, is left out of the cost, and listed separately. So are operations that
-  depend on the parameters of a template that is not instantiated, and expressions with compile errors.
+- **`unknown(f)`** is the cost of one call of `f`, if its body is not visible and it is not known to be constant: a
+  function that is only declared, a function pointer or `std::function` (named after the variable,
+  `unknown(apply::callback)`), a virtual function without a visible overrider, or a callable that an algorithm or the
+  library calls. Constructors, destructors and operators count as well. It stands for the most expensive of all calls to
+  functions of that name, so `O(n*unknown(f))` is a bound, however much the calls differ. If the body of a constructor
+  or of a named callable is visible, but its cost depends on a size, it is unknown too: what that size is for the caller
+  is not worked out yet.
+- **`iter@N`** is a loop without a size that can be derived. What a loop compares its variable with is taken as its size
+  only if every iteration moves the variable towards it, from a start that is not beyond it: a loop that counts up
+  (`i < n`, `n > i`, `num_iter++ == max_iter`), or an iterator that goes to the end of its container. Loops that count
+  down, multiply or divide their variable, follow a list, or repeat a search have no size yet.
+- **Library functions that are left out.** The bodies of functions in system headers, such as the standard library, are
+  not analyzed. Some algorithms are modelled, and a list in `src/complexity/library.cppm` has the functions that are
+  known to be constant. Any other one, such as copying a vector, is left out of the cost, and listed separately. So are
+  operations that depend on the parameters of a template that is not instantiated, and expressions with compile errors.
 
-Fill in an unknown with a [hint](#bounds-in-graph-terms), spelled as the result prints it: `--bound 'unknown(lib::solve)=n^2'`.
+Fill in an unknown with a [hint](#bounds-in-graph-terms), spelled as the result prints it: `--bound
+'unknown(lib::solve)=n^2'`.
 
-A result with any of these is marked `(incomplete)`, and so is one with a recursion. The text output names the first few
-library functions under `not counted`. In JSON, `"incomplete"` is true or false, `"unknown"` lists the symbols that stand for
-something unknown, and `"not_counted"` everything that is left out.
+A result with any of these is incomplete, and so is one with a recursion. The text output then says `at least` before
+the class, and names the first few library functions under `not counted`. In JSON, `"incomplete"` is true or false,
+`"unknown"` lists the symbols that stand for something unknown, and `"not_counted"` everything that is left out.
 
-- **The class of an incomplete result is that of the known part:** `O(n*unknown(f))` is `linear`, as if `f` were constant, and
-  `O(iter@5)` is `constant`. The function itself can be in a higher class. Do not use the class without `incomplete`.
-- **A result that is not incomplete is meant as an upper bound** on how the cost grows, given the hints and with these limits:
-  allocating memory, taking a lock and adding to the end of a vector count as constant; an overrider in another source file
-  is not seen if there is one in this file; code that the compiler rejected can be missing altogether; and hints are not
-  checked. The size of a loop also has known gaps that do not show: a loop that counts down to a constant counts as constant,
-  and one that is written the other way around (`n > i`) gets the size `i`. See the `XFAIL` lines in `tests/cases`.
+The class of an incomplete result is that of the known part: `O(n*unknown(f))` is `at least linear`, as if `f` were
+constant, and `O(iter@5)` is `at least constant`. The function itself can be in a higher class. In JSON, `"class"` is
+only the name, so do not use it without `"incomplete"`.
+
+A result that is not incomplete is meant as an upper bound on how the cost grows, given the hints, which are not
+checked. These are choices:
+
+- Allocating memory, taking a lock and adding to the end of a vector count as constant.
+- Destroying a parameter that is passed by value belongs to the caller, and is not in the cost of the function itself.
+- The start of a loop is taken as not negative, unless the function shows that it can be.
+- The size of a loop is what it is at the start. If the loop itself visibly makes it larger, the loop is `iter@N`.
+
+And these are known gaps, which do not show in the result:
+
+- An overrider in another source file is not seen if there is one in this file.
+- A loop does not notice that a function that it calls makes a container or a bound larger.
+- Code that the compiler rejected can be missing altogether.
+- The cost of an own `get` for structured bindings, of catching an exception by value, of functions that a `cleanup`
+  attribute names, and of constructing an array with a variable length (a compiler extension) is not counted.
+
+The `XFAIL` lines in `tests/cases` have more, with the right answers.
 
 ### Bounds in graph terms
 
@@ -175,15 +200,15 @@ pivot actually costs. The hint therefore replaces the product as a whole, with t
 ```
 
 The `n_cycle^2` in the factorization bound is an assumption about how much the meshed part fills in, not a bound.
-Factorization costs `n` plus the sum over the pivots of (blocks right of the pivot)^2. Here `n_cycle` counts the nodes on
-cycles and on the paths from the source to them. Measured with power-grid-model's own ordering on synthetic graphs:
+Factorization costs `n` plus the sum over the pivots of (blocks right of the pivot)^2. Here `n_cycle` counts the nodes
+on cycles and on the paths from the source to them. Measured with power-grid-model's own ordering on synthetic graphs:
 
 - radial grids, rings, ladders and a feeder with a fixed-size mesh are linear;
 - growing 2D meshes are about `n^1.7`, sparse planar graphs about `n^1.6`;
 - random 3-regular and complete graphs, which need long-range connections everywhere, are cubic.
 
-So a sparse matrix alone does not rule out `n_cycle^3`; hint `n_tree + n_cycle^3` for a worst case. Either way, the result is linear in the radial part. That
-follows from the tree argument above, not from the tool.
+So a sparse matrix alone does not rule out `n_cycle^3`; hint `n_tree + n_cycle^3` for a worst case. Either way, the
+result is linear in the radial part. That follows from the tree argument above, not from the tool.
 
 On power-grid-model itself, the same kind of hints rename the solver's symbols, for example
 `--bound 'total(row_indptr_[...])=nnz' --bound 'size_=n_tree + n_cycle'`. Spell each pattern as that run prints it.
@@ -191,16 +216,17 @@ On power-grid-model itself, the same kind of hints rename the solver's symbols, 
 ## Tests
 
 Test cases live in `tests/cases/<name>/<name>.cpp`. Each carries `// CHECK: <function> O(...)` expectations that are
-verified by `ctest` (`tests/test_cases.cpp`, doctest); cases may deliberately not compile. `tests/test_polynomial.cpp` unit tests
-the polynomial module.
+verified by `ctest` (`tests/test_cases.cpp`, doctest); cases may deliberately not compile. `tests/test_polynomial.cpp`
+unit tests the polynomial module.
 
 A known gap is written down as `// XFAIL: <function> O(...)`: the correct answer, which the analysis does not give yet.
 The test fails as soon as it does, so that the fix turns the line into a `CHECK`. `absent` instead of `O(...)` expects
 that the function is not reported; in every other case a function that is not reported is a failure. An expectation must
 hold for every overload and template instantiation of the function; when instantiations differ, name one as the results
-do (`f<int>`). `complete` or `incomplete` after `O(...)` expects that the result is marked as such. `CHECK:` or `XFAIL:` anywhere else in the files of a case is an error, so that no expectation is skipped
-silently. A new directory in `tests/cases` is picked up by itself. A case that needs several source files names the
-others with `// OPTION: source=<file>`.
+do (`f<int>`). `complete` or `incomplete` after `O(...)` expects that the result is marked as such. `CHECK:` or `XFAIL:`
+anywhere else in the files of a case is an error, so that no expectation is skipped silently. A new directory in
+`tests/cases` is picked up by itself. A case that needs several source files names the others with `// OPTION:
+source=<file>`.
 
 ```bash
 uv run ctest --preset default
