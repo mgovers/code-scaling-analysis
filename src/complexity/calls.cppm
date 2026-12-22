@@ -388,6 +388,7 @@ export class CallAnalyzer {
             return Poly::symbol(size.withName(size.name().withRoot(symbols_.name(value))));
         }
         bool known = true;
+        auto const *current = loops_.signs().setFunction(callee);
         Poly const result = sizeOfValue(
             value, ctx_,
             [&](Range const &range) {
@@ -395,6 +396,7 @@ export class CallAnalyzer {
                 return Poly::symbol(Symbol{range.kind, symbols_.name(range.what)});
             },
             loops_.signs(), loops_.signs().isNegated(variable));
+        loops_.signs().setFunction(current);
         return known ? std::optional(result) : std::nullopt;
     }
 
