@@ -6,16 +6,18 @@
 // adaptors are called in templates that are never instantiated, where they are matched by name.
 //
 // a chain of operators on a user type: 41 operands, so doubling the work per operator would never finish
-// CHECK: ex::all_flags O(1)
+// the operator itself is only declared
+// CHECK: ex::all_flags O(unknown(ex::operator|))
 // the operands are ordinary expressions: each of them contributes its cost
-// CHECK: ex::operand_calls O(count(a) + count(b))
+// CHECK: ex::operand_calls O(count(a) + count(b) + unknown(ex::operator|))
 //
 // one pass over v for each of the two adaptors
 // CHECK: ex::doubled O(count(v) + count(v | transform(...)))
-// a search in w for every element of v: the search is about its own range, not about the one on the left
-// CHECK: ex::search_per_element O(count(v)*count(w))
+// a search in w for every element of v: the search is about its own range, not about the one on the left. What `begin`
+// and `end` of a template parameter cost is not known.
+// CHECK: ex::search_per_element O(count(v)*count(w) + count(v)*unknown(begin) + count(v)*unknown(end))
 // a function called on the right-hand side does not work on the range on the left
-// CHECK: ex::call_on_the_right O(count(w))
+// CHECK: ex::call_on_the_right O(count(w) + unknown(ex::operator|))
 
 #include <algorithm>
 #include <vector>

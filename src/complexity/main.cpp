@@ -12,7 +12,10 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
+#include <ranges>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -69,6 +72,22 @@ std::string jsonEscape(std::string const &s) {
     return o;
 }
 
+std::string jsonList(auto const &strings) {
+    std::string o = "[";
+    for (auto const &s : strings)
+        o += (o.size() > 1 ? ", \"" : "\"") + jsonEscape(s) + "\"";
+    return o + "]";
+}
+
+// the first few names; the JSON output has all of them
+std::string shortList(std::set<std::string> const &names) {
+    std::size_t const shown = names.size() > 4 ? 3 : names.size();
+    std::string o;
+    for (auto const &name : names | std::views::take(shown))
+        o += (o.empty() ? "" : ", ") + name;
+    return shown < names.size() ? o + " and " + std::to_string(names.size() - shown) + " more" : o;
+}
+
 } // namespace
 
 int main(int argc, char const **argv) {
@@ -123,15 +142,21 @@ int main(int argc, char const **argv) {
             llvm::outs() << "  {\"function\": \"" << jsonEscape(r.name) << "\", \"file\": \"" << jsonEscape(r.file)
                          << "\", \"line\": " << r.line << ", \"cost\": \"" << jsonEscape(toString(r.cost))
                          << "\", \"big_o\": \"" << jsonEscape(bigO(r.cost)) << "\", \"class\": \""
-                         << complexityClass(r.cost) << "\", \"recursive\": " << (r.recursive ? "true" : "false") << "}"
+                         << complexityClass(r.cost) << "\", \"recursive\": " << (r.recursive ? "true" : "false")
+                         << ", \"incomplete\": " << (r.isIncomplete() ? "true" : "false")
+                         << ", \"unknown\": " << jsonList(csa::placeholders(r.cost))
+                         << ", \"not_counted\": " << jsonList(r.notCounted) << "}"
                          << (i + 1 < results.size() ? "," : "") << "\n";
         }
         llvm::outs() << "]\n";
     } else {
-        for (auto const &r : results)
+        for (auto const &r : results) {
             llvm::outs() << r.file << ":" << r.line << ": " << r.name << "\n    cost  = " << toString(r.cost)
                          << "\n    class = " << complexityClass(r.cost) << " " << bigO(r.cost)
-                         << (r.recursive ? " (recursive)" : "") << "\n";
+                         << (r.recursive ? " (recursive)" : "") << (r.isIncomplete() ? " (incomplete)" : "") << "\n";
+            if (!r.notCounted.empty())
+                llvm::outs() << "    not counted = " << shortList(r.notCounted) << "\n";
+        }
     }
     return notAnalyzed.empty() ? 0 : 1;
 }

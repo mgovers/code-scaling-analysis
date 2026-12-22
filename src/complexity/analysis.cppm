@@ -9,7 +9,8 @@
 //  - a loop multiplies the cost of its body by a size symbol (e.g. count(values) for a range-for)
 //  - a call to a function defined in the translation unit adds the (symbolic) cost of that function
 //  - a call to a known standard algorithm / range adaptor is linear (sort: n log n) in its range
-//  - other calls are constant
+//  - a call that is known to be constant is (see csa.library); any other is `unknown(<function>)`
+//  - the cost of other library functions is left out, and the result says so
 //  - branches are summed (upper bound)
 // Modules, each building on the ones before it:
 //  - csa.polynomial: symbolic polynomials
@@ -17,6 +18,7 @@
 //  - csa.ranges: what a range or loop bound is about
 //  - csa.loops: how often loops run
 //  - csa.summary: what is known about a function
+//  - csa.library: which library functions are constant
 //  - csa.calls: what calls cost
 //  - csa.cost: the recursion over statements and functions
 //  - csa.flags: which compiler flags are passed on
@@ -79,6 +81,14 @@ export struct Result {
     unsigned line;
     Poly cost;
     bool recursive = false;
+    // The library functions, or descriptions in parentheses, that are not in `cost`, although they may not be constant.
+    std::set<std::string> notCounted = {};
+
+    // Whether the function can cost more than `cost` says: if something in it stands for what is not known, or is left
+    // out. A recursion only counts one level.
+    bool isIncomplete() const {
+        return recursive || !notCounted.empty() || !placeholders(cost).empty() || cost.dependsOn(SizeKind::depth);
+    }
 };
 
 export struct Analysis {
@@ -89,16 +99,23 @@ export struct Analysis {
 
 namespace {
 
-// all overriders (with a body) of every virtual method in the translation unit, found through every base they override
+// all overriders of every virtual method in the translation unit, found through every base they override
 class OverriderCollector : public RecursiveASTVisitor<OverriderCollector> {
   public:
     Overriders overriders;
 
     bool shouldVisitTemplateInstantiations() const { return true; }
 
-    bool VisitCXXMethodDecl(CXXMethodDecl *method) {
-        if (!method->isThisDeclarationADefinition() || !method->isVirtual())
-            return true;
+    bool VisitCXXRecordDecl(CXXRecordDecl *record) {
+        if (record->isThisDeclarationADefinition())
+            for (auto const *method : record->methods()) // also a destructor that is not written
+                if (method->isVirtual() && !method->isPureVirtual())
+                    add(method);
+        return true;
+    }
+
+  private:
+    void add(CXXMethodDecl const *method) {
         std::set<CXXMethodDecl const *> seen;
         auto addBases = [&](this auto &&self, CXXMethodDecl const *m) -> void {
             for (auto const *base : m->overridden_methods())
@@ -108,7 +125,6 @@ class OverriderCollector : public RecursiveASTVisitor<OverriderCollector> {
                 }
         };
         addBases(method);
-        return true;
     }
 };
 
@@ -147,6 +163,7 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
         auto const &summary = an_.analyze(fd);
         r.cost = summary.cost.anonymous();
         r.recursive = summary.recursive;
+        r.notCounted = summary.notCounted;
         for (auto const &[pattern, bound] : opts_.bounds)
             r.cost = r.cost.rewrite(pattern, bound);
         results_.push_back(std::move(r));

@@ -14,6 +14,9 @@
 // name them as the results do: `f<int>`. `@<line>` in a symbol is normalized to `@N`. Terms and factors of an expected
 // `O(...)` may be written in any order.
 //
+// After `O(...)`, `complete` expects that the result covers everything that the function does, and `incomplete` that it
+// says it does not (see csa::Result::isIncomplete).
+//
 // `// OPTION: partitioned=<substring>` passes a partition hint to the analysis, `// OPTION:
 // bound=<pattern>=<expression>` a bound hint (in order, like `--bound`), and `// OPTION: source=<file>` analyzes
 // another file of the case directory together with the main one. Functions without an expectation line are ignored. The
@@ -44,6 +47,7 @@ struct Expectation {
     std::string function;
     std::optional<std::string> bigO; // empty: the function must not be reported
     bool xfail = false;
+    std::optional<bool> incomplete = std::nullopt; // if it matters
 };
 
 // the form in which csa::bigO prints `bigO`, so that the order of terms and factors in a test case does not matter
@@ -55,13 +59,15 @@ std::string canonical(std::string const &bigO) {
 
 // the expectation on a source line, if it is one
 std::optional<Expectation> parseExpectation(std::string const &line) {
-    static std::regex const expectation{R"(^// (CHECK|XFAIL): (.+?) (O\(.*\)|absent)\s*$)"};
+    static std::regex const expectation{R"(^// (CHECK|XFAIL): (.+?) (O\(.*\)|absent)( complete| incomplete)?\s*$)"};
     std::smatch m;
     if (!std::regex_match(line, m, expectation))
         return std::nullopt;
     Expectation result{.function = m[2], .bigO = std::nullopt, .xfail = m[1] == "XFAIL"};
     if (m[3] != "absent")
         result.bigO = canonical(m[3]);
+    if (m[4].matched)
+        result.incomplete = m[4] == " incomplete";
     return result;
 }
 
@@ -73,6 +79,8 @@ std::optional<std::string> verify(Expectation const &expected, std::vector<csa::
     for (auto const &r : results)
         if (r.name == expected.function || r.name.starts_with(expected.function + "<")) {
             got.push_back(std::regex_replace(csa::bigO(r.cost), lineNumber, "@N"));
+            if (expected.incomplete)
+                got.back() += r.isIncomplete() ? " incomplete" : " complete";
             analyzed += (analyzed.empty() ? "" : ", ") + got.back();
             if (r.name != expected.function)
                 analyzed += " for " + r.name;
@@ -82,8 +90,10 @@ std::optional<std::string> verify(Expectation const &expected, std::vector<csa::
         return expected.function + " is not reported";
 
     // for every overload and instantiation: one right answer must not hide a wrong one, nor count as a closed gap
-    bool const met = std::ranges::all_of(got, [&](std::string const &g) { return g == expected.bigO; });
-    std::string const answer = expected.bigO.value_or("absent");
+    std::string answer = expected.bigO.value_or("absent");
+    if (expected.incomplete)
+        answer += *expected.incomplete ? " incomplete" : " complete";
+    bool const met = std::ranges::all_of(got, [&](std::string const &g) { return expected.bigO && g == answer; });
     if (expected.xfail) {
         if (met)
             return expected.function + " now gives " + answer + ": turn its XFAIL into a CHECK";
@@ -183,6 +193,10 @@ TEST_CASE("Expectation lines") {
     REQUIRE(absent.has_value());
     CHECK_FALSE(absent->bigO.has_value());
 
+    CHECK_FALSE(check->incomplete.has_value());
+    CHECK(parseExpectation("// CHECK: ex::f O(n) complete")->incomplete == false);
+    CHECK(parseExpectation("// CHECK: ex::f O(n) incomplete")->incomplete == true);
+
     CHECK_FALSE(parseExpectation("// an ordinary comment").has_value());
 
     // what a formatter can make of expectation lines must not pass unnoticed
@@ -216,6 +230,9 @@ TEST_CASE("Verification of expectations") {
     CHECK(failure("// XFAIL: ex::f O(m)") == "");
     CHECK(failure("// XFAIL: ex::f O(n)") == "ex::f now gives O(n): turn its XFAIL into a CHECK");
     CHECK(failure("// XFAIL: ex::g O(n)") == "ex::g is not reported");
+    CHECK(failure("// CHECK: ex::f O(n) complete") == "");
+    CHECK(failure("// CHECK: ex::f O(n) incomplete") ==
+          "ex::f: expected O(n) incomplete, analyzed O(n) complete for ex::f<int>");
     CHECK(failure("// CHECK: ex::g absent") == "");
     CHECK(failure("// CHECK: ex::f absent") == "ex::f: expected absent, analyzed O(n) for ex::f<int>");
     CHECK(failure("// XFAIL: ex::f absent") == "");

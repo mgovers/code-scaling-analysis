@@ -11,10 +11,12 @@ module;
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtCXX.h"
+#include "clang/Basic/SourceManager.h"
 #include "clang/UnifiedSymbolResolution/USRGeneration.h"
 #include "llvm/ADT/SmallString.h"
 
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,7 +37,7 @@ export class CostAnalyzer final : private CostEvaluator {
   public:
     // `partitioned`: see Options::partitioned; it has to outlive the analyzer
     CostAnalyzer(ASTContext const &ctx, std::vector<std::string> const &partitioned, Overriders overriders)
-        : symbols_(ctx), loops_(ctx, symbols_, partitioned),
+        : ctx_(ctx), symbols_(ctx), loops_(ctx, symbols_, partitioned),
           calls_(ctx, symbols_, loops_, std::move(overriders), *this) {}
     // the parts refer to each other
     CostAnalyzer(CostAnalyzer const &) = delete;
@@ -45,6 +47,7 @@ export class CostAnalyzer final : private CostEvaluator {
     FunctionSummary const &analyze(FunctionDecl const *fd) { return summary(fd); }
 
   private:
+    ASTContext const &ctx_;
     Symbols symbols_;
     LoopNest loops_;
     CallAnalyzer calls_;
@@ -54,10 +57,14 @@ export class CostAnalyzer final : private CostEvaluator {
     struct Visit {
         FunctionDecl const *function;
         bool recursive = false; // whether a call to a recursive function was found so far
+        std::set<std::string> notCounted = {};
+        // how often its code is repeated by jumping back; these loops can be anywhere, so they count for all of it
+        Poly jumps = Poly::constant(1);
     };
     std::vector<Visit> visits_;
 
     FunctionDecl const *currentFunction() const override { return visits_.back().function; }
+    void leaveOut(std::string what) override { visits_.back().notCounted.insert(std::move(what)); }
 
     FunctionSummary const &summary(FunctionDecl const *fd) override {
         auto const [it, isNew] = summaries_.try_emplace(fd->getCanonicalDecl());
@@ -76,14 +83,19 @@ export class CostAnalyzer final : private CostEvaluator {
             Poly cost = Poly::constant(1);
             if (def) {
                 auto const scope = loops_.enterFunction(def);
-                cost += this->cost(def->getBody());
+                cost += this->cost(def->getBody()) + calls_.memberCost(def);
+                if (def->isDependentContext())
+                    leaveOut(templateDependent);
             }
-            result.cost = std::move(cost);
+            result.cost = cost * visits_.back().jumps;
             result.recursive = visits_.back().recursive;
+            result.notCounted = std::move(visits_.back().notCounted);
             visits_.pop_back();
         }
-        if (result.recursive && !visits_.empty())
-            visits_.back().recursive = true;
+        if (!visits_.empty()) {
+            visits_.back().recursive = visits_.back().recursive || result.recursive;
+            visits_.back().notCounted.insert_range(result.notCounted);
+        }
         return result;
     }
 
@@ -102,24 +114,49 @@ export class CostAnalyzer final : private CostEvaluator {
         switch (s->getStmtClass()) {
         case Stmt::ForStmtClass: {
             auto const *f = cast<ForStmt>(s);
-            Poly loop = repeated(loops_.describe(f), {f->getCond(), f->getInc(), f->getBody()});
+            Poly loop = repeated(loops_.describe(f), {f->getCond(), f->getInc(), f->getBody()},
+                                 {f->getConditionVariableDeclStmt()});
             return cost(f->getInit()) + loop;
         }
         case Stmt::CXXForRangeStmtClass: {
             auto const *f = cast<CXXForRangeStmt>(s);
-            Poly loop = repeated(loops_.describe(f), {f->getBody()});
-            return cost(f->getRangeInit()) + loop;
+            // what the iterators do is not in the code, but it can be more than a constant
+            Poly loop = repeated(loops_.describe(f), {f->getBody()}, {f->getCond(), f->getInc(), f->getLoopVarStmt()});
+            Poly const hidden = cost(f->getInit()) + cost(f->getBeginStmt()) + cost(f->getEndStmt());
+            return cost(f->getRangeInit()) + loop + hidden.withoutConstant();
         }
         case Stmt::WhileStmtClass: {
             auto const *w = cast<WhileStmt>(s);
-            return repeated(loops_.describe(w), {w->getCond(), w->getBody()});
+            return repeated(loops_.describe(w), {w->getCond(), w->getBody()}, {w->getConditionVariableDeclStmt()});
         }
         case Stmt::DoStmtClass: {
             auto const *w = cast<DoStmt>(s);
             return repeated(loops_.describe(w), {w->getCond(), w->getBody()});
         }
-        case Stmt::LambdaExprClass: // body is accounted for where it is called
-            return {};
+        case Stmt::LambdaExprClass: { // body is accounted for where it is called
+            Poly captures;
+            for (auto const *init : cast<LambdaExpr>(s)->capture_inits())
+                captures += cost(init);
+            return captures.withoutConstant();
+        }
+        case Stmt::CXXDefaultArgExprClass:
+            return cost(cast<CXXDefaultArgExpr>(s)->getExpr()).withoutConstant();
+        case Stmt::CXXDefaultInitExprClass:
+            return cost(cast<CXXDefaultInitExpr>(s)->getExpr()).withoutConstant();
+        case Stmt::UnaryExprOrTypeTraitExprClass: // not evaluated
+        case Stmt::CXXNoexceptExprClass:
+        case Stmt::RequiresExprClass:
+        case Stmt::ConceptSpecializationExprClass:
+            return Poly::constant(1);
+        case Stmt::GotoStmtClass:
+        case Stmt::IndirectGotoStmtClass: {
+            auto const *jump = dyn_cast<GotoStmt>(s);
+            auto const &sources = ctx_.getSourceManager();
+            if (!jump || !jump->getLabel()->getStmt() ||
+                !sources.isBeforeInTranslationUnit(s->getBeginLoc(), jump->getLabel()->getStmt()->getBeginLoc()))
+                visits_.back().jumps = visits_.back().jumps * (Poly::constant(1) + loops_.placeholder(s));
+            break;
+        }
         case Stmt::BinaryOperatorClass:
         case Stmt::CompoundAssignOperatorClass:
         case Stmt::UnaryOperatorClass:
@@ -134,11 +171,18 @@ export class CostAnalyzer final : private CostEvaluator {
     }
 
     Poly repeated(Loop const &loop, std::vector<Stmt const *> const &parts) override {
+        return repeated(loop, parts, {});
+    }
+
+    // `hidden`: what each iteration does too, but of which a constant is not worth mentioning
+    Poly repeated(Loop const &loop, std::vector<Stmt const *> const &parts, std::vector<Stmt const *> const &hidden) {
         Poly body = Poly::constant(1);
         {
             auto const scope = loops_.enter(loop);
             for (auto const *part : parts)
                 body += cost(part);
+            for (auto const *part : hidden)
+                body += cost(part).withoutConstant();
         }
         return repeat(loop.iterations, loop.id, loop.partitionOf, body);
     }

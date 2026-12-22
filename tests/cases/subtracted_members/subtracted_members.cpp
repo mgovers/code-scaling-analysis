@@ -24,7 +24,7 @@
 //
 // What a function computes can be anything, and so can an unsigned difference that wraps around.
 //
-// CHECK: ex::minus_result O(hi + lo)
+// CHECK: ex::minus_result O(hi + lo + unknown(ex::lowest))
 // CHECK: ex::minus_difference_of_sizes O(n + offset)
 //
 // controls: what the function does not change, what only counts up, sizes, elements and distances

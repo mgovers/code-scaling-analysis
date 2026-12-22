@@ -33,12 +33,13 @@ import csa.changes;
 import csa.ranges;
 import csa.loops;
 import csa.summary;
+import csa.library;
 
 using namespace clang;
 
 namespace csa {
 
-// the overriders (with a body) of each virtual method, by the canonical declaration of the overridden method
+// the overriders of each virtual method, by the canonical declaration of the overridden method
 export using Overriders = std::map<CXXMethodDecl const *, std::vector<CXXMethodDecl const *>>;
 
 // The recursion a call takes part in: what its arguments and callee cost. Implemented by csa.cost, which imports this
@@ -51,10 +52,16 @@ export class CostEvaluator {
     virtual FunctionSummary const &summary(FunctionDecl const *fd) = 0;
     // the function whose body is being analyzed
     virtual FunctionDecl const *currentFunction() const = 0;
+    // The cost of the current function leaves out something that is not constant, as far as is known: the function
+    // `what` of a library, or a description in parentheses.
+    virtual void leaveOut(std::string what) = 0;
 
   protected:
     ~CostEvaluator() = default;
 };
+
+// In a function that depends on template parameters, operators, conversions and copies can call anything.
+export constexpr char const *templateDependent = "(operations on template parameters)";
 
 // The declaration of `fd` that has its body (for an instantiation without one: that of the template), or null. The
 // parameters that the body uses are those of this declaration.
@@ -135,6 +142,11 @@ const std::set<std::string> linearFreeCalls = {
     "unique",
     "unique_copy",
 };
+// These only call what they are given: they do not copy, compare or compute with elements themselves.
+const std::set<std::string> callsOnly = {
+    "for_each",    "any_of",       "all_of",           "none_of",  "find_if",
+    "find_if_not", "find_last_if", "find_last_if_not", "count_if", "is_partitioned",
+};
 // these are only linear if they are given a range: `min(v)`, but not `min(a, b)` or `min({a, b})`
 const std::set<std::string> linearRangeCalls = {"min", "max", "minmax"};
 const std::set<std::string> nlognCalls = {"sort", "stable_sort", "partial_sort", "nth_element"};
@@ -152,6 +164,10 @@ std::string calleeName(Expr const *call) {
     if (!callee)
         return {};
     callee = callee->IgnoreParenImpCasts();
+    if (isa<RecoveryExpr>(call) && isa<DeclRefExpr, MemberExpr>(callee) && !callee->isTypeDependent() &&
+        !callee->getType()->isFunctionType() && !callee->getType()->isPlaceholderType() &&
+        !callee->getType()->isFunctionPointerType() && !callee->getType()->isRecordType())
+        return {}; // an operand, as in `sum += undeclared`
     if (auto const *u = dyn_cast<UnresolvedLookupExpr>(callee))
         return u->getName().getAsString();
     if (auto const *d = dyn_cast<DeclRefExpr>(callee))
@@ -246,16 +262,58 @@ export class CallAnalyzer {
   public:
     CallAnalyzer(ASTContext const &ctx, Symbols &symbols, LoopNest &loops, Overriders overriders,
                  CostEvaluator &evaluator)
-        : ctx_(ctx), symbols_(symbols), loops_(loops), overriders_(std::move(overriders)), evaluator_(evaluator) {}
+        : ctx_(ctx), symbols_(symbols), loops_(loops), overriders_(std::move(overriders)), evaluator_(evaluator),
+          library_(ctx) {}
 
-    // The cost of `s` if it is a call, including its arguments and the function it calls. This is the only place that
-    // decides what counts as a call: anything else that runs a function (such as a constructor) belongs here too.
+    // The cost of `s` if it runs a function, including its arguments and the function it calls. This is the only place
+    // that decides what counts as a call. Only what looks like a call in the code adds a constant.
     std::optional<Poly> tryCost(Stmt const *s) {
         // a RecoveryExpr is a call that is unresolved because of errors, if it names a callee
         if (auto const *e = dyn_cast<Expr>(s);
             e && (isa<CallExpr>(e) || (isa<RecoveryExpr>(e) && !calleeName(e).empty())))
             return callCost(e, nullptr);
+        if (isa<RecoveryExpr>(s))
+            evaluator_.leaveOut("(code with errors)");
+        if (auto const *construct = dyn_cast<CXXConstructExpr>(s)) {
+            std::vector<Expr const *> const args{construct->arg_begin(), construct->arg_end()};
+            return costOf(args) + hiddenCallCost(construct->getConstructor(), args);
+        }
+        if (auto const *inherited = dyn_cast<CXXInheritedCtorInitExpr>(s))
+            return hiddenCallCost(inherited->getConstructor());
+        if (auto const *temporary = dyn_cast<CXXBindTemporaryExpr>(s))
+            return evaluator_.cost(temporary->getSubExpr()) + destructionCost(temporary->getType());
+        if (auto const *allocation = dyn_cast<CXXNewExpr>(s))
+            return newCost(allocation);
+        if (auto const *deletion = dyn_cast<CXXDeleteExpr>(s))
+            return deleteCost(deletion);
+        if (auto const *declaration = dyn_cast<DeclStmt>(s)) {
+            Poly result;
+            for (auto const *part : s->children())
+                result += evaluator_.cost(part);
+            for (auto const *decl : declaration->decls())
+                if (auto const *variable = dyn_cast<VarDecl>(decl); variable && variable->hasLocalStorage())
+                    result += destructionCost(variable->getType());
+            return result;
+        }
+        if (auto const *code = dyn_cast<AsmStmt>(s); code && !code->generateAsmString(ctx_).empty())
+            return unknownCall("asm", s);
         return std::nullopt;
+    }
+
+    // What runs before the body of a constructor, or after that of a destructor, besides constants.
+    Poly memberCost(FunctionDecl const *def) {
+        Poly result;
+        if (auto const *constructor = dyn_cast<CXXConstructorDecl>(def))
+            for (auto const *init : constructor->inits())
+                result += evaluator_.cost(init->getInit());
+        if (isa<CXXDestructorDecl>(def)) {
+            auto const *record = cast<CXXMethodDecl>(def)->getParent();
+            for (auto const *field : record->fields())
+                result += destructionCost(field->getType());
+            for (auto const &base : record->bases())
+                result += destructionCost(base.getType());
+        }
+        return result.withoutConstant();
     }
 
   private:
@@ -268,6 +326,7 @@ export class CallAnalyzer {
     LoopNest &loops_;
     Overriders overriders_;
     CostEvaluator &evaluator_;
+    Library library_;
     std::map<VarDecl const *, Expr const *> fixedValues_;                  // see csa::fixedValue
     std::map<QualType, std::set<FunctionDecl const *>, TypeOrder> makers_; // see makersIn
     std::map<Symbol, bool> changes_;                                       // see isChanged
@@ -303,6 +362,273 @@ export class CallAnalyzer {
         return (isLinear || nlognCalls.contains(name)) && !isNonStandard(call);
     }
 
+    // ---- what is not known ----
+
+    // The cost of a call to `name`, which is not known. `at` is where it is.
+    Poly unknownCall(std::string name, Stmt const *at) {
+        // it has to be readable as one name again, see Symbol::parse; `unknown(...)` is a function called `unknown`
+        std::string open;
+        bool readable = !name.empty() && name != "...";
+        for (char const c : name) {
+            if (c == '(' || c == '[' || c == '{')
+                open += c == '(' ? ')' : c == '[' ? ']' : '}';
+            else if (c == ')' || c == ']' || c == '}') {
+                readable = readable && !open.empty() && open.back() == c;
+                if (!open.empty())
+                    open.pop_back();
+            }
+        }
+        if (!readable || !open.empty())
+            name = "call@" + std::to_string(ctx_.getSourceManager().getPresumedLineNumber(at->getBeginLoc()));
+        return Poly::symbol(Symbol{SizeKind::unknown, {std::move(name)}});
+    }
+    Poly unknownCall(FunctionDecl const *fd) {
+        return Poly::symbol(Symbol{SizeKind::unknown, {qualifiedName(fd, ctx_)}});
+    }
+
+    // what to call the function that `callee` evaluates to: a variable, a member, or an expression
+    std::string describeCallee(Expr const *callee) const {
+        while (true) {
+            callee = callee->IgnoreParenCasts()->IgnoreImplicit();
+            auto const *unary = dyn_cast<UnaryOperator>(callee);
+            if (!unary || (unary->getOpcode() != UO_Deref && unary->getOpcode() != UO_AddrOf))
+                break;
+            callee = unary->getSubExpr();
+        }
+        if (auto const *pointer = dyn_cast<BinaryOperator>(callee); pointer && pointer->isPtrMemOp())
+            return describeCallee(pointer->getRHS()); // `(object.*function)()`
+        if (auto const *ref = dyn_cast<DeclRefExpr>(callee))
+            return qualifiedName(ref->getDecl(), ctx_);
+        if (auto const *member = dyn_cast<MemberExpr>(callee))
+            return qualifiedName(member->getMemberDecl(), ctx_);
+        return symbols_.print(callee);
+    }
+
+    // the name of `callee`, which `call` calls; that of the object for `std::ranges::sort(v)`
+    std::string nameOfCalled(Expr const *call, FunctionDecl const *callee) const {
+        if (auto const *op = dyn_cast<CXXOperatorCallExpr>(call); op && op->getOperator() == OO_Call)
+            if (auto const *ref = dyn_cast<DeclRefExpr>(op->getArg(0)->IgnoreParenImpCasts());
+                ref && isInStd(ref->getDecl()))
+                return qualifiedName(ref->getDecl(), ctx_);
+        return qualifiedName(callee, ctx_);
+    }
+
+    // whether `type` is something that can be called, and that whoever gets it may call
+    static bool isCallable(QualType type) {
+        type = type.getNonReferenceType().getCanonicalType();
+        if (type->isFunctionType() || type->isFunctionPointerType() || type->isMemberFunctionPointerType() ||
+            type->isBlockPointerType())
+            return true;
+        auto const *record = type->getAsCXXRecordDecl();
+        if (!record || !record->hasDefinition())
+            return false;
+        if (record->isLambda() || Library::isTypeErased(record))
+            return true;
+        auto &ctx = record->getASTContext();
+        return !isInStd(record) && hasMember(record, ctx.DeclarationNames.getCXXOperatorName(OO_Call)) &&
+               !hasMember(record, &ctx.Idents.get("begin")); // a matrix has elements at `m(row, column)`
+    }
+    static bool hasMember(CXXRecordDecl const *record, DeclarationName name) {
+        return !record->lookup(name).empty() || std::ranges::any_of(record->bases(), [&](CXXBaseSpecifier const &base) {
+            auto const *parent = base.getType()->getAsCXXRecordDecl();
+            return parent && parent->hasDefinition() && hasMember(parent->getDefinition(), name);
+        });
+    }
+
+    // The cost of the function `fd`, which has no body here that can be analyzed.
+    // `name`: what to call it, if not by its own name
+    Poly opaqueCallCost(FunctionDecl const *fd, std::vector<Expr const *> const &args, std::string name = {}) {
+        if (library_.isConstant(fd, args))
+            return {};
+        if (name.empty())
+            name = qualifiedName(fd, ctx_);
+        if (!definition(fd) || !library_.isSystem(fd))
+            return Poly::symbol(Symbol{SizeKind::unknown, {std::move(name)}});
+        // The library may call what it is given, which is not its own code: only a container just keeps it.
+        auto const *method = dyn_cast<CXXMethodDecl>(fd);
+        bool const isErased = method && Library::isTypeErased(method->getParent());
+        bool const hasObject = method && !method->isStatic() && method->isOverloadedOperator();
+        auto isKept = [&](Expr const *arg) {
+            if (hasObject && arg == args.front()) // what it is called on is one of the arguments of an operator
+                return true;
+            if (!method)
+                return Library::isMaker(fd);
+            if (!Library::isStorage(method->getParent()))
+                return false;
+            auto const element = elementType(ctx_.getCanonicalTagType(method->getParent()), ctx_);
+            return isa<CXXConstructorDecl>(method) || (!element.isNull() && isCallable(element)) ||
+                   method->getOverloadedOperator() == OO_Equal || !isCallable(arg->getType());
+        };
+        if ((isErased && method->getOverloadedOperator() == OO_Call) ||
+            std::ranges::any_of(args, [&](Expr const *arg) { return isCallable(arg->getType()) && !isKept(arg); }))
+            return Poly::symbol(Symbol{SizeKind::unknown, {std::move(name)}});
+        evaluator_.leaveOut(std::move(name));
+        return {};
+    }
+
+    // The cost of a function that is called without a call in the code that says what the sizes in its cost are, such
+    // as a constructor, or a function that an algorithm calls. If it depends on those, it is not known.
+    Poly hiddenCallCost(FunctionDecl const *fd, std::vector<Expr const *> const &args = {}) {
+        if (!definition(fd) || library_.isSystem(fd))
+            return opaqueCallCost(fd, args);
+        Poly result = evaluator_.summary(fd).cost.withoutConstant();
+        bool const isSelfContained = std::ranges::all_of(result.terms, [](auto const &term) {
+            return std::ranges::all_of(term.first,
+                                       [](auto const &factor) { return isPlaceholder(factor.first.kind()); });
+        });
+        return isSelfContained ? result : unknownCall(fd);
+    }
+
+    Poly destructionCost(QualType type) {
+        if (type->isDependentType() || type.isDestructedType() != QualType::DK_cxx_destructor)
+            return {};
+        auto const *record = type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+        auto const *destructor = record && record->hasDefinition() ? record->getDestructor() : nullptr;
+        return destructor ? hiddenCallCost(destructor) : Poly{};
+    }
+
+    // Only how many elements there are matters: making or destroying them one by one is not constant.
+    Poly newCost(CXXNewExpr const *allocation) {
+        Poly result;
+        for (auto const *part : allocation->children())
+            if (part)
+                result += evaluator_.cost(part);
+        if (auto const *function = allocation->getOperatorNew())
+            result += hiddenCallCost(function);
+        if (!allocation->isArray())
+            return result;
+        auto const size = allocation->getArraySize();
+        auto const *construct = dyn_cast_or_null<CXXConstructExpr>(allocation->getInitializer());
+        bool const isInitialized =
+            allocation->hasInitializer() && !(construct && construct->getConstructor()->isTrivial());
+        if (isInitialized && !(size && *size && constantSize(*size, ctx_)))
+            result += unknownCall(symbols_.print(allocation), allocation);
+        return result;
+    }
+
+    Poly deleteCost(CXXDeleteExpr const *deletion) {
+        Poly result = evaluator_.cost(deletion->getArgument());
+        if (auto const *function = deletion->getOperatorDelete())
+            result += hiddenCallCost(function);
+        QualType const type = deletion->getDestroyedType();
+        if (type.isNull() || type->isDependentType() || type.isDestructedType() == QualType::DK_none)
+            return result;
+        if (deletion->isArrayForm())
+            return result + unknownCall(symbols_.print(deletion), deletion);
+        result += destructionCost(type);
+        auto const *record = type->getAsCXXRecordDecl();
+        if (auto const *destructor = record ? record->getDestructor() : nullptr;
+            destructor && destructor->isVirtual() && !record->isEffectivelyFinal())
+            for (auto const *overrider : overridersOf(destructor))
+                result += hiddenCallCost(overrider);
+        return result;
+    }
+
+    std::vector<CXXMethodDecl const *> overridersOf(CXXMethodDecl const *method) const {
+        auto const it = overriders_.find(method->getCanonicalDecl());
+        return it == overriders_.end() ? std::vector<CXXMethodDecl const *>{} : it->second;
+    }
+
+    // whether `call` runs the overrider of the object that it is called on, which is not known
+    static bool isDispatched(Expr const *call, CXXMethodDecl const *method) {
+        auto const *callee = dyn_cast<MemberExpr>(cast<CallExpr>(call)->getCallee()->IgnoreParenImpCasts());
+        if (callee && callee->hasQualifier()) // `Base::run()`
+            return false;
+        Expr const *object = callee ? callee->getBase() : cast<CallExpr>(call)->getArg(0);
+        return !method->getDevirtualizedMethod(object, false);
+    }
+
+    // the cost of a call that does not tell which function it calls
+    Poly unresolvedCallCost(Expr const *call) {
+        auto const *ce = dyn_cast<CallExpr>(call);
+        if (!ce) // because of errors
+            return unknownCall(calleeName(call), call);
+        Expr const *callee = ce->getCallee()->IgnoreParenImpCasts();
+        if (isa<CXXPseudoDestructorExpr>(callee)) // of a number
+            return {};
+        if (isa<CXXOperatorCallExpr>(ce)) // of a type that is a template parameter: it says so for all of the function
+            return {};
+        std::vector<FunctionDecl const *> candidates;
+        auto add = [&](auto const &decls) {
+            for (NamedDecl const *decl : decls)
+                if (auto const *fd = dyn_cast<FunctionDecl>(
+                        decl->getUnderlyingDecl()->getAsFunction() ? decl->getUnderlyingDecl()->getAsFunction() : decl))
+                    candidates.push_back(fd);
+        };
+        if (auto const *lookup = dyn_cast<UnresolvedLookupExpr>(callee))
+            // more can be found by the types of the arguments, unless it says where to look
+            // or cannot be a function of the analyzed code (`__assert_fail`)
+            lookup->getQualifier() || calleeName(call).starts_with("__") ? add(lookup->decls()) : void();
+        else if (auto const *member = dyn_cast<UnresolvedMemberExpr>(callee))
+            add(member->decls());
+        else if (auto const *dependent = dyn_cast<CXXDependentScopeMemberExpr>(callee);
+                 dependent && !dependent->isImplicitAccess())
+            if (auto const *record = recordOf(dependent->getBaseType()); record && record->hasDefinition())
+                add(record->lookup(dependent->getMember()));
+        if (!candidates.empty() &&
+            std::ranges::all_of(candidates, [&](FunctionDecl const *fd) { return library_.isConstant(fd); }))
+            return {};
+        if (candidates.size() == 1)
+            return opaqueCallCost(candidates.front(), arguments(call));
+        std::string const name = calleeName(call);
+        return unknownCall(name.empty() || isa<DeclRefExpr, MemberExpr>(callee) ? describeCallee(callee) : name, call);
+    }
+
+    // What one call of the argument `arg` of an algorithm costs, besides a constant. Nothing if it is not a function
+    // of the analyzed code.
+    std::optional<Poly> callableCost(Expr const *arg) {
+        QualType const type = arg->getType().getNonReferenceType().getCanonicalType();
+        auto const *record = type->getAsCXXRecordDecl();
+        if (!isCallable(type) || Library::isOperatorObject(record))
+            return std::nullopt;
+        Expr const *e = withoutCopies(arg)->IgnoreParenCasts();
+        if (auto const *address = dyn_cast<UnaryOperator>(e); address && address->getOpcode() == UO_AddrOf)
+            e = address->getSubExpr()->IgnoreParenCasts();
+        if (auto const *ref = dyn_cast<DeclRefExpr>(e))
+            if (auto const *fd = dyn_cast<FunctionDecl>(ref->getDecl())) {
+                auto const *method = dyn_cast<CXXMethodDecl>(fd);
+                return method && method->isVirtual() ? unknownCall(fd) : hiddenCallCost(fd);
+            }
+        if (!record || Library::isTypeErased(record))
+            return unknownCall(describeCallee(e), e);
+        Poly result;
+        bool found = false;
+        auto addFunction = [&](FunctionDecl const *fd) {
+            found = true;
+            result += hiddenCallCost(fd);
+        };
+        for (auto const *member : record->lookup(ctx_.DeclarationNames.getCXXOperatorName(OO_Call)))
+            if (auto const *pattern = dyn_cast<FunctionTemplateDecl>(member))
+                for (auto const *instance : pattern->specializations())
+                    addFunction(instance);
+            else if (auto const *fd = dyn_cast<FunctionDecl>(member))
+                addFunction(fd);
+        // it is inherited, or a template that is not instantiated here
+        return found ? result : unknownCall(qualifiedName(record, ctx_), e);
+    }
+
+    // Whether the cost of the algorithm `call` covers all that it does: it goes through plain ranges, and what it does
+    // with an element itself is constant. `callsCode`: whether it was given a function that says what to do.
+    bool isCovered(Expr const *call, Expr const *piped, bool callsCode) const {
+        if (!resolveCallee(call))
+            return false;
+        bool const callsOnlyCode = callsCode && callsOnly.contains(calleeName(call));
+        auto isRange = [&](QualType type) {
+            return Library::isPlainRange(type) &&
+                   (callsOnlyCode || library_.isCheapElement(elementType(type, ctx_), !callsCode));
+        };
+        if (auto const *range = piped ? piped : objectOf(call); range && !isRange(range->getType()))
+            return false;
+        return std::ranges::all_of(arguments(call), [&](Expr const *arg) {
+            QualType const type = arg->getType();
+            if (Library::isPlainRange(type) && !isCallable(type))
+                return isRange(type);
+            auto const *record = type.getNonReferenceType()->getAsCXXRecordDecl();
+            return isCallable(type) || Library::isPlainValue(type) || Library::isTag(type) ||
+                   Library::isOperatorObject(record);
+        });
+    }
+
     // whether `call`, to a function that takes either values or a range of them, is given a range
     static bool takesRange(Expr const *call) {
         auto args = arguments(call);
@@ -312,20 +638,37 @@ export class CallAnalyzer {
         return !isa<InitListExpr, CXXStdInitializerListExpr>(withoutCopies(args[0]));
     }
 
+    Poly costOf(std::vector<Expr const *> const &expressions) {
+        Poly result;
+        for (auto const *e : expressions)
+            result += evaluator_.cost(e);
+        return result;
+    }
+
     // `piped`: the range on the left of the `|` that `call` is the right-hand side of, if any
     Poly callCost(Expr const *call, Expr const *piped) {
         if (auto const *pipe = asPipe(call))
             return pipeCost(pipe, piped);
-        Poly argCost;
-        for (auto const *a : arguments(call))
-            argCost += evaluator_.cost(a);
-        return argCost + (isAlgorithm(call) ? algorithmCost(call, piped) : functionCallCost(call));
+        // what the function is called on, or how it is found, can be a call too: `make().run()`
+        Poly found;
+        if (auto const *ce = dyn_cast<CallExpr>(call))
+            found = evaluator_.cost(ce->getCallee());
+        else
+            for (auto const *part : call->children())
+                found += evaluator_.cost(part);
+        Poly const cost = found.withoutConstant() + costOf(arguments(call));
+        if (auto const *fd = resolveCallee(call); fd && library_.isSystem(fd) && library_.isConstant(fd))
+            return cost + Poly::constant(1); // also `count()` of a duration, which is not an algorithm
+        return cost + (isAlgorithm(call) ? algorithmCost(call, piped) : functionCallCost(call));
     }
 
     // `range | adaptor(...)`: the adaptor works on the range on the left. Each operand is costed exactly once.
     Poly pipeCost(CXXOperatorCallExpr const *pipe, Expr const *piped) {
         Expr const *lhs = pipe->getArg(0);
-        return Poly::constant(1) + pipedCost(lhs, piped) + pipedCost(pipe->getArg(1), lhs);
+        auto const *fd = resolveCallee(pipe);
+        bool const isAdaptor = !fd || library_.isSystem(fd); // which costs what is on its right
+        return (isAdaptor ? Poly::constant(1) : functionCallCost(pipe)) + pipedCost(lhs, piped) +
+               pipedCost(pipe->getArg(1), lhs);
     }
 
     // the cost of an operand of `|` that receives the range `piped`
@@ -342,49 +685,90 @@ export class CallAnalyzer {
         Expr const *walked = piped ? piped : objectOf(call);
         std::vector<Stmt const *> bodies;
         ParmVarDecl const *element = nullptr;
+        Poly perElement; // of functions that are not written in the call
+        bool callsCode = false;
         for (auto const *a : arguments(call)) {
             auto const *lambda = dyn_cast<LambdaExpr>(a->IgnoreParenImpCasts());
             if (!lambda) {
                 if (!walked)
                     walked = a;
+                else if (auto const cost = callableCost(a)) {
+                    callsCode = true;
+                    perElement += *cost;
+                }
                 continue;
             }
-            bodies.push_back(lambda->getBody());
+            callsCode = true;
+            auto const *op = calledOperator(lambda);
+            if (op->isDependentContext())
+                evaluator_.leaveOut(templateDependent);
+            bodies.push_back(op->getBody());
             // with more parameters it is not known which of them is the element, or how often it is passed
-            if (auto const *op = lambda->getCallOperator(); !element && op->getNumParams() == 1)
+            if (!element && op->getNumParams() == 1)
                 element = op->getParamDecl(0);
         }
+        if (!isCovered(call, piped, callsCode)) {
+            auto const *fd = resolveCallee(call);
+            evaluator_.leaveOut(fd ? qualifiedName(fd, ctx_) : calleeName(call));
+        }
+        auto repeated = [&](Loop const &loop) {
+            return evaluator_.repeated(loop, bodies) + repeat(loop.iterations, loop.id, loop.partitionOf, perElement);
+        };
         if (!walked) // no argument tells which range it is
-            return evaluator_.repeated(loops_.describeAlgorithm(call), bodies);
+            return repeated(loops_.describeAlgorithm(call));
         Range const range = describeRange(walked);
         if (!nlognCalls.contains(calleeName(call)))
-            return evaluator_.repeated(loops_.describeAlgorithm(call, range, Poly::constant(1), element), bodies);
+            return repeated(loops_.describeAlgorithm(call, range, Poly::constant(1), element));
         Poly const comparisons = logarithm(loops_.sizeOf(range, LoopNest::PartRule::element).value);
-        return evaluator_.repeated(loops_.describeAlgorithm(call, range, comparisons, nullptr), bodies);
+        return repeated(loops_.describeAlgorithm(call, range, comparisons, nullptr));
     }
 
-    // a call to a function that is not an algorithm: constant, plus what the function costs if its body is known
+    // The function that calling `lambda` runs. For a generic one: the only instance, or else the template, in which
+    // calls may not be resolved.
+    static CXXMethodDecl const *calledOperator(LambdaExpr const *lambda) {
+        if (auto const *pattern = lambda->getDependentCallOperator())
+            if (auto const instances = pattern->specializations();
+                std::ranges::distance(instances) == 1 && definition(*instances.begin()))
+                return cast<CXXMethodDecl>(definition(*instances.begin()));
+        return lambda->getCallOperator();
+    }
+
+    // a call to a function that is not an algorithm: constant, plus what the function costs
     Poly functionCallCost(Expr const *call) {
         Poly c = Poly::constant(1);
         FunctionDecl const *fd = resolveCallee(call);
-        if (fd && !ctx_.getSourceManager().isInSystemHeader(fd->getLocation())) {
+        if (!fd)
+            return c + unresolvedCallCost(call);
+        auto const *method = dyn_cast<CXXMethodDecl>(fd);
+        if (!method || !method->isVirtual())
+            return c + costFor(fd, cast<CallExpr>(call));
+        if (!method->isPureVirtual())
             c += costFor(fd, cast<CallExpr>(call));
-            // a virtual call may reach any overrider: add them all (an upper bound; usually there is one)
-            if (auto const *method = dyn_cast<CXXMethodDecl>(fd); method && method->isVirtual())
-                if (auto it = overriders_.find(method->getCanonicalDecl()); it != overriders_.end())
-                    for (auto const *overrider : it->second)
-                        c += costFor(overrider, cast<CallExpr>(call));
-        }
+        // A virtual call may reach any overrider: add them all (an upper bound; usually there is one). Without any,
+        // there probably is one in another source file.
+        bool const dispatched = isDispatched(call, method);
+        auto const overriders = overridersOf(method);
+        for (auto const *overrider : overriders)
+            if (dispatched || definition(overrider))
+                c += costFor(overrider, cast<CallExpr>(call));
+        if (dispatched && overriders.empty() && !library_.isConstant(fd))
+            c += unknownCall(fd);
         return c;
     }
 
     // The cost of `callee` in terms of the arguments of this call. Its other variables mean nothing here: they get the
     // name of the function in front.
     Poly costFor(FunctionDecl const *callee, CallExpr const *call) {
-        FunctionSummary const &summary = evaluator_.summary(callee);
         FunctionDecl const *def = definition(callee);
-        if (!def)
-            return summary.cost;
+        if (!def || library_.isSystem(callee)) {
+            // `callback(x)` for a `std::function` is named after the object
+            auto const *method = dyn_cast<CXXMethodDecl>(callee);
+            if (isa<CXXOperatorCallExpr>(call) && method && method->getOverloadedOperator() == OO_Call &&
+                Library::isTypeErased(method->getParent()))
+                return unknownCall(describeCallee(call->getArg(0)), call);
+            return opaqueCallCost(callee, arguments(call), nameOfCalled(call, callee));
+        }
+        FunctionSummary const &summary = evaluator_.summary(callee);
         Bindings bindings;
         bindArguments(bindings.arguments, summary, def, call);
         bindClosures(bindings, call);

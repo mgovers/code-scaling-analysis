@@ -4,7 +4,8 @@
 
 // Input that does not compile: the analysis must still report what it can.
 // CHECK: ex::ok_linear O(count(values))
-// CHECK: ex::calls_missing O(count(values))
+// a function that does not exist is as unknown as one without a body; an unknown operand is not a call
+// CHECK: ex::calls_missing O(count(values) + unknown(this_does_not_exist)) incomplete
 
 #include <span>
 

@@ -237,6 +237,12 @@ export class LoopNest {
         mentioned, // if the variable occurs in it at all, as in `indptr[row + 1]`
     };
 
+    // the iteration count of a loop without a known size
+    Poly placeholder(Stmt const *loop) const {
+        auto const line = ctx_.getSourceManager().getPresumedLineNumber(loop->getBeginLoc());
+        return Poly::symbol(Symbol{SizeKind::iterations, {std::to_string(line)}});
+    }
+
     // The size of `range` inside the current nest. This is the one place that decides whether that is a part of
     // something, for loops, algorithms and arguments alike.
     Size sizeOf(Range const &range, PartRule rule) {
@@ -378,12 +384,6 @@ export class LoopNest {
                 signs_);
         }
         return placeholder(loop);
-    }
-
-    // the iteration count of a loop without a known size
-    Poly placeholder(Stmt const *loop) const {
-        auto const line = ctx_.getSourceManager().getPresumedLineNumber(loop->getBeginLoc());
-        return Poly::symbol(Symbol{SizeKind::iterations, {std::to_string(line)}});
     }
 };
 
