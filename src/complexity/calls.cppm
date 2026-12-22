@@ -612,7 +612,8 @@ export class CallAnalyzer {
 
     // What one call of the argument `arg` of an algorithm costs, besides a constant. Nothing if it is not a function
     // of the analyzed code.
-    std::optional<Poly> callableCost(Expr const *arg) {
+    // `called`: gets the functions that can be called, as far as they are known.
+    std::optional<Poly> callableCost(Expr const *arg, std::vector<FunctionDecl const *> &called) {
         QualType const type = arg->getType().getNonReferenceType().getCanonicalType();
         auto const *record = type->getAsCXXRecordDecl();
         if (!isCallable(type) || Library::isOperatorObject(record))
@@ -623,7 +624,8 @@ export class CallAnalyzer {
         if (auto const *ref = dyn_cast<DeclRefExpr>(e))
             if (auto const *fd = dyn_cast<FunctionDecl>(ref->getDecl())) {
                 auto const *method = dyn_cast<CXXMethodDecl>(fd);
-                return method && method->isVirtual() ? unknownCall(fd) : hiddenCallCost(fd);
+                called.push_back(fd);
+                return passingCost(fd) + (method && method->isVirtual() ? unknownCall(fd) : hiddenCallCost(fd));
             }
         if (!record || Library::isTypeErased(record))
             return unknownCall(describeCallee(e), e);
@@ -631,7 +633,8 @@ export class CallAnalyzer {
         bool found = false;
         auto addFunction = [&](FunctionDecl const *fd) {
             found = true;
-            result += hiddenCallCost(fd);
+            called.push_back(fd);
+            result += passingCost(fd) + hiddenCallCost(fd);
         };
         for (auto const *member : record->lookup(ctx_.DeclarationNames.getCXXOperatorName(OO_Call)))
             if (auto const *pattern = dyn_cast<FunctionTemplateDecl>(member))
@@ -643,22 +646,88 @@ export class CallAnalyzer {
         return found ? result : unknownCall(qualifiedName(record, ctx_), e);
     }
 
+    // What a call of `fd` by the library costs besides its body: making the parameters that are not references, and
+    // destroying those and the result. A call in the code has expressions for that.
+    Poly passingCost(FunctionDecl const *fd) {
+        Poly result = destructionCost(fd->getReturnType());
+        for (auto const *parameter : fd->parameters())
+            result += copyCost(parameter->getType()) + destructionCost(parameter->getType());
+        return result;
+    }
+
+    // Copying a value of this type, or moving it if it cannot be copied. All constructors that can be the one that does
+    // it count, because which one does is not known.
+    Poly copyCost(QualType type) {
+        auto const *record = type->getAsCXXRecordDecl(); // null for a reference
+        if (!record || !record->hasDefinition() || type->isDependentType())
+            return {};
+        record = record->getDefinition();
+        Poly copy;
+        Poly move;
+        bool isCopied = false;
+        auto add = [&](CXXConstructorDecl const *constructor) {
+            if (constructor->isDeleted() || constructor->getNumParams() == 0 ||
+                constructor->getMinRequiredArguments() > 1)
+                return;
+            QualType const from = constructor->getParamDecl(0)->getType();
+            if (!ctx_.hasSameUnqualifiedType(from.getNonReferenceType(), type))
+                return;
+            isCopied = isCopied || !from->isRValueReferenceType();
+            (from->isRValueReferenceType() ? move : copy) += hiddenCallCost(constructor);
+        };
+        for (auto const *member : record->decls())
+            if (auto const *constructor = dyn_cast<CXXConstructorDecl>(member))
+                add(constructor);
+            else if (auto const *pattern = dyn_cast<FunctionTemplateDecl>(member))
+                for (auto const *instance : pattern->specializations())
+                    if (auto const *made = dyn_cast<CXXConstructorDecl>(instance);
+                        made && (made->isDefined() || !pattern->getTemplatedDecl()->isDefined())) // or it is not used
+                        add(made);
+        return isCopied ? copy : move;
+    }
+
+    // Whether the functions `called` can take a value of one of the types `given` without converting it, which can cost
+    // anything. Each vector is what one argument can call: one of them is enough, because that is the better match.
+    bool takesAsIs(std::vector<FunctionDecl const *> const &called, std::vector<QualType> const &given) const {
+        auto isGiven = [&](ParmVarDecl const *parameter) {
+            QualType const type = parameter->getType().getNonReferenceType().getCanonicalType();
+            auto const *record = type->getAsCXXRecordDecl();
+            return std::ranges::any_of(given, [&](QualType from) {
+                from = from.getNonReferenceType().getCanonicalType();
+                auto const *source = from->getAsCXXRecordDecl();
+                return ctx_.hasSameUnqualifiedType(type, from) ||
+                       (Library::isPlainValue(type) && Library::isPlainValue(from)) ||
+                       (record && source && source->hasDefinition() && source->isDerivedFrom(record)) ||
+                       (Library::isPlainString(record) && Library::isPlainString(source) &&
+                        record->getName() == "basic_string_view");
+            });
+        };
+        return called.empty() || std::ranges::any_of(called, [&](FunctionDecl const *fd) {
+                   return std::ranges::all_of(fd->parameters(), isGiven);
+               });
+    }
+
     // Whether the cost of the algorithm `call` covers all that it does: it goes through plain ranges, and what it does
-    // with an element itself is constant. `callsCode`: whether it was given a function that says what to do.
-    bool isCovered(Expr const *call, Expr const *piped, bool callsCode) const {
+    // with an element itself is constant. `callsCode`: whether it was given a function that says what to do. `called`:
+    // what each of those can call.
+    bool isCovered(Expr const *call, Expr const *piped, bool callsCode,
+                   std::vector<std::vector<FunctionDecl const *>> const &called) const {
         if (!resolveCallee(call))
             return false;
         std::string const name = calleeName(call);
         bool const callsOnlyCode = callsCode && callsOnly.contains(name);
         bool const areCompared = !callsCode && !copiesOnly.contains(name);
         std::set<void const *> elements;
+        std::vector<QualType> given; // that a function can be called with
         bool areNumbers = true;
         auto isRange = [&](QualType type) {
             if (!Library::isPlainRange(type))
                 return false;
-            if (callsOnlyCode)
-                return true;
             QualType const element = elementType(type, ctx_);
+            if (!element.isNull())
+                given.push_back(element);
+            if (callsOnlyCode)
+                return !element.isNull();
             if (!library_.isCheapElement(element, areCompared))
                 return false;
             elements.insert(element.getCanonicalType().getUnqualifiedType().getAsOpaquePtr());
@@ -675,9 +744,16 @@ export class CallAnalyzer {
             if (Library::isPlainRange(type) && !isCallable(type))
                 return isRange(type);
             auto const *record = type.getNonReferenceType()->getAsCXXRecordDecl();
+            if (Library::isPlainValue(type))
+                given.push_back(type);
             return isCallable(type) || Library::isPlainValue(type) || Library::isTag(type) ||
                    Library::isOperatorObject(record);
         });
+        for (auto const &functions : called) // one can be called with what another one returns
+            for (auto const *fd : functions)
+                given.push_back(fd->getReturnType());
+        if (!std::ranges::all_of(called, [&](auto const &functions) { return takesAsIs(functions, given); }))
+            return false;
         // an element that is made from something else has a constructor for that, which can do anything
         return isCovered && (name != "to" || (Library::isGrowing(call->getType()) && isRange(call->getType()))) &&
                (areNumbers || elements.size() == 1);
@@ -818,14 +894,17 @@ export class CallAnalyzer {
         ParmVarDecl const *element = nullptr;
         Poly perElement; // of functions that are not written in the call
         bool callsCode = false;
+        std::vector<std::vector<FunctionDecl const *>> called;
         for (auto const *a : arguments(call)) {
+            std::vector<FunctionDecl const *> functions;
             auto const *lambda = dyn_cast<LambdaExpr>(a->IgnoreParenImpCasts());
             if (!lambda) {
                 if (!walked)
                     walked = a;
-                else if (auto const cost = callableCost(a)) {
+                else if (auto const cost = callableCost(a, functions)) {
                     callsCode = true;
                     perElement += *cost;
+                    called.push_back(std::move(functions));
                 }
                 continue;
             }
@@ -833,12 +912,15 @@ export class CallAnalyzer {
             auto const *op = calledOperator(lambda);
             if (op->isDependentContext())
                 evaluator_.leaveOut(templateDependent);
+            else
+                called.push_back({op});
+            perElement += passingCost(op);
             bodies.push_back(op->getBody());
             // with more parameters it is not known which of them is the element, or how often it is passed
             if (!element && op->getNumParams() == 1)
                 element = op->getParamDecl(0);
         }
-        if (!isCovered(call, piped, callsCode)) {
+        if (!isCovered(call, piped, callsCode, called)) {
             auto const *fd = resolveCallee(call);
             evaluator_.leaveOut(fd ? qualifiedName(fd, ctx_) : calleeName(call));
         }

@@ -365,6 +365,9 @@ export QualType elementType(QualType type, ASTContext const &ctx) {
     for (auto const *member : record->getDefinition()->lookup(DeclarationName(&ctx.Idents.get("value_type"))))
         if (auto const *alias = dyn_cast<TypedefNameDecl>(member))
             return alias->getUnderlyingType();
+    for (auto const &base : record->getDefinition()->bases()) // for an iterator of `std::vector<bool>`
+        if (auto const element = elementType(base.getType(), ctx); !element.isNull())
+            return element;
     return {};
 }
 
