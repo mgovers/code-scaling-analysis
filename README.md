@@ -19,14 +19,35 @@ uv sync
 uv run pre-commit install
 ```
 
-Building needs an LLVM/Clang installation with development files:
+Building needs an LLVM/Clang installation with development files. Build with its Clang as well, also when the default
+compiler of the system is another one, such as GCC:
 
 ```bash
-uv run cmake -S . -B tmp/build -G Ninja -DLLVM_DIR=$(llvm-config --cmakedir) -DClang_DIR=$(llvm-config --libdir)/cmake/clang
+uv run cmake -S . -B tmp/build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS=$(which clang-scan-deps) -DLLVM_DIR=$(llvm-config --cmakedir) -DClang_DIR=$(llvm-config --libdir)/cmake/clang
 uv run cmake --build tmp/build --target analyze_cases
 # or directly, with `--path-filter` to include functions from headers:
 tmp/build/src/complexity/csa-complexity --json file.cpp -- -std=c++23 -Iinclude
 ```
+
+The exit status is 0 if every source file was analyzed, also if it has compile errors; 1 if a file was not analyzed, for
+example because it does not exist (stderr names it, the other files are still reported); and 2 for invalid options.
+
+### Compiler flags
+
+The tool parses the code with the compiler flags after `--`. Without `--`, it takes them from the
+`compile_commands.json` or `compile_flags.txt` in the directory given with `-p`, or else in the directory of the source
+file or one of its parents.
+
+- **Flags from such a database are filtered.** It belongs to the analyzed code, and some flags make Clang run a program or
+  overwrite a file. Only flags that affect parsing are passed on: include paths, macros, the language standard and
+  dialect, the target and its features, the choice of standard library, and warnings. The tool names all others on stderr
+  and ignores them, except `-c` and `-o`, which never apply. The list is in `src/complexity/flags.cppm`. The compiler
+  that the database names is not used either, but the Clang that the tool was built with; if that finds the wrong
+  standard library, name one with `--gcc-toolchain=` or `--sysroot=`.
+- **`--trust-compile-flags` passes on all of them.** Only use it for code that you would also build. It is needed for code
+  that imports C++20 modules, because the compiled modules (`-fmodule-file=`) are binary files that Clang trusts.
+- **Flags after `--` are all passed on.** You typed them, like the command itself. Do not copy them from code that you do
+  not trust. Flags given with `--extra-arg` are added to the database, and are filtered with it.
 
 ### Partitions (sparse structures)
 
@@ -53,7 +74,12 @@ treated as walking a partition. See `tests/cases/partitioned`, `hinted` and `unh
 
 Symbols are printed from the code: `count(X)` is the length of a range `X`, `total(X)` and `max(X)` the sum and maximum
 of the parts of a partition (see above), `iter@N` the unknown iteration count of the loop on line `N`, `log(...)` a
-logarithm. They are shortened so generic code stays readable: contents of brackets become `...`, casts are dropped
+logarithm. `depth(f)` is how deep the recursion of `f` goes, which the analysis does not derive; `(recursive)` after the
+class (`"recursive": true` in JSON) marks the recursive function itself, and not always its callers. Take these results as a
+lower bound: the cost of one call is added to `depth(f)`, not multiplied by it, and a function that calls itself more than
+once per level, which can be exponential in its depth, gets the same `depth(f)`.
+
+Symbols are shortened so generic code stays readable: contents of brackets become `...`, casts are dropped
 (`static_cast<int>(n)` is `n`), a CRTP downcast of `this` (`*static_cast<Derived const *>(this)`) is named after the
 type, template arguments and library namespaces (`boost::`, `detail::`, `iterators::`) are left out, and Boost Graph
 Library iterator types are named after what they iterate (`csr_out_edge_iterator<...>` is `out_edges`). See
@@ -133,8 +159,9 @@ the polynomial module.
 
 A known gap is written down as `// XFAIL: <function> O(...)`: the correct answer, which the analysis does not give yet.
 The test fails as soon as it does, so that the fix turns the line into a `CHECK`. `absent` instead of `O(...)` expects
-that the function is not reported; in every other case a function that is not reported is a failure. A case that needs
-several source files names the others with `// OPTION: source=<file>`.
+that the function is not reported; in every other case a function that is not reported is a failure. An expectation must
+hold for every overload and template instantiation of the function; when instantiations differ, name one as the results
+do (`f<int>`). A new directory in `tests/cases` is picked up by itself. A case that needs several source files names the others with `// OPTION: source=<file>`.
 
 ```bash
 uv run ctest --test-dir tmp/build --output-on-failure
