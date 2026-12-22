@@ -168,6 +168,21 @@ export class LoopNest {
     Loop describe(WhileStmt const *w) { return {idOf(w), whileIterations(w, w->getCond(), w->getBody())}; }
     Loop describe(DoStmt const *w) { return {idOf(w), whileIterations(w, w->getCond(), w->getBody())}; }
 
+    // An algorithm that calls something `callsPerElement` times for every element of `range`. `element` is the
+    // parameter that receives the element, if each element is passed once; otherwise it does not walk the parts of
+    // anything.
+    Loop describeAlgorithm(Expr const *call, Range const &range, Poly const &callsPerElement,
+                           ParmVarDecl const *element) {
+        Size size = sizeOf(range, PartRule::element);
+        Name name = symbols_.name(range.what);
+        if (element)
+            symbols_.setElementOf(element, name);
+        return {idOf(call), size.value * callsPerElement, element, std::move(name), size.partitionOf};
+    }
+
+    // an algorithm over a range that is not known
+    Loop describeAlgorithm(Expr const *call) { return {idOf(call), Poly::symbol(Symbol{SizeKind::count, {"range"}})}; }
+
     // Restores the nest as it was, at the end of the scope that it is created in.
     class [[nodiscard]] Scope {
       public:
@@ -239,8 +254,8 @@ export class LoopNest {
     Symbols &symbols_;
     std::vector<std::string> const &partitioned_;
     std::vector<Loop> enclosing_;
-    std::size_t functionStart_ = 0; // the first of `enclosing_` that is in the current function
-    std::map<Stmt const *, LoopId> ids_;
+    std::size_t functionStart_ = 0;      // the first of `enclosing_` that is in the current function
+    std::map<Stmt const *, LoopId> ids_; // also of calls to algorithms
 
     // the same loop has the same id each time it is analyzed (a lambda body can be analyzed more than once)
     LoopId idOf(Stmt const *loop) {

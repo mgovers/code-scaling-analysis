@@ -88,21 +88,21 @@ export class CostAnalyzer final : private CostModel {
         switch (s->getStmtClass()) {
         case Stmt::ForStmtClass: {
             auto const *f = cast<ForStmt>(s);
-            Poly loop = loopCost(f, f->getCond(), f->getInc(), f->getBody());
+            Poly loop = repeated(loops_.describe(f), {f->getCond(), f->getInc(), f->getBody()});
             return cost(f->getInit()) + loop;
         }
         case Stmt::CXXForRangeStmtClass: {
             auto const *f = cast<CXXForRangeStmt>(s);
-            Poly loop = loopCost(f, f->getBody());
+            Poly loop = repeated(loops_.describe(f), {f->getBody()});
             return cost(f->getRangeInit()) + loop;
         }
         case Stmt::WhileStmtClass: {
             auto const *w = cast<WhileStmt>(s);
-            return loopCost(w, w->getCond(), w->getBody());
+            return repeated(loops_.describe(w), {w->getCond(), w->getBody()});
         }
         case Stmt::DoStmtClass: {
             auto const *w = cast<DoStmt>(s);
-            return loopCost(w, w->getCond(), w->getBody());
+            return repeated(loops_.describe(w), {w->getCond(), w->getBody()});
         }
         case Stmt::LambdaExprClass: // body is accounted for where it is called
             return {};
@@ -119,15 +119,14 @@ export class CostAnalyzer final : private CostModel {
         return children(s);
     }
 
-    // the cost of all iterations of `loop`, which each evaluate `parts`
-    Poly loopCost(auto const *loop, auto const *...parts) {
-        Loop const described = loops_.describe(loop);
+    Poly repeated(Loop const &loop, std::vector<Stmt const *> const &parts) override {
         Poly body = Poly::constant(1);
         {
-            auto const scope = loops_.enter(described);
-            ((body += cost(parts)), ...);
+            auto const scope = loops_.enter(loop);
+            for (auto const *part : parts)
+                body += cost(part);
         }
-        return repeat(described.iterations, described.id, described.partitionOf, body);
+        return repeat(loop.iterations, loop.id, loop.partitionOf, body);
     }
 
     Poly children(Stmt const *s) {

@@ -43,6 +43,8 @@ export using Overriders = std::map<CXXMethodDecl const *, std::vector<CXXMethodD
 export class CostModel {
   public:
     virtual Poly cost(Stmt const *s) = 0;
+    // all iterations of `loop`, which each evaluate `parts`
+    virtual Poly repeated(Loop const &loop, std::vector<Stmt const *> const &parts) = 0;
     virtual Poly functionCost(FunctionDecl const *fd) = 0;
     // the function whose body is being analyzed
     virtual FunctionDecl const *currentFunction() const = 0;
@@ -240,21 +242,29 @@ export class CallAnalyzer {
         return model_.cost(operand);
     }
 
+    // an algorithm is a loop over its range, with the bodies of the lambdas that are passed to it inside
     Poly algorithmCost(Expr const *call, Expr const *piped) {
-        Poly n = Poly::symbol(Symbol{SizeKind::count, {"range"}}); // unless an argument tells which range it is
-        auto const args = arguments(call);
-        auto const range =
-            std::ranges::find_if(args, [](Expr const *a) { return !isa<LambdaExpr>(a->IgnoreParenImpCasts()); });
-        if (piped || range != args.end())
-            n = loops_.sizeOf(describeRange(piped ? piped : *range), LoopNest::PartRule::element).value;
-        Poly perElement = Poly::constant(1);
-        for (auto const *a : arguments(call))
-            if (auto const *l = dyn_cast<LambdaExpr>(a->IgnoreParenImpCasts()))
-                perElement += model_.cost(l->getBody());
-        Poly c = n * perElement;
-        if (nlognCalls.contains(calleeName(call)))
-            c = c * logarithm(n);
-        return c;
+        std::vector<Stmt const *> bodies;
+        ParmVarDecl const *element = nullptr;
+        for (auto const *a : arguments(call)) {
+            auto const *lambda = dyn_cast<LambdaExpr>(a->IgnoreParenImpCasts());
+            if (!lambda) {
+                if (!piped)
+                    piped = a;
+                continue;
+            }
+            bodies.push_back(lambda->getBody());
+            // with more parameters it is not known which of them is the element, or how often it is passed
+            if (auto const *op = lambda->getCallOperator(); !element && op->getNumParams() == 1)
+                element = op->getParamDecl(0);
+        }
+        if (!piped) // no argument tells which range it is
+            return model_.repeated(loops_.describeAlgorithm(call), bodies);
+        Range const range = describeRange(piped);
+        if (!nlognCalls.contains(calleeName(call)))
+            return model_.repeated(loops_.describeAlgorithm(call, range, Poly::constant(1), element), bodies);
+        Poly const comparisons = logarithm(loops_.sizeOf(range, LoopNest::PartRule::element).value);
+        return model_.repeated(loops_.describeAlgorithm(call, range, comparisons, nullptr), bodies);
     }
 
     // a call to a function that is not an algorithm: constant, plus what the function costs if its body is known
@@ -297,7 +307,7 @@ export class CallAnalyzer {
                 if (auto it = arguments.find(variable); it != arguments.end())
                     if (auto value = argumentSize(size, it->second))
                         return value;
-                if (function == callee && depth < 8)
+                if (function && isWithin(function, callee) && depth < 8)
                     if (auto const value = derivedSize(size, variable, callee))
                         return inCallerTerms(*value, callee, arguments, depth + 1);
             }
