@@ -590,6 +590,16 @@ export class CallAnalyzer {
         return method->getDevirtualizedMethod(object, false); // null if there is no object, unless `method` is final
     }
 
+    // Whether `call` is `object.Base::run(x)` in a template, not resolved yet. It runs the function of `Base`, but
+    // resolveCallee looks in the class of the object.
+    static bool isQualifiedAndUnresolved(Expr const *call) {
+        Expr const *callee = cast<CallExpr>(call)->getCallee()->IgnoreParenImpCasts();
+        if (auto const *member = dyn_cast<CXXDependentScopeMemberExpr>(callee))
+            return static_cast<bool>(member->getQualifier());
+        auto const *member = dyn_cast<UnresolvedMemberExpr>(callee);
+        return member && member->getQualifier();
+    }
+
     // the cost of a call that does not tell which function it calls
     Poly unresolvedCallCost(Expr const *call) {
         auto const *ce = dyn_cast<CallExpr>(call);
@@ -994,6 +1004,8 @@ export class CallAnalyzer {
         auto const *method = dyn_cast<CXXMethodDecl>(fd);
         if (!method || !method->isVirtual())
             return c + costFor(fd, cast<CallExpr>(call));
+        if (isQualifiedAndUnresolved(call))
+            return c + unknownCall({calleeName(call)}, call);
         if (auto const *function = functionThatRuns(call, method))
             return c + costFor(function, cast<CallExpr>(call));
         if (!method->isPureVirtual())

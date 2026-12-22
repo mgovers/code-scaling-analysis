@@ -18,6 +18,11 @@
 // A member pointer to a virtual function calls the overrider too, and there is none here.
 // CHECK: ex::by_member_pointer O(unknown(ex::Shape::name)) incomplete
 //
+// `object.Node::merge` runs that function, whatever the object is: m steps. It is not looked up in `Node` yet, but must
+// not count as the constant function of `Leaf` either.
+// CHECK: ex::qualified O(unknown(merge)) incomplete
+// XFAIL: ex::qualified O(m)
+//
 // Controls: the class of the object is known, and its function is constant. The other one that the call could run is
 // linear.
 // CHECK: ex::known_in_template O(1) incomplete
@@ -59,6 +64,10 @@ template <typename T> void with_other_object(Node &node, Leaf const &leaf, T m) 
 template <typename T> void known_in_template(Node const &node, T m) {
     Leaf leaf;
     leaf.merge(node, m);
+}
+template <typename T> void qualified(Node const &node, T m) {
+    Leaf leaf;
+    leaf.Node::merge(node, m);
 }
 void known_operator(Node const &node, int m) {
     Leaf leaf;
