@@ -90,6 +90,24 @@ The modules in `src/complexity/` depend on each other in one direction only. Eac
 Keep the exported interfaces small, and put a decision in one place: if two modules need the same answer, they should ask
 the same function.
 
+## Code style
+
+The formatters in pre-commit decide on the layout. In addition, prefer the patterns of C++23 over older ones:
+
+- **Ranges and views** instead of loops with an index or iterators, where that is easier to read.
+- **Concepts** instead of `std::enable_if` or templates without constraints.
+- **`std::optional` and `std::expected`** for results that can be missing or fail, with their monadic operations (`and_then`,
+  `transform`, `or_else`) instead of a chain of checks.
+- **`std::print`, `std::println` and `std::format`** instead of streams (`<<`), `printf` or joining strings with
+  `std::to_string`.
+- **Curly braces to initialize,** also for members and temporaries: `Factory factory{options}`, `: opts_{opts}`. They reject
+  conversions that lose information. Use parentheses where braces would mean a list of elements, as in
+  `std::vector<int> zeros(n)` and `std::string line(80, '-')`. Existing code has both: check the meaning if you convert it.
+
+Use LLVM's streams only where LLVM or Clang needs one, such as for printing a type, or for `write_escaped`: text from the
+analyzed code or its compiler flags must not reach the terminal unescaped. Older code still uses `llvm::outs()` and
+`llvm::errs()`. Do not mix them with `std::print` for the same output: each has its own buffer, so the order can change.
+
 ## Commits and pull requests
 
 - One topic per commit, with a message that says what changes and why. Separate restructuring from changes in behavior.
