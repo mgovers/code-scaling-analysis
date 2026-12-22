@@ -22,6 +22,7 @@ module;
 #include <algorithm>
 #include <cstddef>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -105,9 +106,32 @@ bool isConstantAllTheWay(QualType type, int depth = 0) {
            });
 }
 
+// The types of which `s` casts a `const` away, as in `const_cast<int &>(r)`: a constant of such a type may be written.
+void findCastAway(Stmt const *s, std::vector<QualType> &types) {
+    if (!s)
+        return;
+    if (auto const *cast = dyn_cast<ExplicitCastExpr>(s)) {
+        Expr const *from = cast->getSubExpr()->IgnoreParenImpCasts();
+        QualType to = cast->getType();
+        QualType old = from->getType();
+        if (!cast->isGLValue()) {
+            to = to->getPointeeType();
+            old = old->isArrayType() ? old->getAsArrayTypeUnsafe()->getElementType() : old->getPointeeType();
+        }
+        bool const isUnknown = isa<CXXConstCastExpr>(cast) &&
+                               (to.isNull() || old.isNull() || to->isDependentType() || old->isDependentType());
+        if (isUnknown || (!to.isNull() && !old.isNull() && old.isConstQualified() && !to.isConstQualified()))
+            types.push_back(isUnknown || old->isVoidType() ? QualType{} : old.getCanonicalType().getUnqualifiedType());
+    }
+    for (auto const *child : s->children())
+        findCastAway(child, types);
+}
+
 class Uses {
   public:
-    Uses(Symbol const &size, ValueDecl const *variable) : variable_(variable), type_(typeOf(variable)) {
+    // `function` is the body of the function that the variable is used in
+    Uses(Symbol const &size, ValueDecl const *variable, Stmt const *function)
+        : variable_(variable), type_(typeOf(variable)), function_(function) {
         std::string const text = size.name().text;
         std::string_view name = text;
         bool const isDirect = name.find_first_of("*&[(") == std::string_view::npos && !name.contains("->");
@@ -170,6 +194,8 @@ class Uses {
     };
     ValueDecl const *variable_;
     QualType type_;
+    Stmt const *function_;
+    mutable std::optional<std::vector<QualType>> castAway_; // see findCastAway; null for any type
     Subject subject_;
     bool isVariable_;                   // the size is that of the variable itself
     std::vector<std::string> members_;  // or else that of this member
@@ -203,12 +229,22 @@ class Uses {
         return part.isKnown && mine != members_.end() && other != part.members.end();
     }
 
+    // Whether the function may write through a reference or pointer to a constant of this type after all. An object can
+    // be written through a reference to a part of it.
+    bool isCastAway(QualType type) const {
+        if (!castAway_)
+            findCastAway(function_, castAway_.emplace());
+        type = type.getCanonicalType().getUnqualifiedType();
+        return std::ranges::any_of(
+            *castAway_, [&](QualType other) { return other.isNull() || other == type || !type->isArithmeticType(); });
+    }
+
     // whether nothing can be done with a value of this type, or with a constant reference to one, that changes the size
     bool isHarmless(QualType type) const {
         if (type->isDependentType())
             return false;
         if (subject_ == Subject::content)
-            return isConstantAllTheWay(type);
+            return isConstantAllTheWay(type) && (type->isArithmeticType() || !isCastAway(type));
         auto const *record = type->getAsCXXRecordDecl();
         return !record || (record->hasDefinition() && !record->hasMutableFields());
     }
@@ -226,7 +262,7 @@ class Uses {
         bool const isCast = parents > 0 && isa<ExplicitCastExpr>(parents_[parents - 1]); // can remove a `const`
         if (!e->isGLValue())
             return isHarmless(e->getType()) && !(isCast && e->getType()->isPointerType());
-        return e->getType().isConstQualified() && !isCast && isHarmless(e->getType());
+        return e->getType().isConstQualified() && !isCast && isHarmless(e->getType()) && !isCastAway(e->getType());
     }
 
     // Whether the use `e` of the variable leaves the size alone: follow what becomes of it.
@@ -328,7 +364,8 @@ class Uses {
         QualType const element = loop->getLoopVariable()->getType();
         return (e->getType()->isArrayType() || (record && record->isInStdNamespace())) &&
                (!element->isReferenceType() || element->getPointeeType().isConstQualified()) &&
-               isHarmless(element.getNonReferenceType());
+               isHarmless(element.getNonReferenceType()) &&
+               !(element->isReferenceType() && isCastAway(element->getPointeeType()));
     }
 
     // whether the address that is taken by parent `i` is only used as that of a constant
@@ -341,7 +378,8 @@ class Uses {
         QualType const pointee = cast->getType()->getPointeeType();
         for (--i; i > 0 && isa<ParenExpr>(parents_[i - 1]);)
             --i;
-        return pointee.isConstQualified() && isHarmless(pointee) && !(i > 0 && isa<ExplicitCastExpr>(parents_[i - 1]));
+        return pointee.isConstQualified() && isHarmless(pointee) && !isCastAway(pointee) &&
+               !(i > 0 && isa<ExplicitCastExpr>(parents_[i - 1]));
     }
 
     // whether `call` takes `e` without changing the size
@@ -411,9 +449,10 @@ class Uses {
 
 } // namespace
 
-// Whether `size`, which depends on `variable`, may differ in `body` from what it is at the start of it.
-export bool mayChange(Symbol const &size, ValueDecl const *variable, Stmt const *body) {
-    return !Uses{size, variable}.areReads(body);
+// Whether `size`, which depends on `variable`, may differ in `body` from what it is at the start of it. If that is not
+// the whole body of a function, `function` is.
+export bool mayChange(Symbol const &size, ValueDecl const *variable, Stmt const *body, Stmt const *function = nullptr) {
+    return !Uses{size, variable, function ? function : body}.areReads(body);
 }
 
 } // namespace csa

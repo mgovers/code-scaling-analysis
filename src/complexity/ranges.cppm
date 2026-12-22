@@ -120,7 +120,7 @@ export class Signs {
         auto const [it, isNew] = changes_.try_emplace(variable, Change::other);
         FunctionDecl const *def = nullptr;
         if (auto const *function = owner(variable); isNew && function && function->hasBody(def)) {
-            Uses const uses{variable, variable->getASTContext()};
+            Uses const uses{variable, variable->getASTContext(), def->getBody()};
             if (uses.areReads(def->getBody()))
                 it->second = Change::none;
             else if (uses.areCounts(def->getBody(), nullptr))
@@ -168,9 +168,10 @@ export class Signs {
     struct Uses {
         ValueDecl const *variable;
         ASTContext const &ctx;
+        Stmt const *function; // its body
 
         bool areReads(Stmt const *s) const {
-            return !mayChange(Symbol{SizeKind::plain, {variable->getNameAsString()}}, variable, s);
+            return !mayChange(Symbol{SizeKind::plain, {variable->getNameAsString()}}, variable, s, function);
         }
 
         // whether `s`, which is a part of `parent`, does nothing else to the variable than `++i` or `i += 2`
