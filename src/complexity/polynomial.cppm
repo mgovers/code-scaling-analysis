@@ -126,9 +126,9 @@ export class Symbol {
   public:
     // `openOver`: for a part or total, the loop that it still has to be summed over (see repeat)
     Symbol(SizeKind kind, Name name, std::optional<LoopId> openOver = std::nullopt, bool isLog = false)
-        : kind_(kind), isLog_(isLog), openOver_(openOver), text_(prefix(kind, isLog)), variable_(name.variable),
+        : kind_(kind), isLog_(isLog), openOver_(openOver), text_(std::move(name.text)), variable_(name.variable),
           begin_(name.begin), length_(name.length), place_(name.place) {
-        text_ += name.text;
+        text_.insert(0, prefix(kind, isLog));
         text_.append(suffixLength(), ')');
     }
 
