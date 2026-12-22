@@ -20,16 +20,14 @@
 #   cppcoreguidelines-special-member-functions)
 #
 # Not yet: existing code has findings. Turn each on together with the fix:
-#   bugprone-assignment-in-if-condition, cppcoreguidelines-pro-type-member-init, cppcoreguidelines-slicing,
-#   modernize-avoid-c-arrays, modernize-use-string-view, performance-inefficient-string-concatenation,
-#   performance-no-automatic-move, performance-prefer-single-char-overloads (and its old name
-#   performance-faster-string-find), performance-unnecessary-value-param,
-#   performance-use-std-move
+#   cppcoreguidelines-pro-type-member-init, cppcoreguidelines-slicing, modernize-avoid-c-arrays,
+#   modernize-use-string-view, performance-inefficient-string-concatenation, performance-no-automatic-move,
+#   performance-prefer-single-char-overloads (and its old name performance-faster-string-find),
+#   performance-unnecessary-value-param, performance-use-std-move
 
 Checks: >
   -*,
   bugprone-*,
-  -bugprone-assignment-in-if-condition,
   -bugprone-derived-method-shadowing-base-method,
   -bugprone-easily-swappable-parameters,
   -bugprone-throwing-static-initialization,
