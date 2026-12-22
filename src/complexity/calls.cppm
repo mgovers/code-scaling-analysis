@@ -738,8 +738,12 @@ export class CallAnalyzer {
 
     // The size of the text that a member function of a string is given: nothing if it is written in the code.
     Poly givenText(CXXMethodDecl const *method, std::vector<Expr const *> const &args) {
+        // The first arguments of these say where to put the text: a number or iterators. They cannot be told from the
+        // iterators of a text by their type, because that can be a string too.
+        std::string const name = method->getDeclName().getAsString();
+        std::size_t const places = name == "insert" ? 1 : name == "replace" ? 2 : 0;
         Poly result;
-        for (std::size_t i = 0; i < args.size() && i < method->getNumParams(); ++i) {
+        for (std::size_t i = places; i < args.size() && i < method->getNumParams(); ++i) {
             QualType const type = method->getParamDecl(i)->getType().getNonReferenceType();
             if (type->isAnyCharacterType()) { // `s.append(n, 'x')`
                 if (i > 0 && method->getParamDecl(i - 1)->getType()->isIntegerType())
@@ -749,11 +753,10 @@ export class CallAnalyzer {
                         loops_.signs());
                 continue;
             }
-            // of two iterators, the first one tells what they are from; the one before that is a place in the string
-            bool const isPlace = type->isIntegerType() || isa<CXXDefaultArgExpr>(args[i]) ||
-                                 (i > 0 && ctx_.hasSameUnqualifiedType(type, method->getParamDecl(i - 1)->getType())) ||
-                                 Library::isPlaceIn(method->getParent(), type);
-            if (isPlace || isa<StringLiteral>(withoutConversions(args[i])))
+            // of two iterators, the first one tells what they are from
+            bool const isEnd = i > places && ctx_.hasSameUnqualifiedType(type, method->getParamDecl(i - 1)->getType());
+            if (isEnd || type->isIntegerType() || isa<CXXDefaultArgExpr>(args[i]) ||
+                isa<StringLiteral>(withoutConversions(args[i])))
                 continue;
             Range const range = describeRange(withoutConversions(args[i]));
             result += loops_.sizeOf(range, LoopNest::PartRule::element).value;
