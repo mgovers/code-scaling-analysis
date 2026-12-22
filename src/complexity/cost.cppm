@@ -76,8 +76,8 @@ export class CostAnalyzer final : private CostEvaluator {
             if (def)
                 for (auto const *param : def->parameters())
                     result.params.push_back(symbols_.name(param).variable);
-            // what a call to `fd` finds as long as its body is being visited: a recursion
-            // functions with one name in two classes are not the same recursion
+            // What a call to `fd` finds as long as its body is being visited: a recursion. Its place tells functions
+            // with the same name in two classes apart.
             Name name{.text = fd->getNameAsString(), .place = symbols_.place((def ? def : fd)->getLocation())};
             result.cost = Poly::symbol(Symbol{SizeKind::depth, std::move(name)});
             result.recursive = true;

@@ -16,8 +16,7 @@ import csa.polynomial;
 
 namespace csa {
 
-// Everything a caller needs to know, and what is remembered per function. What each call in the body contributes to
-// `cost` belongs here too, once results are broken down: the sum does not tell.
+// Everything a caller needs to know, and what is remembered per function.
 export struct FunctionSummary {
     std::string id;                                // the same in every source file (Clang's USR)
     std::vector<std::optional<VariableId>> params; // the variables in `cost` that are parameters, by position

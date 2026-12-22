@@ -366,8 +366,8 @@ export tooling::CommandLineArguments withoutGuessedLanguage(tooling::CommandLine
 }
 
 // `commandLine`, with C++ as the language of `file` if its name does not tell. A `-x` that is already in `commandLine`
-// comes later, so it wins. This is not done with
-// `--driver-mode`, which also applies to C files and is part of the name of the configuration file that Clang reads.
+// comes later, so it wins. This is not done with `--driver-mode`, which also applies to C files and is part of the name
+// of the configuration file that Clang reads.
 export tooling::CommandLineArguments preferCxx(tooling::CommandLineArguments commandLine, llvm::StringRef file) {
     if (commandLine.empty() || tellsLanguage(file))
         return commandLine;
