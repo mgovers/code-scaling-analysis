@@ -33,7 +33,9 @@ target_include_directories(
     SYSTEM
     PUBLIC ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS}
 )
-target_compile_definitions(csa_analysis PUBLIC ${LLVM_DEFINITIONS})
+# one string with all of them: without splitting it, the first macro gets the rest as its value
+separate_arguments(llvm_definitions NATIVE_COMMAND "${LLVM_DEFINITIONS}")
+target_compile_definitions(csa_analysis PUBLIC ${llvm_definitions})
 target_compile_options(csa_analysis PRIVATE -Wall -Wextra)
 
 # LLVM is usually built without RTTI
