@@ -136,6 +136,48 @@ if(NOT EXISTS "${MARKER}")
 endif()
 file(REMOVE "${MARKER}")
 
+# --- a configuration file in the analyzed code, found through the name of the target
+foreach(
+    name
+    IN
+    ITEMS "x86_64-a/evil-linux-gnu" "./evil" "${WORK_DIR}/target/evil"
+)
+    file(REMOVE_RECURSE "${WORK_DIR}/target")
+    file(WRITE "${WORK_DIR}/target/a.cpp" "void f() {}\n")
+    cmake_path(
+        ABSOLUTE_PATH name
+        BASE_DIRECTORY "${WORK_DIR}/target"
+        OUTPUT_VARIABLE path
+    )
+    # the driver writes a triple of three parts in full: x86_64-a/evil-linux-gnu stays as it is
+    foreach(
+        suffix
+        IN
+        ITEMS ".cfg" "-clang.cfg" "-clang++.cfg" "-unknown-unknown.cfg"
+    )
+        file(WRITE "${path}${suffix}" "${lines}\n")
+    endforeach()
+    foreach(flag IN ITEMS "--target=${name}" "-target\n${name}")
+        file(WRITE "${WORK_DIR}/target/compile_flags.txt" "${flag}\n")
+        run(0 target/a.cpp)
+        if(EXISTS "${MARKER}")
+            message(FATAL_ERROR "${flag}: a configuration file ran a program")
+        endif()
+        expect("${err}" "${name}")
+
+        execute_process(
+            COMMAND "${CSA}" --trust-compile-flags target/a.cpp
+            WORKING_DIRECTORY "${WORK_DIR}"
+            OUTPUT_QUIET
+            ERROR_QUIET
+        )
+        if(NOT EXISTS "${MARKER}")
+            message(FATAL_ERROR "${flag}: not read, so this proves nothing")
+        endif()
+        file(REMOVE "${MARKER}")
+    endforeach()
+endforeach()
+
 # --- flags that overwrite a file
 set(precious "${WORK_DIR}/precious")
 file(WRITE "${WORK_DIR}/write/a.cpp" "void f() {}\n")
@@ -181,6 +223,43 @@ run(0 keep/a.cpp)
 expect("${out}" "all_flags")
 expect("${err}" "(--trust-compile-flags passes them on): -fgcc-only-flag\n")
 
+# --- a C file is parsed as C, also when the compiler of the database is not used
+file(WRITE "${WORK_DIR}/c/a.c" "void c(int class) {}\n")
+file(WRITE "${WORK_DIR}/c/b.cpp" "template <class T> void cpp(T) {}\n")
+file(
+    WRITE "${WORK_DIR}/c/compile_commands.json"
+    "[{\"directory\": \"${WORK_DIR}/c\", \"file\": \"a.c\",
+       \"arguments\": [\"cc\", \"-std=gnu11\", \"-c\", \"a.c\"]},
+      {\"directory\": \"${WORK_DIR}/c\", \"file\": \"b.cpp\",
+       \"arguments\": [\"c++\", \"-std=c++23\", \"-c\", \"b.cpp\"]}]\n"
+)
+run(0 c/a.c c/b.cpp)
+expect("${out}" "a.c:1: c\n")
+expect("${out}" "b.cpp:1: cpp\n")
+if(err MATCHES "error|warning|ignored")
+    message(FATAL_ERROR "C and C++ files: unexpected messages:\n${err}")
+endif()
+
+# --- a file that is not in the database gets the flags of a similar one, without a message
+file(WRITE "${WORK_DIR}/c/other.hpp" "void header() {}\n")
+run(0 c/other.hpp)
+expect("${out}" "header")
+if(NOT err STREQUAL "")
+    message(FATAL_ERROR "a file that is not in the database:\n${err}")
+endif()
+
+# --- names from the database cannot control the terminal, and are printed once
+string(ASCII 27 escape)
+file(WRITE "${WORK_DIR}/escape/a.cpp" "void f() {}\n")
+file(WRITE "${WORK_DIR}/escape/compile_flags.txt" "-${escape}x\n-${escape}x\n")
+run(0 escape/a.cpp)
+expect("${err}" "passes them on): -\\033x\n")
+run(1 "escape/${escape}.cpp")
+string(FIND "${err}" "not analyzed: escape/\\033.cpp" pos)
+if(pos LESS 0)
+    message(FATAL_ERROR "the path is not escaped:\n${err}")
+endif()
+
 # --- exit status
 file(WRITE "${WORK_DIR}/good.cpp" "void good() {}\n")
 file(
@@ -196,6 +275,7 @@ expect("${err}" "not analyzed: missing.cpp")
 run(1 --hide-diagnostics good.cpp -- --target=nonsense)
 expect("${err}" "not analyzed: good.cpp")
 run(2 --bound=nonsense good.cpp --)
+run(2 --no-such-option good.cpp --)
 
 # a directory that does not exist, as in an outdated database, does not end the run
 file(WRITE "${WORK_DIR}/stale/a.cpp" "void stale() {}\n")

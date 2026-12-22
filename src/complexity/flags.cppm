@@ -10,9 +10,11 @@
 // (a new one, or one that Clang does not know) is dropped.
 module;
 
+#include "clang/Driver/Types.h"
 #include "clang/Options/Options.h"
 #include "clang/Tooling/ArgumentsAdjusters.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Option/Arg.h"
 #include "llvm/Option/ArgList.h"
@@ -36,18 +38,38 @@ namespace csa {
 namespace {
 
 // Clang's own option table is used, so that spellings, aliases and separate values are read as the driver reads them.
-// The result points into `flags`.
-llvm::opt::InputArgList parse(std::vector<std::string> const &flags) {
+// The result points into `flags`. A last flag without its value is not in the result, but in `incomplete`.
+llvm::opt::InputArgList parse(std::vector<std::string> const &flags, std::string *incomplete = nullptr) {
     std::vector<char const *> argv;
     for (auto const &flag : flags)
         argv.push_back(flag.c_str());
     unsigned missingIndex = 0;
-    unsigned missingCount = 0; // a last flag without its value is not in the result
-    return getDriverOptTable().ParseArgs(argv, missingIndex, missingCount, llvm::opt::Visibility(options::ClangOption));
+    unsigned missingCount = 0;
+    auto args =
+        getDriverOptTable().ParseArgs(argv, missingIndex, missingCount, llvm::opt::Visibility(options::ClangOption));
+    if (missingCount != 0 && incomplete)
+        *incomplete = flags[missingIndex];
+    return args;
 }
 llvm::opt::InputArgList parse(std::vector<std::string> &&flags) = delete;
 
-bool isAllowed(llvm::opt::Arg const &arg) {
+// Whether `target`, a triple or an architecture, is only that. The driver reads the configuration file `<target>.cfg`,
+// so a directory in it makes the driver read flags from the analyzed code. For a GPU, the driver runs a program to
+// detect it.
+bool isAllowedTarget(llvm::StringRef target) {
+    if (!llvm::all_of(target, [](char c) { return llvm::isAlnum(c) || c == '-' || c == '_' || c == '.'; }))
+        return false;
+    llvm::Triple const triple(llvm::Triple::normalize(target)); // like the driver: the parts can be in any order
+    return !triple.isGPU() && !triple.isSPIROrSPIRV();
+}
+
+// whether the name of `file` makes the driver compile it for a GPU
+bool isGpuSource(llvm::StringRef file) {
+    auto const type = driver::types::lookupTypeForExtension(llvm::sys::path::extension(file).ltrim('.'));
+    return driver::types::isCuda(type) || driver::types::isHIP(type);
+}
+
+bool isAllowed(llvm::opt::Arg const &arg, llvm::StringRef file) {
     using namespace options;
     auto const &option = arg.getOption();
 
@@ -56,10 +78,17 @@ bool isAllowed(llvm::opt::Arg const &arg) {
     case OPT_x: // no offloading languages such as cuda and hip
         return llvm::is_contained({"c", "c-header", "c++", "c++-header", "c++-module"},
                                   llvm::StringRef(arg.getValue()));
-    case OPT_target: { // for a GPU, the driver runs a program to detect it
-        llvm::Triple const triple(arg.getValue());
-        return !triple.isGPU() && !triple.isSPIROrSPIRV();
-    }
+    case OPT_target:
+    case OPT_arch:
+    case OPT_gcc_triple_EQ:
+        return isAllowedTarget(arg.getValue());
+    case OPT_march_EQ: // the driver runs a program to detect a native GPU
+    case OPT_mcpu_EQ:
+        return llvm::StringRef(arg.getValue()) != "native" || !isGpuSource(file);
+    case OPT_fsanitize_EQ: // those that code can test for; others need flags that are not on the list
+        return llvm::all_of(arg.getValues(), [](llvm::StringRef name) {
+            return llvm::is_contained({"address", "hwaddress", "leak", "memory", "thread", "undefined"}, name);
+        });
     case OPT_driver_mode: // not the flags of cl.exe
         return llvm::is_contained({"gcc", "g++"}, llvm::StringRef(arg.getValue()));
     default:
@@ -82,7 +111,6 @@ bool isAllowed(llvm::opt::Arg const &arg) {
         OPT_iframework,
         OPT_imacros,
         OPT_embed_dir_EQ,
-        OPT_ivfsoverlay,
         OPT_working_directory,
         OPT_nostdinc,
         OPT_nostdincxx,
@@ -94,7 +122,6 @@ bool isAllowed(llvm::opt::Arg const &arg) {
         OPT_stdlib_EQ,
         OPT_gcc_toolchain,
         OPT_gcc_install_dir_EQ,
-        OPT_gcc_triple_EQ,
         OPT_fexperimental_library,
         // macros
         OPT_D,
@@ -107,6 +134,9 @@ bool isAllowed(llvm::opt::Arg const &arg) {
         OPT_fno_trigraphs,
         OPT_fexceptions,
         OPT_fno_exceptions,
+        OPT_faccess_control,
+        OPT_fno_access_control,
+        OPT_fno_sanitize_EQ,
         OPT_fcxx_exceptions,
         OPT_fno_cxx_exceptions,
         OPT_frtti,
@@ -166,8 +196,6 @@ bool isAllowed(llvm::opt::Arg const &arg) {
         OPT_m_x86_Features_Group,
         OPT_m_arm_Features_Group,
         OPT_m_aarch64_Features_Group,
-        OPT_march_EQ,
-        OPT_mcpu_EQ,
         OPT_m32,
         OPT_m64,
         OPT_mabi_EQ,
@@ -204,11 +232,40 @@ bool isAllowed(llvm::opt::Arg const &arg) {
     return std::ranges::any_of(allowed, [&](unsigned id) { return option.matches(id); });
 }
 
-// flags that say what to do with the result of compiling: the analysis replaces them, so dropping them is no news
-bool isReplaced(llvm::opt::Arg const &arg) {
+// Flags that cannot change the analysis, so dropping them is no news. A message about them on every run would teach the
+// user to ignore it.
+bool isIrrelevant(llvm::opt::Arg const &arg) {
     using namespace options;
-    return std::ranges::any_of(std::array<unsigned, 4>{OPT_c, OPT_o, OPT_fsyntax_only, OPT_resource_dir},
-                               [&](unsigned id) { return arg.getOption().matches(id); });
+    static constexpr auto irrelevant = std::to_array<unsigned>({
+        // what to do with the result of compiling: replaced by the analysis
+        OPT_c,
+        OPT_o,
+        OPT_fsyntax_only,
+        OPT_resource_dir,
+        // debug information, code generation and linking
+        OPT_DebugInfo_Group,
+        OPT_flto_EQ,
+        OPT_fno_lto,
+        OPT_fvisibility_EQ,
+        OPT_fvisibility_inlines_hidden,
+        OPT_ffunction_sections,
+        OPT_fdata_sections,
+        OPT_fomit_frame_pointer,
+        OPT_fno_omit_frame_pointer,
+        OPT_fno_plt,
+        OPT_fno_semantic_interposition,
+        OPT_fstack_clash_protection,
+        OPT_mtune_EQ,
+        OPT_pipe,
+        OPT_L,
+        OPT_l,
+        OPT_Wl_COMMA,
+        // the layout of diagnostics
+        OPT_fcolor_diagnostics,
+        OPT_fno_color_diagnostics,
+        OPT_fdiagnostics_color_EQ,
+    });
+    return std::ranges::any_of(irrelevant, [&](unsigned id) { return arg.getOption().matches(id); });
 }
 
 // An alias can turn into another flag when it is written out: `--warn-=p,-MD,x` becomes `-Wp,-MD,x`, and an empty
@@ -242,7 +299,9 @@ export tooling::CommandLineArguments allowedFlags(tooling::CommandLineArguments 
     auto const isHeader = [](llvm::StringRef name) { return !name.empty() && !name.starts_with("-"); };
 
     std::vector<std::string> const flags(commandLine.begin() + (commandLine.empty() ? 0 : 1), commandLine.end());
-    auto const args = parse(flags);
+    std::string incomplete;
+    auto const args = parse(flags, &incomplete);
+    bool hasArch = false;
     for (auto it = args.begin(); it != args.end(); ++it) {
         auto const &arg = **it;
         auto const &option = arg.getOption();
@@ -258,10 +317,16 @@ export tooling::CommandLineArguments allowedFlags(tooling::CommandLineArguments 
             it = next;
             continue;
         }
-        if (option.getKind() == llvm::opt::Option::InputClass &&
-            llvm::sys::path::filename(arg.getValue()) == llvm::sys::path::filename(file))
-            continue; // added below
-        if (isAllowed(arg)) {
+        // The file itself, added below. A command that Clang derives from that of another file has it after a `--`.
+        if ((option.getKind() == llvm::opt::Option::InputClass || option.matches(options::OPT__DASH_DASH)) &&
+            arg.getNumValues() == 1 && llvm::sys::path::filename(arg.getValue()) == llvm::sys::path::filename(file))
+            continue;
+        // a universal binary has several, but the file can only be parsed for one
+        if (option.matches(options::OPT_arch) && std::exchange(hasArch, true)) {
+            dropped.push_back(arg.getAsString(args));
+            continue;
+        }
+        if (isAllowed(arg, file)) {
             llvm::opt::ArgStringList rendered;
             arg.render(args, rendered);
             if (std::vector<std::string> const kept(rendered.begin(), rendered.end()); readsBackAs(kept, arg)) {
@@ -269,9 +334,12 @@ export tooling::CommandLineArguments allowedFlags(tooling::CommandLineArguments 
                 continue;
             }
         }
-        if (!isReplaced(arg))
+        if (!isIrrelevant(arg))
             dropped.push_back(arg.getAsString(args));
     }
+
+    if (!incomplete.empty())
+        dropped.push_back(std::move(incomplete));
 
     result.insert(result.end(), {"--", std::move(file)});
     return result;

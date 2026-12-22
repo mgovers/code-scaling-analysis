@@ -37,12 +37,12 @@ if(NOT LLVM_ENABLE_RTTI)
 endif()
 
 # the Clang builtin headers (stddef.h etc.) live in the resource dir of the LLVM installation; its compiler stands in for
-# the one that a compilation database names
+# the one that a compilation database names (`clang` rather than `clang++`, which would read C files as C++)
 target_compile_definitions(
     csa_analysis
     PRIVATE
         CSA_CLANG_RESOURCE_DIR="${LLVM_LIBRARY_DIR}/clang/${LLVM_VERSION_MAJOR}"
-        CSA_CLANG_COMPILER="${LLVM_TOOLS_BINARY_DIR}/clang++"
+        CSA_CLANG_COMPILER="${LLVM_TOOLS_BINARY_DIR}/clang"
 )
 
 if(TARGET clang-cpp AND TARGET LLVM)
@@ -56,6 +56,7 @@ else()
             clangAST
             clangASTMatchers
             clangBasic
+            clangDriver
             clangOptions
             LLVMOption
             LLVMTargetParser

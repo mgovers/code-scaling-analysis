@@ -30,7 +30,7 @@ tmp/build/src/complexity/csa-complexity --json file.cpp -- -std=c++23 -Iinclude
 ```
 
 The exit status is 0 if every source file was analyzed, also if it has compile errors; 1 if a file was not analyzed, for
-example because it does not exist (stderr names it, the other files are still reported); and 2 for invalid options.
+example because it, or the directory of its compile command, does not exist (stderr names it, the other files are still reported); and 2 for invalid options.
 
 ### Compiler flags
 
@@ -40,14 +40,14 @@ file or one of its parents.
 
 - **Flags from such a database are filtered.** It belongs to the analyzed code, and some flags make Clang run a program or
   overwrite a file. Only flags that affect parsing are passed on: include paths, macros, the language standard and
-  dialect, the target and its features, the choice of standard library, and warnings. The tool names all others on stderr
-  and ignores them, except `-c` and `-o`, which never apply. The list is in `src/complexity/flags.cppm`. The compiler
+  dialect, sanitizers, the target and its features, the choice of standard library, and warnings. The tool ignores all
+  others, and names those that could matter on stderr (not `-c`, `-o`, `-g` and the like). The list is in `src/complexity/flags.cppm`. The compiler
   that the database names is not used either, but the Clang that the tool was built with; if that finds the wrong
   standard library, name one with `--gcc-toolchain=` or `--sysroot=`.
 - **`--trust-compile-flags` passes on all of them.** Only use it for code that you would also build. It is needed for code
   that imports C++20 modules, because the compiled modules (`-fmodule-file=`) are binary files that Clang trusts.
 - **Flags after `--` are all passed on.** You typed them, like the command itself. Do not copy them from code that you do
-  not trust. Flags given with `--extra-arg` are added to the database, and are filtered with it.
+  not trust. If they do not compile anything, such as `-E`, the tool stops with exit status 2. Flags given with `--extra-arg` are added to the database, and are filtered with it.
 
 ### Partitions (sparse structures)
 
@@ -161,7 +161,9 @@ A known gap is written down as `// XFAIL: <function> O(...)`: the correct answer
 The test fails as soon as it does, so that the fix turns the line into a `CHECK`. `absent` instead of `O(...)` expects
 that the function is not reported; in every other case a function that is not reported is a failure. An expectation must
 hold for every overload and template instantiation of the function; when instantiations differ, name one as the results
-do (`f<int>`). A new directory in `tests/cases` is picked up by itself. A case that needs several source files names the others with `// OPTION: source=<file>`.
+do (`f<int>`). `CHECK:` or `XFAIL:` anywhere else in the files of a case is an error, so that no expectation is skipped
+silently. A new directory in `tests/cases` is picked up by itself. A case that needs several source files names the
+others with `// OPTION: source=<file>`.
 
 ```bash
 uv run ctest --test-dir tmp/build --output-on-failure
