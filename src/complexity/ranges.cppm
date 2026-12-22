@@ -21,6 +21,8 @@ module;
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -110,33 +112,40 @@ InitListExpr const *listOf(StandardCall const &call) {
     return list ? dyn_cast<InitListExpr>(list->getSubExpr()->IgnoreImplicit()) : nullptr;
 }
 
-// What is known about the sign of variables.
+// What is known about the sign of variables, and of what is in them.
 export class Signs {
   public:
-    // how the function of a local variable changes it after its initialization
+    explicit Signs(Symbols const &symbols) : symbols_(symbols) {}
+
+    // how a function changes something after its initialization
     enum class Change { none, countsUp, other };
 
-    Change changeOf(ValueDecl const *variable) {
-        auto const [it, isNew] = changes_.try_emplace(variable, Change::other);
+    // The function that the expressions are in that are asked about next; returns the previous one. This matters for
+    // what does not belong to one function: global variables and the current object.
+    FunctionDecl const *setFunction(FunctionDecl const *function) { return std::exchange(function_, function); }
+
+    FunctionDecl const *function() const { return function_; }
+
+    // How the function changes `e` (or its elements), which is a variable, a member of the current object, or selected
+    // from one of those. Anything else can be anything.
+    Change changeOf(Expr const *e, bool elements = false) {
+        auto const *variable = rootVariable(e);
+        if (!variable && !isSelection(e))
+            return Change::other;
+        FunctionDecl const *function = variable ? owner(variable) : nullptr;
+        if (!function)
+            function = withoutLambdas(function_);
+        std::string text = symbols_.print(e) + (elements ? "[...]" : "");
+        auto const [it, isNew] = changes_.try_emplace({variable, function, text}, Change::other);
         FunctionDecl const *def = nullptr;
-        if (auto const *function = owner(variable); isNew && function && function->hasBody(def)) {
-            Uses const uses{variable, variable->getASTContext(), def->getBody()};
+        if (isNew && function && function->hasBody(def)) {
+            Uses const uses{variable, std::move(text), symbols_, def->getASTContext(), def->getBody()};
             if (uses.areReads(def->getBody()))
                 it->second = Change::none;
             else if (uses.areCounts(def->getBody(), nullptr))
                 it->second = Change::countsUp;
         }
         return it->second;
-    }
-
-    // whether the function of `variable` changes `member`, which is `variable.member` or a member of that
-    static bool isMemberChanged(MemberExpr const *member, ValueDecl const *variable) {
-        std::string name;
-        for (Expr const *e = member; isa<MemberExpr>(e); e = cast<MemberExpr>(e)->getBase()->IgnoreParenImpCasts())
-            name = "." + cast<MemberExpr>(e)->getMemberDecl()->getNameAsString() + name;
-        FunctionDecl const *def = nullptr;
-        return !owner(variable)->hasBody(def) ||
-               mayChange(Symbol{SizeKind::plain, {variable->getNameAsString() + name}}, variable, def->getBody());
     }
 
     // whether `e` is a local variable that starts at a constant that is not negative, and only counts up from there
@@ -148,7 +157,7 @@ export class Signs {
             return false;
         auto const start = variable->getInit()->getIntegerConstantExpr(variable->getASTContext());
         return (start ? !start->isNegative() : isCounter(variable->getInit(), depth + 1)) &&
-               changeOf(variable) == Change::countsUp;
+               changeOf(ref) == Change::countsUp;
     }
 
     // A size that stands for the negative of `e`: what is filled in for the variables in it can have either sign.
@@ -162,19 +171,36 @@ export class Signs {
     bool isNegated(ValueDecl const *variable) const { return negated_.contains(variable); }
 
   private:
-    std::map<ValueDecl const *, Change> changes_;
+    Symbols const &symbols_;
+    FunctionDecl const *function_ = nullptr;
+    std::map<std::tuple<ValueDecl const *, FunctionDecl const *, std::string>, Change> changes_;
     std::set<ValueDecl const *> negated_;
 
+    // the function that `function` is a lambda in, which has the same current object
+    static FunctionDecl const *withoutLambdas(FunctionDecl const *function) {
+        while (auto const *method = dyn_cast_or_null<CXXMethodDecl>(function)) {
+            auto const *outer = method->getParent()->isLambda()
+                                    ? dyn_cast<FunctionDecl>(method->getParent()->getDeclContext())
+                                    : nullptr;
+            if (!outer)
+                break;
+            function = outer;
+        }
+        return function;
+    }
+
     struct Uses {
-        ValueDecl const *variable;
+        ValueDecl const *variable; // or null for the current object
+        std::string text;          // the variable, or what is selected from it
+        Symbols const &symbols;
         ASTContext const &ctx;
         Stmt const *function; // its body
 
         bool areReads(Stmt const *s) const {
-            return !mayChange(Symbol{SizeKind::plain, {variable->getNameAsString()}}, variable, s, function);
+            return !mayChange(Symbol{SizeKind::plain, {text}}, variable, s, function);
         }
 
-        // whether `s`, which is a part of `parent`, does nothing else to the variable than `++i` or `i += 2`
+        // whether `s`, which is a part of `parent`, does nothing else to it than `++i` or `i += 2`
         bool areCounts(Stmt const *s, Stmt const *parent) const {
             if (!s || areReads(s))
                 return true;
@@ -193,7 +219,7 @@ export class Signs {
                        (comma && comma->getOpcode() == BO_Comma && comma->getLHS() == e) ||
                        isa_and_nonnull<CompoundStmt, IfStmt, ForStmt, WhileStmt, DoStmt, CXXForRangeStmt>(parent);
             }
-            if (isa<DeclRefExpr>(s))
+            if (isa<DeclRefExpr, CXXThisExpr>(s))
                 return false;
             if (auto const *comma = dyn_cast<BinaryOperator>(s); // its value is that of the right side
                 comma && comma->getOpcode() == BO_Comma && comma->isGLValue())
@@ -201,22 +227,31 @@ export class Signs {
             return std::ranges::all_of(s->children(), [&](Stmt const *child) { return areCounts(child, s); });
         }
 
+        // an unsigned difference can stand for something negative
+        static bool subtracts(Stmt const *s) {
+            auto const *bin = dyn_cast_or_null<BinaryOperator>(s);
+            auto const *unary = dyn_cast_or_null<UnaryOperator>(s);
+            return (bin && bin->getOpcode() == BO_Sub) || (unary && unary->getOpcode() == UO_Minus) ||
+                   (s && std::ranges::any_of(s->children(), subtracts));
+        }
+
         bool isCount(Expr const *e) const {
-            auto isVariable = [&](Expr const *operand) {
-                auto const *ref = dyn_cast<DeclRefExpr>(operand->IgnoreParens());
-                return ref && ref->getDecl() == variable;
+            auto isCounted = [&](Expr const *operand) {
+                operand = operand->IgnoreParens();
+                return isa<DeclRefExpr, MemberExpr>(operand) && rootVariable(operand) == variable &&
+                       symbols.print(operand) == text;
             };
             if (auto const *unary = dyn_cast<UnaryOperator>(e))
-                return unary->isIncrementOp() && isVariable(unary->getSubExpr());
+                return unary->isIncrementOp() && isCounted(unary->getSubExpr());
             auto const *bin = dyn_cast<BinaryOperator>(e);
-            if (!bin || bin->getOpcode() != BO_AddAssign || !isVariable(bin->getLHS()) || !areReads(bin->getRHS()))
+            if (!bin || bin->getOpcode() != BO_AddAssign || !isCounted(bin->getLHS()) || !areReads(bin->getRHS()))
                 return false;
             Expr const *step = bin->getRHS()->IgnoreParenImpCasts();
             if (step->isValueDependent())
                 return false;
             if (auto const value = step->getIntegerConstantExpr(ctx))
                 return !value->isNegative();
-            return step->getType()->isUnsignedIntegerType(); // like a size
+            return step->getType()->isUnsignedIntegerType() && !subtracts(step); // like a size
         }
     };
 };
@@ -260,6 +295,8 @@ bool isInteger(Expr const *e) {
     return !e->isTypeDependent() && e->getType().getNonReferenceType()->isIntegralOrEnumerationType();
 }
 
+} // namespace
+
 // The container that `e` is an iterator of, or null: look through local iterator variables, offsets and
 // begin()/end()/data() (`first = v.begin() + 2`, `v.end()`, `std::begin(v)`).
 Expr const *iteratedContainer(Expr const *e, int depth = 0) {
@@ -277,8 +314,6 @@ Expr const *iteratedContainer(Expr const *e, int depth = 0) {
             return iteratedContainer(var->getInit(), depth + 1);
     return nullptr;
 }
-
-} // namespace
 
 // What a range, or an iterator into one, ranges over. A local container is itself, not what it was initialized with.
 export Range describeRange(Expr const *e) {
@@ -329,6 +364,39 @@ template <class SizeOf> class ValueSize {
 
     Poly size(Expr const *e) const {
         e = e->IgnoreParenImpCasts();
+        if (auto const it = sizes_.find(e); it != sizes_.end())
+            return it->second;
+        Poly result = computeSize(e);
+        sizes_.insert_or_assign(e, result);
+        return result;
+    }
+
+    // the size of `e` or `-e`, whichever is larger
+    Poly sizeOfEither(Expr const *e) const {
+        signs_.addNegated(e);
+        auto const other = negative(e);
+        return other ? size(e) + *other : size(e);
+    }
+
+  private:
+    // the size of `-e`, see negative
+    struct Negative {
+        std::optional<Poly> size;
+        bool hasNoName; // it depends on something that only has a description
+    };
+
+    ASTContext const &ctx_;
+    SizeOf const &sizeOf_;
+    Signs &signs_;
+    mutable int depth_ = 0;          // of initializers of variables
+    mutable bool hasNoName_ = false; // see Negative, for what is being computed
+    // What is known already: without this, the time doubles with every level of an expression, and is multiplied by the
+    // number of times that a variable is used with every variable that is computed from another one.
+    mutable std::map<Expr const *, Poly> sizes_;
+    mutable std::map<std::pair<Expr const *, bool>, Negative> negatives_; // the bool: inside an initializer
+    mutable std::map<VarDecl const *, std::optional<Poly>> initial_;      // for -v, by the initializer of v
+
+    Poly computeSize(Expr const *e) const {
         if (auto const constant = constantSize(e, ctx_))
             return Poly::constant(*constant);
         if (auto const *value = sameValue(e))
@@ -361,10 +429,11 @@ template <class SizeOf> class ValueSize {
                     return sizeOfNegative(rhs);
                 if (isNegativeConstant(rhs))
                     return sizeOfNegative(lhs);
-                Poly const product = size(lhs) * size(rhs);
                 auto const minusLhs = negative(lhs);
                 auto const minusRhs = negative(rhs);
-                return minusLhs && minusRhs ? product + *minusLhs * *minusRhs : product;
+                auto const both = minusLhs && minusRhs ? product(*minusLhs, *minusRhs) : Poly{};
+                auto const result = product(size(lhs), size(rhs));
+                return result && both ? *result + *both : sizeOf_(Range{SizeKind::plain, e});
             }
             case BO_Div:
                 if (isConstant(rhs))
@@ -380,19 +449,6 @@ template <class SizeOf> class ValueSize {
             return sizeOf_(Range{SizeKind::count, container->IgnoreParenImpCasts()});
         return sizeOf_(Range{SizeKind::plain, e});
     }
-
-    // the size of `e` or `-e`, whichever is larger
-    Poly sizeOfEither(Expr const *e) const {
-        signs_.addNegated(e);
-        auto const other = negative(e);
-        return other ? size(e) + *other : size(e);
-    }
-
-  private:
-    ASTContext const &ctx_;
-    SizeOf const &sizeOf_;
-    Signs &signs_;
-    mutable int depth_ = 0; // of initializers of variables
 
     bool isConstant(Expr const *e) const { return constantSize(e->IgnoreParenImpCasts(), ctx_).has_value(); }
 
@@ -428,6 +484,12 @@ template <class SizeOf> class ValueSize {
         return size(e);
     }
 
+    // nothing if it is too long to write out
+    static std::optional<Poly> product(Poly const &a, Poly const &b) {
+        bool const isShort = a.terms.size() <= 1 || b.terms.size() <= 1 || (a.isSmall(2) && b.isSmall(2));
+        return isShort ? std::optional(a * b) : std::nullopt;
+    }
+
     static std::optional<Poly> sum(std::optional<Poly> const &a, std::optional<Poly> const &b) {
         return a && b ? std::optional(*a + *b) : a ? a : b;
     }
@@ -438,21 +500,6 @@ template <class SizeOf> class ValueSize {
         if (auto const *list = dyn_cast_or_null<InitListExpr>(init); list && list->getNumInits() == 1)
             init = list->getInit(0);
         return init;
-    }
-
-    // the local variable that `e` is, or a member of, or null
-    static ValueDecl const *localVariable(Expr const *e) {
-        e = e->IgnoreParenImpCasts();
-        while (auto const *member = dyn_cast<MemberExpr>(e)) {
-            if (member->isArrow() || !isa<FieldDecl>(member->getMemberDecl()))
-                return nullptr;
-            e = member->getBase()->IgnoreParenImpCasts();
-        }
-        auto const *ref = dyn_cast<DeclRefExpr>(e);
-        auto const *variable = ref ? ref->getDecl() : nullptr;
-        return variable && isa<VarDecl, BindingDecl>(variable) && !isa<ParmVarDecl>(variable) && owner(variable)
-                   ? variable
-                   : nullptr;
     }
 
     // whether `e` is the smallest element of something, or an iterator to it: those can be anything
@@ -474,11 +521,46 @@ template <class SizeOf> class ValueSize {
         return false;
     }
 
-    // The size of `-e` for a leaf of an expression. Only the code of the function itself can suggest that a local
-    // variable is negative: by its initializer if it does not get smaller than that, and else by how it is changed.
+    // whether `e` is a size or a distance, or something else that is computed and never negative
+    static bool isNeverNegative(Expr const *e) {
+        using Names = std::initializer_list<std::string_view>;
+        if (subjectOf(e, {"size", "ssize", "length"}))
+            return true;
+        // the distance between two pointers or iterators
+        if (auto const *bin = dyn_cast<BinaryOperator>(e); bin && bin->getOpcode() == BO_Sub)
+            return bin->getLHS()->getType()->isPointerType();
+        if (auto const *op = dyn_cast<CXXOperatorCallExpr>(e); op && op->getOperator() == OO_Minus)
+            return op->getNumArgs() == 2;
+        if (auto const call = standardCall(e))
+            return std::ranges::contains(Names{"abs", "fabs", "sqrt", "size", "ssize", "distance", "count", "count_if"},
+                                         call->name);
+        auto const *call = dyn_cast<CallExpr>(e);
+        auto const *callee = call ? call->getDirectCallee() : nullptr;
+        return callee && callee->isExternC() &&
+               std::ranges::contains(Names{"abs", "labs", "llabs", "fabs", "sqrt"}, callee->getNameAsString());
+    }
+
+    // whether `e` is a call that computes something, unlike one that selects an element: `grid(row, column)`
+    static bool isComputed(Expr const *e) {
+        auto const *op = dyn_cast<CXXOperatorCallExpr>(e);
+        if (!op || op->getOperator() != OO_Call)
+            return false;
+        auto const *record = op->getArg(0)->getType()->getAsCXXRecordDecl();
+        return record && record->isLambda();
+    }
+
+    // The size of `-e` for a leaf of an expression. It is nothing for what is not negative as far as the function can
+    // tell: a size, something that only counts up, and what it gets from elsewhere and does not change (a parameter, a
+    // member, a global variable, or an element of those). The initializer decides for a local variable that it does
+    // not change. Anything else can be negative.
     std::optional<Poly> negativeLeaf(Expr const *e) const {
         if (auto const *conditional = dyn_cast<ConditionalOperator>(e))
             return sum(negative(conditional->getTrueExpr()), negative(conditional->getFalseExpr()));
+        if (auto const *unary = dyn_cast<UnaryOperator>(e); unary && unary->isIncrementDecrementOp())
+            return negative(unary->getSubExpr());
+        if (auto const *cast = dyn_cast<ExplicitCastExpr>(e);
+            cast && cast->getType()->isArithmeticType() && cast->getSubExpr()->getType()->isArithmeticType())
+            return negative(cast->getSubExpr());
         if (auto const call = standardCall(e); call && (call->name == "min" || call->name == "max")) {
             auto arguments = call->arguments;
             if (auto const *list = listOf(*call))
@@ -495,38 +577,69 @@ template <class SizeOf> class ValueSize {
             }
         }
         QualType const type = e->getType();
-        if (type->isDependentType() || !type->isArithmeticType() || type->isUnsignedIntegerType())
+        if (!type->isDependentType() && (!type->isArithmeticType() || type->isUnsignedIntegerType()))
+            return std::nullopt;
+        if (isNeverNegative(e) || iteratedContainer(e))
             return std::nullopt;
         auto kept = [&] {
+            if (depth_ > 0 && !isSelection(e)) { // the variable that it is the value of has a better name
+                hasNoName_ = true;
+                return Poly::constant(1);
+            }
             signs_.addNegated(e);
             return size(e);
         };
-        if (isSmallestElement(e))
+        if (isSmallestElement(e) || isComputed(e))
             return kept();
-        auto const *local = localVariable(e);
-        if (!local)
+        auto const *ref = dyn_cast<DeclRefExpr>(e);
+        if (ref && isa<BindingDecl>(ref->getDecl())) // what it is does not show
+            return kept();
+        // an iterator moves, but what matters is whether the elements change
+        auto const *container = iteratedBy(e);
+        auto const change = container ? signs_.changeOf(container, true) : signs_.changeOf(e);
+        if (change == Signs::Change::other)
+            return kept();
+        auto const *variable = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+        if (!variable || isa<ParmVarDecl>(variable) || !owner(variable) || variable->isCXXForRangeDecl())
             return std::nullopt;
-        auto const *variable = dyn_cast<VarDecl>(local);
-        if (!isa<DeclRefExpr>(e)) { // a member
-            return signs_.isMemberChanged(cast<MemberExpr>(e), local) ? std::optional(kept()) : std::nullopt;
-        }
-        if (!variable) // a structured binding: what it is does not show
+        if (!variable->hasInit())
+            return change == Signs::Change::none ? std::nullopt : std::optional(kept());
+        if (depth_ > 64)
             return kept();
-        auto const change = signs_.changeOf(variable);
-        if (change == Signs::Change::other || (change == Signs::Change::countsUp && !variable->hasInit()))
-            return kept();
-        if (!variable->hasInit() || variable->isCXXForRangeDecl() || depth_ > 8)
-            return std::nullopt;
+        if (auto const it = initial_.find(variable); it != initial_.end())
+            return it->second;
         ++depth_;
+        bool const outer = std::exchange(hasNoName_, false);
         auto result = negative(initializer(variable));
         --depth_;
+        if (std::exchange(hasNoName_, outer) || (result && !result->isSmall()))
+            result = kept();
+        initial_.insert_or_assign(variable, result);
         return result;
+    }
+
+    // `v` for `*it`, if `it` is an iterator of `v`, or null
+    static Expr const *iteratedBy(Expr const *e) {
+        auto const *iterator = isa<UnaryOperator, CXXOperatorCallExpr>(e) ? selectedFrom(e) : nullptr;
+        return iterator ? iteratedContainer(iterator) : nullptr;
     }
 
     // The size of `-e` as far as the code shows that it can be positive, up to a constant: at most `hi` for the
     // negative of `lo - hi`, and nothing for that of a parameter `n`.
     std::optional<Poly> negative(Expr const *e) const {
         e = e->IgnoreParenImpCasts();
+        std::pair const key{e, depth_ > 0};
+        auto it = negatives_.find(key);
+        if (it == negatives_.end()) {
+            bool const outer = std::exchange(hasNoName_, false);
+            auto result = computeNegative(e);
+            it = negatives_.insert_or_assign(key, Negative{std::move(result), std::exchange(hasNoName_, outer)}).first;
+        }
+        hasNoName_ = hasNoName_ || it->second.hasNoName;
+        return it->second.size;
+    }
+
+    std::optional<Poly> computeNegative(Expr const *e) const {
         if (isConstant(e))
             return std::nullopt;
         if (auto const *value = sameValue(e))
@@ -550,17 +663,30 @@ template <class SizeOf> class ValueSize {
                 return size(lhs);
             auto const minusLhs = negative(lhs);
             auto const minusRhs = negative(rhs);
-            return sum(minusLhs ? std::optional(*minusLhs * size(rhs)) : std::nullopt,
-                       minusRhs ? std::optional(size(lhs) * *minusRhs) : std::nullopt);
+            auto const left = minusLhs ? product(*minusLhs, size(rhs)) : Poly{};
+            auto const right = minusRhs ? product(size(lhs), *minusRhs) : Poly{};
+            if (!minusLhs && !minusRhs)
+                return std::nullopt;
+            return left && right ? *left + *right : sizeOf_(Range{SizeKind::plain, e});
         }
         case BO_Div:
             if (isConstant(rhs))
                 return isNegativeConstant(rhs) ? size(lhs) : negative(lhs);
-            return std::nullopt;
+            return sum(negative(lhs), negative(rhs) ? std::optional(size(lhs)) : std::nullopt);
+        case BO_Rem:
+        case BO_Shl:
         case BO_Shr:
             return negative(lhs);
-        default:
-            return std::nullopt;
+        case BO_And: { // it is only negative if both are
+            auto const minusLhs = negative(lhs);
+            auto const minusRhs = negative(rhs);
+            return minusLhs && minusRhs ? sum(minusLhs, minusRhs) : std::nullopt;
+        }
+        case BO_Or:
+        case BO_Xor:
+            return sum(negative(lhs), negative(rhs));
+        default: // a comparison or an assignment
+            return bin->isAssignmentOp() ? std::optional(size(e)) : std::nullopt;
         }
     }
 };

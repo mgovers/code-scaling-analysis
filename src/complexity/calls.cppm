@@ -76,6 +76,67 @@ const std::set<std::string> linearCalls = {
     "equal",       "to",          "filter", "reverse",       "remove",      "remove_if", "replace",
     "min_element", "max_element", "iota",   "inner_product", "partial_sum",
 };
+// the same, but as free functions only: a member function of that name (`list.unique()`, `m.rotate(angle)`) is
+// something else
+const std::set<std::string> linearFreeCalls = {
+    "adjacent_difference",
+    "adjacent_find",
+    "contains",
+    "copy_backward",
+    "destroy",
+    "erase",
+    "erase_if",
+    "exclusive_scan",
+    "find_if_not",
+    "find_last",
+    "find_last_if",
+    "find_last_if_not",
+    "fold_left",
+    "fold_left_first",
+    "fold_right",
+    "fold_right_last",
+    "generate",
+    "inclusive_scan",
+    "inplace_merge",
+    "is_heap",
+    "is_heap_until",
+    "is_partitioned",
+    "is_sorted",
+    "is_sorted_until",
+    "lexicographical_compare",
+    "make_heap",
+    "minmax_element",
+    "mismatch",
+    "move_backward",
+    "next_permutation",
+    "partition",
+    "partition_copy",
+    "prev_permutation",
+    "remove_copy",
+    "remove_copy_if",
+    "replace_copy",
+    "replace_copy_if",
+    "replace_if",
+    "reverse_copy",
+    "rotate",
+    "rotate_copy",
+    "sample",
+    "shift_left",
+    "shift_right",
+    "shuffle",
+    "stable_partition",
+    "swap_ranges",
+    "transform_exclusive_scan",
+    "transform_inclusive_scan",
+    "transform_reduce",
+    "uninitialized_copy",
+    "uninitialized_fill",
+    "uninitialized_move",
+    "unique",
+    "unique_copy",
+};
+// these are only linear if they are given a range: `min(v)`, but not `min(a, b)` or `min({a, b})`
+const std::set<std::string> linearRangeCalls = {"min", "max", "minmax"};
 const std::set<std::string> nlognCalls = {"sort", "stable_sort", "partial_sort", "nth_element"};
 
 // name of the called function, also when the call is unresolved because of errors
@@ -236,7 +297,19 @@ export class CallAnalyzer {
     // whether `call` is a standard algorithm or range adaptor with a cost of its own
     static bool isAlgorithm(Expr const *call) {
         std::string const name = calleeName(call);
-        return (linearCalls.contains(name) || nlognCalls.contains(name)) && !isNonStandard(call);
+        bool const isLinear = linearCalls.contains(name) || (linearFreeCalls.contains(name) && !objectOf(call)) ||
+                              (linearRangeCalls.contains(name) && !objectOf(call) && takesRange(call)) ||
+                              (name == "move" && !objectOf(call) && arguments(call).size() > 1);
+        return (isLinear || nlognCalls.contains(name)) && !isNonStandard(call);
+    }
+
+    // whether `call`, to a function that takes either values or a range of them, is given a range
+    static bool takesRange(Expr const *call) {
+        auto args = arguments(call);
+        std::erase_if(args, [](Expr const *arg) { return isa<CXXDefaultArgExpr>(arg); });
+        if (args.empty() || (args.size() > 1 && !isa<LambdaExpr, InitListExpr>(args[1]->IgnoreParenImpCasts())))
+            return false;
+        return !isa<InitListExpr, CXXStdInitializerListExpr>(withoutCopies(args[0]));
     }
 
     // `piped`: the range on the left of the `|` that `call` is the right-hand side of, if any
@@ -324,9 +397,14 @@ export class CallAnalyzer {
     struct Bindings {
         Arguments arguments;
         std::set<FunctionDecl const *> open; // the functions whose variables a later caller may know, see bindClosures
+        // what is known already: see derivedSize, and that in terms of the caller, by how many others it is used
+        // through
+        std::map<Symbol, std::optional<Poly>> values = {};
+        std::map<std::pair<Symbol, int>, std::optional<Poly>> derived = {};
     };
 
-    Poly inCallerTerms(Poly const &cost, FunctionDecl const *callee, Bindings const &bindings, int depth = 0) {
+    Poly inCallerTerms(Poly const &cost, FunctionDecl const *callee, Bindings &bindings, int depth = 0) {
+        int const degree = degreeInLocals(cost, bindings);
         return cost.substitute([&](Symbol const &s) -> std::optional<Poly> {
             Symbol const size = loops_.closeOverCaller(s);
             if (!size.variable())
@@ -338,9 +416,18 @@ export class CallAnalyzer {
                 if (it != bindings.arguments.end() && !isChanged(size, variable))
                     if (auto value = argumentsSize(size, it->second))
                         return value;
-                if (function && isWithin(function, callee) && depth < 8)
-                    if (auto const value = derivedSize(size, variable, callee))
-                        return inCallerTerms(*value, callee, bindings, depth + 1);
+                if (function && isWithin(function, callee) && depth < 8) {
+                    auto const [known, isNew] = bindings.derived.try_emplace({size, depth});
+                    if (isNew) {
+                        auto value = bindings.values.find(size);
+                        if (value == bindings.values.end())
+                            value = bindings.values.emplace(size, derivedSize(size, variable, callee)).first;
+                        if (value->second)
+                            known->second = inCallerTerms(*value->second, callee, bindings, depth + 1);
+                    }
+                    if (known->second && known->second->isSmall(degree))
+                        return known->second;
+                }
             }
             auto const *reader = evaluator_.currentFunction();
             bool const isAround = function && isWithin(reader, function);
@@ -353,6 +440,19 @@ export class CallAnalyzer {
                 name.variable = symbols_.inUnknownCall(*name.variable); // later callers do not know its value either
             return Poly::symbol(size.withName(std::move(name)));
         });
+    }
+
+    // how many local variables are multiplied in `cost`, at most
+    static int degreeInLocals(Poly const &cost, Bindings const &bindings) {
+        int result = 1;
+        for (auto const &[monomial, coefficient] : cost.terms) {
+            int degree = 0;
+            for (auto const &[size, exponent] : monomial)
+                if (size.variable() && !bindings.arguments.contains(*size.variable()))
+                    degree += exponent;
+            result = std::max(result, degree);
+        }
+        return result;
     }
 
     // whether `size`, which depends on `variable`, may differ from its first value when the function uses it
@@ -388,6 +488,7 @@ export class CallAnalyzer {
             return Poly::symbol(size.withName(size.name().withRoot(symbols_.name(value))));
         }
         bool known = true;
+        auto const *current = loops_.signs().setFunction(callee);
         Poly const result = sizeOfValue(
             value, ctx_,
             [&](Range const &range) {
@@ -395,6 +496,7 @@ export class CallAnalyzer {
                 return Poly::symbol(Symbol{range.kind, symbols_.name(range.what)});
             },
             loops_.signs(), loops_.signs().isNegated(variable));
+        loops_.signs().setFunction(current);
         return known ? std::optional(result) : std::nullopt;
     }
 

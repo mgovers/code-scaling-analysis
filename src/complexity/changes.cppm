@@ -129,14 +129,15 @@ void findCastAway(Stmt const *s, std::vector<QualType> &types) {
 
 class Uses {
   public:
-    // `function` is the body of the function that the variable is used in
+    // `function` is the body of the function that the variable is used in. Without a variable, the size is a number in
+    // the current object: `size_` or `limits_.low`.
     Uses(Symbol const &size, ValueDecl const *variable, Stmt const *function)
-        : variable_(variable), type_(typeOf(variable)), function_(function) {
-        std::string const text = size.name().text;
+        : variable_(variable), type_(variable ? typeOf(variable) : QualType{}), function_(function) {
+        std::string const text = (variable ? "" : ".") + size.name().text;
         std::string_view name = text;
         bool const isDirect = name.find_first_of("*&[(") == std::string_view::npos && !name.contains("->");
         name.remove_prefix(std::min(name.find_first_not_of("*&"), name.size()));
-        std::string const spelled = variable->getNameAsString();
+        std::string const spelled = variable ? variable->getNameAsString() : "";
         isVariable_ = isDirect && name == spelled;
         SizeKind const kind = size.withoutLogarithm().kind();
         if (kind == SizeKind::plain)
@@ -176,6 +177,8 @@ class Uses {
                    });
         if (auto const *ref = dyn_cast<DeclRefExpr>(s); ref && ref->getDecl() == variable_)
             return isRead(ref);
+        if (auto const *object = dyn_cast<CXXThisExpr>(s); object && !variable_)
+            return isRead(object);
         parents_.push_back(s);
         bool result = false;
         if (auto const *loop = dyn_cast<CXXForRangeStmt>(s)) // as it is written
@@ -217,6 +220,7 @@ class Uses {
         bool isKnown = true;    // whether `members` is all there is to know
         bool isBehind = false;  // behind a pointer
         bool isElement = false; // of a standard container
+        bool isPointer = false; // `this`: a pointer to all of it
     };
 
     bool isIterator() const {
@@ -249,8 +253,26 @@ class Uses {
         return !record || (record->hasDefinition() && !record->hasMutableFields());
     }
 
+    // whether nothing can be written through the member that the size is about, if the object is constant
+    bool isConstantMember(QualType object) const {
+        auto const *record = object->getAsCXXRecordDecl();
+        return record && !members_.empty() && std::ranges::any_of(record->fields(), [&](FieldDecl const *field) {
+                   return field->getName() == members_.front() && !field->isMutable() &&
+                          isConstantAllTheWay(field->getType());
+               });
+    }
+
     // whether the size is safe whatever is done with `e`; `parents` are the ones around it
     bool isSafe(Expr const *e, Part const &part, std::size_t parents) const {
+        if (part.isPointer) {
+            QualType const object = e->getType()->getPointeeType();
+            while (parents > 0 && isa<ParenExpr, ImplicitCastExpr>(parents_[parents - 1]))
+                --parents;
+            bool const isCast = parents > 0 && isa<ExplicitCastExpr>(parents_[parents - 1]) &&
+                                !isa<CXXStaticCastExpr>(parents_[parents - 1]); // which keeps a `const`
+            return !isCast && object.isConstQualified() && (isHarmless(object) || isConstantMember(object)) &&
+                   !isCastAway(object);
+        }
         if (isElsewhere(part))
             return true;
         if (subject_ == Subject::number && part.isBehind)
@@ -268,6 +290,7 @@ class Uses {
     // Whether the use `e` of the variable leaves the size alone: follow what becomes of it.
     bool isRead(Expr const *e) const {
         Part part;
+        part.isPointer = isa<CXXThisExpr>(e);
         for (std::size_t i = parents_.size();; --i) {
             if (isSafe(e, part, i))
                 return true;
@@ -292,7 +315,7 @@ class Uses {
                     --i;
                     continue;
                 }
-                if (member->isArrow())
+                if (member->isArrow() && !std::exchange(part.isPointer, false))
                     part.isBehind = true;
                 if (field->getParent()->isUnion() || !field->getIdentifier())
                     part.isKnown = false;
@@ -314,12 +337,13 @@ class Uses {
                     return isAddressOfConstant(i - 1);
                 if (unary->getOpcode() != UO_Deref)
                     return false;
-                part.isBehind = true;
+                if (!std::exchange(part.isPointer, false))
+                    part.isBehind = true;
             } else if (auto const *binary = dyn_cast<BinaryOperator>(outer)) {
                 if (binary->isAssignmentOp()) // an iterator that moves stays in its container
                     return binary->isCompoundAssignmentOp() && subject_ == Subject::container && isIterator() &&
                            binary->getLHS() == e;
-                if (e->isGLValue())
+                if (e->isGLValue() && !e->isTypeDependent()) // in a template, it is not known yet that it is read
                     return false;
                 if (binary->isComparisonOp() || (binary->isAdditiveOp() && !binary->getType()->isPointerType()))
                     return true;
@@ -450,7 +474,7 @@ class Uses {
 } // namespace
 
 // Whether `size`, which depends on `variable`, may differ in `body` from what it is at the start of it. If that is not
-// the whole body of a function, `function` is.
+// the whole body of a function, `function` is. Without `variable`, `size` is a number in the current object.
 export bool mayChange(Symbol const &size, ValueDecl const *variable, Stmt const *body, Stmt const *function = nullptr) {
     return !Uses{size, variable, function ? function : body}.areReads(body);
 }

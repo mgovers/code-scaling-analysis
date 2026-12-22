@@ -75,7 +75,7 @@ export class CostAnalyzer final : private CostEvaluator {
             visits_.push_back({def ? def : fd});
             Poly cost = Poly::constant(1);
             if (def) {
-                auto const scope = loops_.enterFunction();
+                auto const scope = loops_.enterFunction(def);
                 cost += this->cost(def->getBody());
             }
             result.cost = std::move(cost);

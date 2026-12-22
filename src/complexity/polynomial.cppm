@@ -7,6 +7,7 @@ module;
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <compare>
 #include <cstddef>
 #include <expected>
@@ -202,6 +203,22 @@ export struct Poly {
     }
     // the symbol that is printed as `text`
     static Poly symbol(std::string_view text) { return symbol(Symbol::parse(text)); }
+
+    // Whether a product of `degree` factors like this one stays small enough to be worth writing out. If not, it is
+    // better to give it a name.
+    bool isSmall(int degree = 1) const {
+        double coefficient = 0;
+        int highest = 0;
+        for (auto const &[monomial, c] : terms) {
+            coefficient += static_cast<double>(c);
+            int total = 0;
+            for (auto const &[symbol, exponent] : monomial)
+                total += exponent;
+            highest = std::max(highest, total);
+        }
+        return std::pow(static_cast<double>(terms.size()), degree) <= 256 && std::pow(coefficient, degree) <= 1e15 &&
+               static_cast<double>(highest) * degree <= 32;
+    }
 
     Poly &operator+=(Poly const &o) {
         for (auto const &[m, c] : o.terms)

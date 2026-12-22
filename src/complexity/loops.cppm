@@ -144,7 +144,7 @@ export class LoopNest {
   public:
     // `partitioned`: see Options::partitioned
     LoopNest(ASTContext const &ctx, Symbols &symbols, std::vector<std::string> const &partitioned)
-        : ctx_(ctx), symbols_(symbols), partitioned_(partitioned) {}
+        : ctx_(ctx), symbols_(symbols), partitioned_(partitioned), signs_(symbols) {}
 
     Signs &signs() { return signs_; }
 
@@ -199,27 +199,32 @@ export class LoopNest {
         ~Scope() {
             nest_.enclosing_.erase(nest_.enclosing_.begin() + size_, nest_.enclosing_.end());
             nest_.functionStart_ = functionStart_;
+            nest_.signs_.setFunction(function_);
         }
 
       private:
         friend LoopNest;
-        // enters `loop`, or else a function
-        Scope(LoopNest &nest, std::optional<Loop> loop)
-            : nest_(nest), size_(nest.enclosing_.size()), functionStart_(nest.functionStart_) {
-            if (loop)
-                nest_.enclosing_.push_back(*std::move(loop));
-            else
-                nest_.functionStart_ = size_;
+        // enters `loop`
+        Scope(LoopNest &nest, Loop loop)
+            : nest_(nest), size_(nest.enclosing_.size()), functionStart_(nest.functionStart_),
+              function_(nest.signs_.function()) {
+            nest_.enclosing_.push_back(std::move(loop));
+        }
+        Scope(LoopNest &nest, FunctionDecl const *function)
+            : nest_(nest), size_(nest.enclosing_.size()), functionStart_(nest.functionStart_),
+              function_(nest.signs_.setFunction(function)) {
+            nest_.functionStart_ = size_;
         }
         LoopNest &nest_;
         std::ptrdiff_t size_; // of the nest around the scope
         std::size_t functionStart_;
+        FunctionDecl const *function_;
     };
 
     // what is analyzed until the end of the scope is inside `loop`
     Scope enter(Loop loop) { return {*this, std::move(loop)}; }
-    // what is analyzed until the end of the scope is the body of another function
-    Scope enterFunction() { return {*this, std::nullopt}; }
+    // what is analyzed until the end of the scope is the body of `function`
+    Scope enterFunction(FunctionDecl const *function) { return {*this, function}; }
 
     struct Size {
         Poly value;
