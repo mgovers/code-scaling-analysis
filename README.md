@@ -49,6 +49,9 @@ file or one of its parents.
 - **Flags after `--` are all passed on.** You typed them, like the command itself. Do not copy them from code that you do
   not trust. If they do not compile anything, such as `-E`, the tool stops with exit status 2. Flags given with `--extra-arg` are added to the database, and are filtered with it.
 
+Files are read as C++, also headers named `.h` and files with an unknown extension. Only `.c` files are read as C, and
+files of which the flags say so with `-x c`.
+
 ### Partitions (sparse structures)
 
 Nested loops over a sparse representation are linear, not quadratic: summed over the rows, every element is visited once.

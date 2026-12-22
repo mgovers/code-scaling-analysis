@@ -240,6 +240,79 @@ if(err MATCHES "error|warning|ignored")
     message(FATAL_ERROR "C and C++ files: unexpected messages:\n${err}")
 endif()
 
+# --- a header named .h is parsed as C++, whatever the flags come from
+set(cxx_header
+    "#include <vector>\ntemplate <class T> int size(std::vector<T> const &v) { int n = 0; for (T x : v) n += x; return n; }\n"
+)
+set(c_header "static inline int c(int class) { return class; }\n")
+
+# runs on a header, with extra arguments, and expects no message and `part` in the result
+function(run_header header part)
+    run(0 ${header} ${ARGN})
+    expect("${out}" "${part}")
+    if(err MATCHES "error|warning|ignored")
+        message(FATAL_ERROR "${header};${ARGN}: unexpected messages:\n${err}")
+    endif()
+endfunction()
+
+file(WRITE "${WORK_DIR}/h/fixed/box.h" "${cxx_header}")
+file(WRITE "${WORK_DIR}/h/fixed/box.inl" "${cxx_header}")
+file(WRITE "${WORK_DIR}/h/fixed/compile_flags.txt" "-std=c++23\n")
+file(WRITE "${WORK_DIR}/h/json/box.h" "${cxx_header}")
+file(WRITE "${WORK_DIR}/h/json/similar.h" "${cxx_header}")
+file(WRITE "${WORK_DIR}/h/json/other.cpp" "void other() {}\n")
+file(
+    WRITE "${WORK_DIR}/h/json/compile_commands.json"
+    "[{\"directory\": \"${WORK_DIR}/h/json\", \"file\": \"box.h\",
+       \"arguments\": [\"mpicxx\", \"-std=c++23\", \"-c\", \"box.h\"]},
+      {\"directory\": \"${WORK_DIR}/h/json\", \"file\": \"other.cpp\",
+       \"arguments\": [\"mpicxx\", \"-std=c++23\", \"-c\", \"other.cpp\"]}]\n"
+)
+foreach(trust IN ITEMS "" "--trust-compile-flags")
+    foreach(header IN ITEMS fixed/box.h fixed/box.inl json/box.h json/similar.h)
+        run_header(h/${header} "O(count(v))" ${trust})
+    endforeach()
+endforeach()
+run_header(h/fixed/box.h "O(count(v))" -- -std=c++23)
+run_header(h/fixed/box.h "O(count(v))" --)
+
+# Without a database: Clang also searches the directories above the given one, so only the root has none.
+run(0 -p / h/fixed/box.h)
+expect("${out}" "O(count(v))")
+expect("${err}" "Running without flags")
+
+# an explicit language wins
+file(WRITE "${WORK_DIR}/h/c/c.h" "${c_header}")
+file(WRITE "${WORK_DIR}/h/c/compile_flags.txt" "-x\nc\n")
+file(WRITE "${WORK_DIR}/h/cxx/a.c" "template <class T> void cxx(T) {}\n")
+file(WRITE "${WORK_DIR}/h/cxx/compile_flags.txt" "-x\nc++\n")
+file(WRITE "${WORK_DIR}/h/cjson/c.h" "${c_header}")
+file(WRITE "${WORK_DIR}/h/cjson/similar.h" "${c_header}")
+file(
+    WRITE "${WORK_DIR}/h/cjson/compile_commands.json"
+    "[{\"directory\": \"${WORK_DIR}/h/cjson\", \"file\": \"c.h\",
+       \"arguments\": [\"cc\", \"-x\", \"c\", \"-c\", \"c.h\"]}]\n"
+)
+foreach(trust IN ITEMS "" "--trust-compile-flags")
+    run_header(h/cjson/c.h ": c\n" ${trust})
+    run_header(h/cjson/similar.h ": c\n" ${trust})
+    run_header(h/c/c.h ": c\n" ${trust})
+    run_header(h/cxx/a.c ": cxx\n" ${trust})
+endforeach()
+run_header(h/fixed/box.h "O(count(v))" -- -x c++)
+run_header(h/c/c.h ": c\n" -- -x c)
+run_header(c/a.c ": c\n" --)
+
+# the filter still applies to a header
+file(WRITE "${WORK_DIR}/flags/a.h" "void f() {}\n")
+file(WRITE "${WORK_DIR}/config/a.h" "void f() {}\n")
+foreach(header IN ITEMS flags/a.h config/a.h)
+    run(0 ${header})
+    if(EXISTS "${MARKER}")
+        message(FATAL_ERROR "${header}: ran a program")
+    endif()
+endforeach()
+
 # --- a file that is not in the database gets the flags of a similar one, without a message
 file(WRITE "${WORK_DIR}/c/other.hpp" "void header() {}\n")
 run(0 c/other.hpp)

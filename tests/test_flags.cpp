@@ -254,6 +254,30 @@ TEST_CASE("A target cannot be a GPU, in any spelling") {
     CHECK(filter({"-march=x86-64-v3"}, "a.cu").kept == Flags{"-march=x86-64-v3"});
 }
 
+TEST_CASE("C++ is the language of files whose name does not tell") {
+    auto const preferred = [](Flags const &flags, std::string const &file) {
+        Flags commandLine{"clang"};
+        commandLine.insert(commandLine.end(), flags.begin(), flags.end());
+        return csa::preferCxx(commandLine, file);
+    };
+    CHECK(preferred({}, "a.h") == Flags{"clang", "-x", "c++-header"});
+    CHECK(preferred({}, "a.inl") == Flags{"clang", "-x", "c++-header"});
+    CHECK(preferred({}, "dir.c/header") == Flags{"clang", "-x", "c++-header"});
+    CHECK(preferred({"-x", "c"}, "a.h") == Flags{"clang", "-x", "c++-header", "-x", "c"}); // the last one counts
+    CHECK(preferred({"--driver-mode=cl"}, "a.h") == Flags{"clang", "/TP", "--driver-mode=cl"});
+    for (std::string const file : {"a.c", "a.cpp", "a.hpp", "a.cppm", "a.hip"})
+        CHECK(preferred({"-g"}, file) == Flags{"clang", "-g"});
+}
+
+TEST_CASE("A language that Clang guessed from the name of a similar file is removed") {
+    Flags const derived{"clang", "-DX", "-x", "c-header", "-std=c++23", "--", "a.h"};
+    Flags const without{"clang", "-DX", "-std=c++23", "--", "a.h"};
+    CHECK(csa::withoutGuessedLanguage(derived, "b.h", {"cc", "-DX", "b.h"}) == without);
+    // not a guess
+    CHECK(csa::withoutGuessedLanguage(derived, "b.h", {"cc", "-xc", "b.h"}) == derived);
+    CHECK(csa::withoutGuessedLanguage(derived, "b.c", {"cc", "-DX", "b.c"}) == derived);
+}
+
 TEST_CASE("Only one architecture of a universal binary is used") {
     auto const [kept, dropped] = filter({"-arch", "x86_64", "-arch", "arm64"});
     CHECK(kept == Flags{"-arch", "x86_64"});
