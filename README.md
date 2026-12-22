@@ -129,8 +129,9 @@ the class, and names the first few library functions under `not counted`. In JSO
 `"unknown"` lists the symbols that stand for something unknown, and `"not_counted"` everything that is left out.
 
 The class of an incomplete result is that of the known part: `O(n*unknown(f))` is `at least linear`, as if `f` were
-constant, and `O(iter@5)` is `at least constant`. The function itself can be in a higher class. In JSON, `"class"` is
-only the name, so do not use it without `"incomplete"`.
+constant, and `O(iter@5)` is `at least constant`. The function itself can be in a higher class. The known part is an
+upper bound itself, so `at least linear` does not mean that the function cannot be faster: it means that filling in the
+rest does not make this bound lower. In JSON, `"class"` is only the name, so do not use it without `"incomplete"`.
 
 A result that is not incomplete is meant as an upper bound on how the cost grows, given the hints, which are not
 checked. These are choices:
@@ -138,12 +139,15 @@ checked. These are choices:
 - Allocating memory, taking a lock and adding to the end of a vector count as constant.
 - Destroying a parameter that is passed by value belongs to the caller, and is not in the cost of the function itself.
 - The start of a loop is taken as not negative, unless the function shows that it can be.
-- The size of a loop is what it is at the start. If the loop itself visibly makes it larger, the loop is `iter@N`.
+- The size of a loop is what it is at the start. If the loop itself visibly makes it larger, the loop is `iter@N`. So is
+  a loop to an end that is kept in a variable (`it != end`), if it does more with the container than reading it, unless
+  adding elements would make that end invalid, as for a vector.
 
 And these are known gaps, which do not show in the result:
 
 - An overrider in another source file is not seen if there is one in this file.
-- A loop does not notice that a function that it calls makes a container or a bound larger.
+- A loop does not notice that a function that it calls makes a container or a bound larger, or changes the step to zero
+  (`i += step`, or `i += block.size()` after reading an empty block).
 - Code that the compiler rejected can be missing altogether.
 - The cost of an own `get` for structured bindings, of catching an exception by value, of functions that a `cleanup`
   attribute names, and of constructing an array with a variable length (a compiler extension) is not counted.
