@@ -1227,16 +1227,16 @@ export class CallAnalyzer {
         auto const *record = type->getAsCXXRecordDecl();
         bool const isClosure = record && record->isLambda(); // which cannot be assigned to, if it has captures
         auto const *function = owner(var);
+        auto const *init = isa<ParmVarDecl>(var) ? nullptr : initialValue(var);
         if (isClosure && isa<ParmVarDecl>(var) && function && isWithin(evaluator_.currentFunction(), function))
             closures.passed.insert_range(makersIn(type));
-        else if (isClosure && !isa<ParmVarDecl>(var) && !var->isCXXForRangeDecl() && var->hasInit() && depth < 8)
-            findClosures(closures, var->getInit(), depth);
+        else if (isClosure && init && !var->isCXXForRangeDecl() && depth < 8)
+            findClosures(closures, init, depth);
         else
             closures.unknown.insert_range(makersIn(type));
         // what a `std::function` calls is not known, but at least what it starts with can be counted
-        if (record && record->isInStdNamespace() && record->getName() == "function" && !isa<ParmVarDecl>(var) &&
-            var->hasInit() && depth < 8)
-            findClosures(closures, var->getInit(), depth);
+        if (record && record->isInStdNamespace() && record->getName() == "function" && init && depth < 8)
+            findClosures(closures, init, depth);
     }
 
     static std::vector<FunctionDecl const *> functionsAround(Decl const *decl) {

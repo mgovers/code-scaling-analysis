@@ -40,11 +40,17 @@
 // CHECK: ex::call_referred O(count(u)) incomplete
 // CHECK: ex::call_viewed O(count(u)) complete
 //
+// `run` calls what it is given m times, and what is in a `std::function` is not known.
+// CHECK: ex::job O(m*unknown(ex::run::f)) incomplete
+// CHECK: ex::job_of_two_values O(m*unknown(ex::run::f)) incomplete
+//
 // Controls: the same with `=`.
+// CHECK: ex::job_assigned O(m*unknown(ex::run::f)) incomplete
 // CHECK: ex::from_negative_assigned O(first + high) incomplete
 // CHECK: ex::by_constant_assigned O(high) incomplete
 // CHECK: ex::iterator_assigned O(count(items) + unknown(begin) + unknown(end)) incomplete
 
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -174,4 +180,24 @@ void viewed(std::vector<int> const &items) {
     }
 }
 void call_viewed(std::vector<int> const &u) { viewed(u); }
+
+int run(std::function<int(int)> const &f, int m) {
+    int sum = 0;
+    for (int i = 0; i < m; ++i) {
+        sum += f(i);
+    }
+    return sum;
+}
+template <typename T> int job(T base, int m) {
+    std::function<int(int)> f([base](int n) { return n; });
+    return run(f, m);
+}
+template <typename T> int job_assigned(T base, int m) {
+    std::function<int(int)> f = [base](int n) { return n; };
+    return run(f, m);
+}
+template <typename T> int job_of_two_values(T a, T b, int m) {
+    std::function<int(int)> f(a, b);
+    return run(f, m);
+}
 } // namespace ex
