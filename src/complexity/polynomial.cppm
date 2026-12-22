@@ -126,9 +126,9 @@ export class Symbol {
   public:
     // `openOver`: for a part or total, the loop that it still has to be summed over (see repeat)
     Symbol(SizeKind kind, Name name, std::optional<LoopId> openOver = std::nullopt, bool isLog = false)
-        : kind_(kind), isLog_(isLog), openOver_(openOver), text_(prefix(kind, isLog)), variable_(name.variable),
+        : kind_(kind), isLog_(isLog), openOver_(openOver), text_(std::move(name.text)), variable_(name.variable),
           begin_(name.begin), length_(name.length), place_(name.place) {
-        text_ += name.text;
+        text_.insert(0, prefix(kind, isLog));
         text_.append(suffixLength(), ')');
     }
 
@@ -207,7 +207,7 @@ export class Symbol {
     std::optional<PlaceId> place_;
 
     static std::string prefix(SizeKind kind, bool isLog) {
-        std::string const log = isLog ? "log(" : "";
+        std::string log = isLog ? "log(" : "";
         switch (kind) {
         case SizeKind::plain:
             return log;
@@ -476,7 +476,7 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
                 Poly power = Poly::constant(1);
                 for (int k = 0; k < e; ++k)
                     power = power * base;
-                base = power;
+                base = std::move(power);
             }
             return base;
         };
@@ -551,7 +551,7 @@ std::string toString(Monomial const &m) {
     std::string s;
     for (auto const &[sym, e] : m) {
         if (!s.empty())
-            s += "*";
+            s += '*';
         s += sym.text();
         if (e > 1)
             s += "^" + std::to_string(e);
@@ -613,7 +613,7 @@ export std::string bigO(Poly const &p) {
 }
 
 // The class of the known part: what the class would be if everything that could not be derived were constant.
-export std::string complexityClass(Poly const &p) {
+export std::string_view complexityClass(Poly const &p) {
     std::pair<int, int> highest{0, 0};
     for (auto const &[m, c] : p.terms)
         if (c != 0)

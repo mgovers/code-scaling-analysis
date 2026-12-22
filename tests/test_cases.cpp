@@ -19,8 +19,9 @@
 //
 // `// OPTION: partitioned=<substring>` passes a partition hint to the analysis, `// OPTION:
 // bound=<pattern>=<expression>` a bound hint (in order, like `--bound`), and `// OPTION: source=<file>` analyzes
-// another file of the case directory together with the main one. Functions without an expectation line are ignored. The
-// cases need not compile.
+// another file of the case directory together with the main one. Functions without an expectation line are ignored.
+//
+// A case has to compile, because the analysis can miss code with errors. Those that must not are in `doNotCompile`.
 
 #include <doctest/doctest.h>
 
@@ -32,6 +33,7 @@
 #include <iterator>
 #include <optional>
 #include <regex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -42,6 +44,9 @@ import csa.analysis;
 
 namespace {
 namespace fs = std::filesystem;
+
+// the cases with compile errors on purpose
+std::set<std::string> const doNotCompile{"broken"};
 
 struct Expectation {
     std::string function;
@@ -104,12 +109,19 @@ std::optional<std::string> verify(Expectation const &expected, std::vector<csa::
     return expected.function + ": expected " + answer + ", analyzed " + analyzed;
 }
 
+std::vector<std::string> linesOf(fs::path const &file) {
+    std::ifstream in{file};
+    std::vector<std::string> lines;
+    for (std::string line; std::getline(in, line);)
+        lines.push_back(line);
+    return lines;
+}
+
 csa::Options parseOptions(fs::path const &file) {
-    std::ifstream in(file);
     std::regex const partitioned{R"(^// OPTION: partitioned=(\S+)\s*$)"};
     std::regex const bound{R"(^// OPTION: bound=(.+?)\s*$)"};
     csa::Options options;
-    for (std::string line; std::getline(in, line);) {
+    for (auto const &line : linesOf(file)) {
         if (std::smatch m; std::regex_match(line, m, partitioned))
             options.partitioned.push_back(m[1]);
         if (std::smatch m; std::regex_match(line, m, bound)) {
@@ -132,8 +144,7 @@ bool hidesExpectation(std::string const &line) {
 // all files of a case, since an expectation outside the main one is not read
 void checkNoHiddenExpectations(fs::path const &main) {
     for (auto const &entry : fs::directory_iterator(main.parent_path())) {
-        std::ifstream in(entry.path());
-        for (std::string line; std::getline(in, line);) {
+        for (auto const &line : linesOf(entry.path())) {
             bool const hidden = hidesExpectation(line) || (entry.path() != main && parseExpectation(line));
             CHECK_MESSAGE(!hidden, entry.path().filename().string() << ": not read as an expectation: " << line);
         }
@@ -141,9 +152,8 @@ void checkNoHiddenExpectations(fs::path const &main) {
 }
 
 std::vector<Expectation> parseExpectations(fs::path const &file) {
-    std::ifstream in(file);
     std::vector<Expectation> expected;
-    for (std::string line; std::getline(in, line);)
+    for (auto const &line : linesOf(file))
         if (auto e = parseExpectation(line))
             expected.push_back(std::move(*e));
     return expected;
@@ -151,10 +161,9 @@ std::vector<Expectation> parseExpectations(fs::path const &file) {
 
 // the files of a case: the main one and those named by `// OPTION: source=<file>`
 std::vector<std::string> sourceFiles(fs::path const &file) {
-    std::ifstream in(file);
     std::regex const source{R"(^// OPTION: source=(\S+)\s*$)"};
     std::vector<std::string> sources{file.string()};
-    for (std::string line; std::getline(in, line);)
+    for (auto const &line : linesOf(file))
         if (std::smatch m; std::regex_match(line, m, source)) {
             auto const other = file.parent_path() / m[1].str();
             REQUIRE_MESSAGE(fs::exists(other), other.string() << " does not exist");
@@ -269,6 +278,11 @@ TEST_CASE("Complexity of the test cases") {
             auto const [results, notAnalyzed, compileErrors, droppedFlags] =
                 csa::analyze(compilations, sourceFiles(file), parseOptions(file), true);
             CHECK(notAnalyzed.empty());
+            if (doNotCompile.contains(name))
+                CHECK_MESSAGE(!compileErrors.empty(), name << " compiles: remove it from doNotCompile");
+            else
+                for (auto const &path : compileErrors)
+                    FAIL_CHECK(path << " has compile errors");
             for (auto const &expectation : expected) {
                 auto const failure = verify(expectation, results);
                 CHECK_MESSAGE(!failure.has_value(), failure.value_or(""));
