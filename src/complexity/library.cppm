@@ -69,7 +69,7 @@ Names const containers{"vector",
 Names const contiguous{"vector", "array", "basic_string", "basic_string_view", "span", "initializer_list", "bitset"};
 Names const views{"basic_string_view", "span"};
 
-// Views that compute each element in one step, if what they are a view of does
+// Views that compute each element in one step, if what they are a view of does. A `single_view` holds its element.
 Names const plainViews{"iota_view",     "subrange",  "ref_view",    "zip_view",    "enumerate_view",
                        "elements_view", "take_view", "single_view", "common_view", "reverse_view"};
 // the function objects in `std::views` that make those
@@ -126,8 +126,10 @@ Names const holders{"optional",
                     "exception_ptr"};
 Names const pointers{"unique_ptr", "shared_ptr", "__shared_ptr", "weak_ptr", "__weak_ptr"};
 Names const atomics{"atomic", "__atomic_base", "__atomic_float", "atomic_flag", "atomic_ref"};
-Names const locks{"mutex",        "recursive_mutex", "shared_mutex", "timed_mutex",
-                  "__mutex_base", "lock_guard",      "unique_lock",  "shared_lock"};
+Names const mutexes{"mutex",       "recursive_mutex",       "shared_mutex",
+                    "timed_mutex", "recursive_timed_mutex", "shared_timed_mutex",
+                    "__mutex_base"};
+Names const locks{"lock_guard", "unique_lock", "shared_lock"}; // of one of those
 Names const exceptions{"exception",    "logic_error",   "invalid_argument",    "domain_error",      "length_error",
                        "out_of_range", "runtime_error", "range_error",         "overflow_error",    "underflow_error",
                        "bad_alloc",    "bad_cast",      "bad_optional_access", "bad_variant_access"};
@@ -209,8 +211,9 @@ Names const arithmetic{
     "min", "max", "minmax", "clamp", "swap", "exchange", "make_pair", "make_tuple", "make_optional", "cmp_equal",
     "cmp_not_equal", "cmp_less", "cmp_greater", "cmp_less_equal", "cmp_greater_equal", "in_range", "duration_cast",
     "time_point_cast", "is_eq", "is_neq", "is_lt", "is_lteq", "is_gt", "is_gteq"};
-// Of C, besides the arithmetic that the compiler knows. Memory is allocated in one step, whatever its size.
-Names const cFunctions{"malloc", "free",  "aligned_alloc", "abort",           "exit", "_Exit", "quick_exit",
+// Of C, besides the arithmetic that the compiler knows. Memory is allocated in one step, whatever its size. `exit` is
+// not here: it destroys what is global, and calls what was registered for that.
+Names const cFunctions{"malloc", "free",  "aligned_alloc", "abort",           "_Exit",
                        "time",   "clock", "__assert_fail", "__errno_location"};
 // Compiler builtins that do not only compute a number, which the compiler does not say about them.
 Names const builtins{
@@ -286,12 +289,41 @@ bool isPlain(QualType type) {
     return isIterator(type) || (isOneOf(record, values) && std::ranges::all_of(typeArguments(record), isPlain));
 }
 
+// whether a view can go to any of its elements in one step
+bool hasRandomAccess(QualType type) {
+    auto const *record = standardClass(type);
+    if (isOneOf(record, containers))
+        return isOneOf(record, contiguous) || isOneOf(record, {"deque"});
+    return isPlainView(record) && std::ranges::all_of(typeArguments(record), [](QualType argument) {
+               return withoutReference(argument)->isScalarType() || isIterator(argument, true) ||
+                      hasRandomAccess(argument);
+           });
+}
+
 bool isPlainView(CXXRecordDecl const *record) {
     auto const arguments = typeArguments(record);
-    return isOneOf(record, plainViews) && !arguments.empty() && std::ranges::all_of(arguments, [](QualType type) {
-               auto const *base = standardClass(type);
-               return isPlain(type) || isOneOf(base, containers) || isPlainView(base);
-           });
+    if (!isOneOf(record, plainViews) || arguments.empty())
+        return false;
+    if (isOneOf(record, {"single_view"}))
+        return std::ranges::all_of(arguments, isPlain);
+    // the end of a view of a list, which the reverse of it starts at, may have to be searched for
+    if (isOneOf(record, {"reverse_view"}))
+        return isOneOf(standardClass(arguments.front()), {"ref_view"}) || hasRandomAccess(arguments.front());
+    return std::ranges::all_of(arguments, [](QualType type) {
+        auto const *base = standardClass(type);
+        return isPlain(type) || isOneOf(base, containers) || isPlainView(base);
+    });
+}
+
+bool isLock(CXXRecordDecl const *record) {
+    return isOneOf(record, mutexes) ||
+           (isOneOf(record, locks) &&
+            std::ranges::all_of(typeArguments(record), [](auto t) { return isOneOf(standardClass(t), mutexes); }));
+}
+
+bool isFunctionPointer(QualType type) {
+    type = withoutReference(type);
+    return type->isFunctionType() || type->isFunctionPointerType() || type->isMemberFunctionPointerType();
 }
 
 // whether the arguments that say how a container works (how it compares and allocates) are from the standard library
@@ -343,7 +375,8 @@ export class Library {
             return true;
         if (isConstantBuiltin(fd))
             return true;
-        if (fd->isReplaceableGlobalAllocationFunction() || fd->isReservedGlobalPlacementOperator())
+        if ((fd->isReplaceableGlobalAllocationFunction() && !(fd->hasBody() && !isSystem(fd))) ||
+            fd->isReservedGlobalPlacementOperator())
             return true;
         if (!isSystem(fd)) // also if it adds something to namespace std
             return false;
@@ -515,12 +548,23 @@ export class Library {
         // `min({a, b, c})`: the list is written out
         if ((name == "min" || name == "max" || name == "minmax") && fd->getNumParams() == 1)
             return allParameters(fd, isListOfPlain);
+        bool const compares = name == "min" || name == "max" || name == "minmax" || name == "clamp";
         if (arithmetic.contains(name) || fd->getLiteralIdentifier())
-            return fd->getNumParams() > 0 && allParameters(fd, isPlain);
+            return fd->getNumParams() > 0 &&
+                   allParameters(fd,
+                                 [&](QualType type) {
+                                     return isPlain(type) || (compares && isOperatorObject(standardClass(type)));
+                                 }) &&
+                   !(compares && std::ranges::any_of(fd->parameters(), [](ParmVarDecl const *parameter) {
+                         return isFunctionPointer(parameter->getType()); // which is called to compare
+                     }));
         if (fd->isOverloadedOperator()) // `p != nullptr` only compares pointers
             return allParameters(fd,
                                  [](QualType type) { return isPlain(type) || isOneOf(standardClass(type), pointers); });
-        return name == "make_exception_ptr" || name == "current_exception" || name == "uncaught_exceptions";
+        if (name == "make_exception_ptr") // which copies what it is given
+            return allParameters(
+                fd, [](QualType type) { return isPlain(type) || isOneOf(standardClass(type), exceptions); });
+        return name == "current_exception" || name == "uncaught_exceptions";
     }
 
     // whether what `type` has can be handed over in one step
@@ -544,10 +588,11 @@ export class Library {
         if (space && space->getDeclName().getAsString() == "views" && name.starts_with('_')) {
             name.erase(0, 1);
             std::ranges::transform(name, name.begin(), [](unsigned char c) { return std::tolower(c); });
-            return viewMakers.contains(name) && allParameters(method, [](QualType type) {
+            bool const isSingle = name == "single"; // which holds what it is given
+            return viewMakers.contains(name) && allParameters(method, [&](QualType type) {
                        auto const *range = standardClass(type);
                        return isPlain(type) || isPlainView(range) ||
-                              (isOneOf(range, containers) && type->isLValueReferenceType());
+                              (isOneOf(range, containers) && type->isLValueReferenceType() && !isSingle);
                    });
         }
         if (name == "__fn")
@@ -570,8 +615,8 @@ export class Library {
                 types, [&](QualType t) { return !t->isDependentType() && t.isDestructedType() == QualType::DK_none; });
         };
         if (isa<CXXDestructorDecl>(method)) {
-            if (isPlain(type) || isOneOf(record, locks) || isOneOf(record, exceptions) ||
-                isOneOf(record, {"allocator", "reference_wrapper", "exception_ptr"}))
+            if (isPlain(type) || isLock(record) || isOneOf(record, exceptions) ||
+                isOneOf(record, {"allocator", "reference_wrapper"})) // not `exception_ptr`, which can hold anything
                 return true;
             if (isOneOf(record, contiguous))
                 return hasStandardPolicies(record) && !elements.empty() && areTrivial(elements | std::views::take(1));
@@ -585,7 +630,9 @@ export class Library {
         }
         auto const *constructor = cast<CXXConstructorDecl>(method);
         if (constructor->isCopyOrMoveConstructor() || method->getNumParams() == 0) {
-            if (isCheapValue(record) || isPlainView(record))
+            // the values that it starts with can have constructors of their own
+            bool const isEmpty = method->getNumParams() == 0 && !isOneOf(record, {"optional"});
+            if ((isCheapValue(record) && (!isEmpty || std::ranges::all_of(elements, isPlain))) || isPlainView(record))
                 return true;
         } else if (isPlainView(record) && isOneOf(record, {"iota_view", "subrange", "ref_view"})) {
             return true;
@@ -594,7 +641,7 @@ export class Library {
             return true;
         if (isPlain(type))
             return allParameters(method, [](QualType t) { return isPlain(t) || isTag(t); });
-        if (isOneOf(record, locks) || isOneOf(record, {"allocator", "reference_wrapper", "exception_ptr"}))
+        if (isLock(record) || isOneOf(record, {"allocator", "reference_wrapper", "exception_ptr"}))
             return true;
         if (isOneOf(record, exceptions) && (constructor->isCopyOrMoveConstructor() || method->getNumParams() == 0))
             return true;
@@ -691,7 +738,7 @@ export class Library {
             return (atomicOperations.contains(name) || method->isOverloadedOperator() ||
                     isa<CXXConversionDecl>(method)) &&
                    std::ranges::all_of(elements, isPlain);
-        if (isOneOf(record, locks))
+        if (isLock(record))
             return Names{"lock", "unlock", "try_lock", "owns_lock", "lock_shared", "unlock_shared"}.contains(name);
         if (isOneOf(record, exceptions))
             return name == "what" || name == "operator=";

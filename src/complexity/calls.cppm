@@ -147,6 +147,9 @@ const std::set<std::string> callsOnly = {
     "for_each",    "any_of",       "all_of",           "none_of",  "find_if",
     "find_if_not", "find_last_if", "find_last_if_not", "count_if", "is_partitioned",
 };
+// these add everything to a value that they are given, which they may copy each time
+const std::set<std::string> folds = {"accumulate",       "reduce",    "inner_product",
+                                     "transform_reduce", "fold_left", "fold_right"};
 // these are only linear if they are given a range: `min(v)`, but not `min(a, b)` or `min({a, b})`
 const std::set<std::string> linearRangeCalls = {"min", "max", "minmax"};
 const std::set<std::string> nlognCalls = {"sort", "stable_sort", "partial_sort", "nth_element"};
@@ -632,8 +635,11 @@ export class CallAnalyzer {
         };
         if (auto const *range = piped ? piped : objectOf(call); range && !isRange(range->getType()))
             return false;
-        return std::ranges::all_of(arguments(call), [&](Expr const *arg) {
+        auto const args = arguments(call);
+        return std::ranges::all_of(args, [&](Expr const *arg) {
             QualType const type = arg->getType();
+            if (folds.contains(calleeName(call)) && (piped || arg != args.front()) && isContainer(type))
+                return false;
             if (Library::isPlainRange(type) && !isCallable(type))
                 return isRange(type);
             auto const *record = type.getNonReferenceType()->getAsCXXRecordDecl();
