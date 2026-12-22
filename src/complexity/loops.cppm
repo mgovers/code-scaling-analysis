@@ -146,12 +146,10 @@ export class LoopNest {
     LoopNest(ASTContext const &ctx, Symbols &symbols, std::vector<std::string> const &partitioned)
         : ctx_(ctx), symbols_(symbols), partitioned_(partitioned) {}
 
-    // of the variables in the loops described so far
     Signs &signs() { return signs_; }
 
     // Describe a loop inside the current nest. It only becomes part of the nest with enter().
     Loop describe(ForStmt const *f) {
-        signs_.addCounters(f, ctx_);
         Loop loop{idOf(f), placeholder(f)};
         if (auto const *decls = dyn_cast_or_null<DeclStmt>(f->getInit()); decls && decls->isSingleDecl())
             loop.variable = dyn_cast<VarDecl>(decls->getSingleDecl());
