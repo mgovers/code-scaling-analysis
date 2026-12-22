@@ -30,6 +30,7 @@ import csa.polynomial;
 import csa.symbols;
 import csa.ranges;
 import csa.loops;
+import csa.summary;
 
 using namespace clang;
 
@@ -40,17 +41,17 @@ export using Overriders = std::map<CXXMethodDecl const *, std::vector<CXXMethodD
 
 // The recursion a call takes part in: what its arguments and callee cost. Implemented by csa.cost, which imports this
 // module.
-export class CostModel {
+export class CostEvaluator {
   public:
     virtual Poly cost(Stmt const *s) = 0;
     // all iterations of `loop`, which each evaluate `parts`
     virtual Poly repeated(Loop const &loop, std::vector<Stmt const *> const &parts) = 0;
-    virtual Poly functionCost(FunctionDecl const *fd) = 0;
+    virtual FunctionSummary const &summary(FunctionDecl const *fd) = 0;
     // the function whose body is being analyzed
     virtual FunctionDecl const *currentFunction() const = 0;
 
   protected:
-    ~CostModel() = default;
+    ~CostEvaluator() = default;
 };
 
 // The declaration of `fd` that has its body (for an instantiation without one: that of the template), or null. The
@@ -180,8 +181,9 @@ bool isNonStandard(Expr const *call) {
 
 export class CallAnalyzer {
   public:
-    CallAnalyzer(ASTContext const &ctx, Symbols &symbols, LoopNest &loops, Overriders overriders, CostModel &model)
-        : ctx_(ctx), symbols_(symbols), loops_(loops), overriders_(std::move(overriders)), model_(model) {}
+    CallAnalyzer(ASTContext const &ctx, Symbols &symbols, LoopNest &loops, Overriders overriders,
+                 CostEvaluator &evaluator)
+        : ctx_(ctx), symbols_(symbols), loops_(loops), overriders_(std::move(overriders)), evaluator_(evaluator) {}
 
     // The cost of `s` if it is a call, including its arguments and the function it calls. This is the only place that
     // decides what counts as a call: anything else that runs a function (such as a constructor) belongs here too.
@@ -198,7 +200,7 @@ export class CallAnalyzer {
     Symbols &symbols_;
     LoopNest &loops_;
     Overriders overriders_;
-    CostModel &model_;
+    CostEvaluator &evaluator_;
     std::map<VarDecl const *, Expr const *> fixedValues_; // see csa::fixedValue
 
     static std::vector<Expr const *> arguments(Expr const *call) {
@@ -224,7 +226,7 @@ export class CallAnalyzer {
             return pipeCost(pipe, piped);
         Poly argCost;
         for (auto const *a : arguments(call))
-            argCost += model_.cost(a);
+            argCost += evaluator_.cost(a);
         return argCost + (isAlgorithm(call) ? algorithmCost(call, piped) : functionCallCost(call));
     }
 
@@ -239,7 +241,7 @@ export class CallAnalyzer {
         Expr const *e = operand->IgnoreParenImpCasts();
         if (piped && (asPipe(e) || isAlgorithm(e)))
             return callCost(e, piped);
-        return model_.cost(operand);
+        return evaluator_.cost(operand);
     }
 
     // an algorithm is a loop over its range, with the bodies of the lambdas that are passed to it inside
@@ -259,12 +261,12 @@ export class CallAnalyzer {
                 element = op->getParamDecl(0);
         }
         if (!piped) // no argument tells which range it is
-            return model_.repeated(loops_.describeAlgorithm(call), bodies);
+            return evaluator_.repeated(loops_.describeAlgorithm(call), bodies);
         Range const range = describeRange(piped);
         if (!nlognCalls.contains(calleeName(call)))
-            return model_.repeated(loops_.describeAlgorithm(call, range, Poly::constant(1), element), bodies);
+            return evaluator_.repeated(loops_.describeAlgorithm(call, range, Poly::constant(1), element), bodies);
         Poly const comparisons = logarithm(loops_.sizeOf(range, LoopNest::PartRule::element).value);
-        return model_.repeated(loops_.describeAlgorithm(call, range, comparisons, nullptr), bodies);
+        return evaluator_.repeated(loops_.describeAlgorithm(call, range, comparisons, nullptr), bodies);
     }
 
     // a call to a function that is not an algorithm: constant, plus what the function costs if its body is known
@@ -272,29 +274,30 @@ export class CallAnalyzer {
         Poly c = Poly::constant(1);
         FunctionDecl const *fd = resolveCallee(call);
         if (fd && !ctx_.getSourceManager().isInSystemHeader(fd->getLocation())) {
-            c += substituteArguments(model_.functionCost(fd), fd, cast<CallExpr>(call));
+            c += costFor(fd, cast<CallExpr>(call));
             // a virtual call may reach any overrider: add them all (an upper bound; usually there is one)
             if (auto const *method = dyn_cast<CXXMethodDecl>(fd); method && method->isVirtual())
                 if (auto it = overriders_.find(method->getCanonicalDecl()); it != overriders_.end())
                     for (auto const *overrider : it->second)
-                        c += substituteArguments(model_.functionCost(overrider), overrider, cast<CallExpr>(call));
+                        c += costFor(overrider, cast<CallExpr>(call));
         }
         return c;
     }
 
-    // Express the cost of `callee` in terms of the arguments of this call. Its other variables mean nothing here: they
-    // get the name of the function in front.
-    Poly substituteArguments(Poly const &calleeCost, FunctionDecl const *callee, CallExpr const *call) {
+    // The cost of `callee` in terms of the arguments of this call. Its other variables mean nothing here: they get the
+    // name of the function in front.
+    Poly costFor(FunctionDecl const *callee, CallExpr const *call) {
+        FunctionSummary const &summary = evaluator_.summary(callee);
         FunctionDecl const *def = definition(callee);
         if (!def)
-            return calleeCost;
+            return summary.cost;
         Arguments arguments;
-        bindArguments(arguments, def, call);
+        bindArguments(arguments, summary, def, call);
         bindClosures(arguments, call);
-        return inCallerTerms(calleeCost, def, arguments);
+        return inCallerTerms(summary.cost, def, arguments);
     }
 
-    using Arguments = std::map<ValueDecl const *, Expr const *>; // by parameter
+    using Arguments = std::map<VariableId, Expr const *>; // by parameter
 
     Poly inCallerTerms(Poly const &cost, FunctionDecl const *callee, Arguments const &arguments, int depth = 0) {
         return cost.substitute([&](Symbol const &s) -> std::optional<Poly> {
@@ -304,7 +307,7 @@ export class CallAnalyzer {
             auto const *variable = symbols_.declaration(*size.variable());
             auto const *function = owner(variable);
             if (size.name().length > 0) {
-                if (auto it = arguments.find(variable); it != arguments.end())
+                if (auto it = arguments.find(*size.variable()); it != arguments.end())
                     if (auto value = argumentSize(size, it->second))
                         return value;
                 if (function && isWithin(function, callee) && depth < 8)
@@ -312,7 +315,7 @@ export class CallAnalyzer {
                         return inCallerTerms(*value, callee, arguments, depth + 1);
             }
             // a lambda in an argument of an algorithm is analyzed as a part of the current function
-            auto const *reader = model_.currentFunction();
+            auto const *reader = evaluator_.currentFunction();
             if (function && function != callee && isWithin(function, reader) && !isWithin(reader, function))
                 return Poly::symbol(size);
             return Poly::symbol(size.withName(symbols_.visibleFrom(reader, size.name())));
@@ -350,17 +353,19 @@ export class CallAnalyzer {
         return known ? std::optional(result) : std::nullopt;
     }
 
-    static void bindArguments(Arguments &arguments, FunctionDecl const *def, CallExpr const *call) {
+    static void bindArguments(Arguments &arguments, FunctionSummary const &summary, FunctionDecl const *def,
+                              CallExpr const *call) {
         auto const *method = dyn_cast<CXXMethodDecl>(def);
         unsigned const offset =
             isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction() ? 1 : 0;
-        for (unsigned i = 0; i < def->getNumParams() && i + offset < call->getNumArgs(); ++i)
-            arguments.emplace(def->getParamDecl(i), call->getArg(i + offset));
+        for (unsigned i = 0; i < summary.params.size() && i + offset < call->getNumArgs(); ++i)
+            if (summary.params[i])
+                arguments.emplace(*summary.params[i], call->getArg(i + offset));
     }
 
     // A closure that is called or passed on here, but was made by another function (`make(values)(n)`, or
     // `auto job = make(values); job(n)`), refers to the parameters of that function: bind those too.
-    static void bindClosures(Arguments &arguments, CallExpr const *call) {
+    void bindClosures(Arguments &arguments, CallExpr const *call) {
         for (auto const *arg : call->arguments()) {
             Expr const *e = withoutCopies(arg);
             if (auto const *ref = dyn_cast<DeclRefExpr>(e))
@@ -372,7 +377,7 @@ export class CallAnalyzer {
             if (!record || !record->isLambda() || !maker->getDirectCallee())
                 continue;
             if (auto const *def = definition(maker->getDirectCallee()))
-                bindArguments(arguments, def, maker);
+                bindArguments(arguments, evaluator_.summary(def), def, maker);
         }
     }
 

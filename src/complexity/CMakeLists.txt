@@ -15,6 +15,7 @@ target_sources(
         FILE_SET CXX_MODULES
             FILES
                 symbols.cppm
+                summary.cppm
                 ranges.cppm
                 loops.cppm
                 calls.cppm
@@ -52,6 +53,7 @@ else()
             clangTooling
             clangFrontend
             clangAST
+            clangUnifiedSymbolResolution
             clangASTMatchers
             clangBasic
             LLVMSupport

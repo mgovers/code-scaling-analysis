@@ -16,6 +16,7 @@
 //  - csa.symbols: names of sizes
 //  - csa.ranges: what a range or loop bound is about
 //  - csa.loops: how often loops run
+//  - csa.summary: what is known about a function
 //  - csa.calls: what calls cost
 //  - csa.cost: the recursion over statements and functions
 //  - csa.analysis (this file): finds the functions to analyze, and drives Clang
@@ -45,6 +46,7 @@ module;
 export module csa.analysis;
 
 import csa.polynomial;
+import csa.summary;
 import csa.calls;
 import csa.cost;
 
@@ -128,9 +130,9 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
         }
         r.file = sm.getFilename(fd->getLocation()).str();
         r.line = sm.getPresumedLineNumber(fd->getLocation());
-        auto [cost, recursive] = an_.analyze(fd);
-        r.cost = cost.anonymous();
-        r.recursive = recursive;
+        auto const &summary = an_.analyze(fd);
+        r.cost = summary.cost.anonymous();
+        r.recursive = summary.recursive;
         for (auto const &[pattern, bound] : opts_.bounds)
             r.cost = r.cost.rewrite(pattern, bound);
         results_.push_back(std::move(r));
