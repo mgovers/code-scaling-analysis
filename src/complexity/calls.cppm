@@ -342,13 +342,15 @@ export class CallAnalyzer {
                     if (auto const value = derivedSize(size, variable, callee))
                         return inCallerTerms(*value, callee, bindings, depth + 1);
             }
-            // a lambda in an argument of an algorithm is analyzed as a part of the current function
             auto const *reader = evaluator_.currentFunction();
-            if (function && function != callee && isWithin(function, reader) && !isWithin(reader, function))
-                return Poly::symbol(size);
-            Name name = symbols_.visibleFrom(reader, size.name());
-            if (function && !isWithin(reader, function) && !bindings.open.contains(function->getCanonicalDecl()))
-                name = {std::move(name.text)}; // no one can tell its value any more: it is only a name from here on
+            bool const isAround = function && isWithin(reader, function);
+            // a lambda in an argument of an algorithm is analyzed as a part of the current function
+            bool const isInside = function && function != callee && isWithin(function, reader) && !isAround;
+            Name name = isInside ? size.name() : symbols_.visibleFrom(reader, size.name());
+            if (isInside || isAround)
+                name.variable = symbols_.inThisCall(*name.variable);
+            else if (function && !bindings.open.contains(function->getCanonicalDecl()))
+                name.variable = symbols_.inUnknownCall(*name.variable); // later callers do not know its value either
             return Poly::symbol(size.withName(std::move(name)));
         });
     }

@@ -40,6 +40,10 @@
 // CHECK: ex::global_and_constant O(make::k)
 // CHECK: ex::replaced O(make::k)
 //
+// a closure that is called by an object comes back to the function that made it, which does know its own variables
+//
+// CHECK: ex::through_object O(big)
+//
 // controls: twice the same one, and one at a time
 //
 // CHECK: ex::same_twice O(big)
@@ -165,4 +169,18 @@ template <class F> void replace_and_run(std::optional<F> job, F f, int big) {
     f();
 }
 void replaced(int big) { replace_and_run(std::optional{make(1)}, make(3), big); }
+
+template <class F> struct Runner {
+    F job;
+    void run() { job(); }
+};
+void run_by_object(int k) {
+    auto job = [k] {
+        for (int i = 0; i < k; ++i) {
+        }
+    };
+    Runner<decltype(job)> runner{job};
+    runner.run();
+}
+void through_object(int big) { run_by_object(big); }
 } // namespace ex
