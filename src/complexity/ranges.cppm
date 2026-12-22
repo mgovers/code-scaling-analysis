@@ -18,6 +18,7 @@ module;
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 export module csa.ranges;
 
@@ -78,14 +79,31 @@ bool isCompileTimeConstant(Expr const *e) {
     return var && var->isConstexpr();
 }
 
-// `it` in `it + n` and `it - n`
-Expr const *offsetFrom(Expr const *e) {
-    if (auto const *bin = dyn_cast<BinaryOperator>(e); bin && bin->isAdditiveOp())
-        return bin->getLHS();
-    if (auto const *op = dyn_cast<CXXOperatorCallExpr>(e);
-        op && op->getNumArgs() == 2 && (op->getOperator() == OO_Plus || op->getOperator() == OO_Minus))
-        return op->getArg(0);
-    return nullptr;
+// `it` in `it + n`, `n + it` and `it - n`, if n is a number: the sum of two containers is not an offset from the first.
+// `isNumber` tells whether an operand is one.
+Expr const *offsetFrom(Expr const *e, auto const &isNumber) {
+    Expr const *lhs = nullptr;
+    Expr const *rhs = nullptr;
+    bool isSum = false;
+    if (auto const *bin = dyn_cast<BinaryOperator>(e); bin && bin->isAdditiveOp()) {
+        lhs = bin->getLHS();
+        rhs = bin->getRHS();
+        isSum = bin->getOpcode() == BO_Add;
+    } else if (auto const *op = dyn_cast<CXXOperatorCallExpr>(e);
+               op && op->getNumArgs() == 2 && (op->getOperator() == OO_Plus || op->getOperator() == OO_Minus)) {
+        lhs = op->getArg(0);
+        rhs = op->getArg(1);
+        isSum = op->getOperator() == OO_Plus;
+    }
+    if (!lhs)
+        return nullptr;
+    if (isNumber(rhs))
+        return lhs;
+    return isSum && isNumber(lhs) ? rhs : nullptr;
+}
+
+bool isInteger(Expr const *e) {
+    return !e->isTypeDependent() && e->getType().getNonReferenceType()->isIntegralOrEnumerationType();
 }
 
 // The container that `e` is an iterator of, or null: look through local iterator variables, offsets and
@@ -94,7 +112,8 @@ Expr const *iteratedContainer(Expr const *e, int depth = 0) {
     if (depth > 8)
         return nullptr;
     e = withoutCopies(e);
-    if (auto const *base = offsetFrom(e))
+    // inside a template the type of an offset may not be known: what is left has to turn out to be an iterator
+    if (auto const *base = offsetFrom(e, [](Expr const *n) { return n->isTypeDependent() || isInteger(n); }))
         return iteratedContainer(base, depth + 1);
     if (auto const *container = subjectOf(e, {"begin", "end", "cbegin", "cend", "data"}))
         return withoutCopies(container);
@@ -111,9 +130,26 @@ export Range describeRange(Expr const *e) {
     if (auto const *container = iteratedContainer(e))
         return {SizeKind::count, container};
     e = withoutCopies(e);
-    while (auto const *base = offsetFrom(e)) // a pointer that is not known to point into a container
+    while (auto const *base = offsetFrom(e, isInteger)) // a pointer that is not known to point into a container
         e = withoutCopies(base);
     return {SizeKind::count, e};
+}
+
+// The strings that `e` puts together (`a` and `b` in `a + "." + b`), or nothing if it is not such a sum. What does not
+// scale with the input, a literal or a single character, is left out.
+export std::optional<std::vector<Expr const *>> concatenated(Expr const *e) {
+    auto const *op = dyn_cast<CXXOperatorCallExpr>(withoutCopies(e));
+    if (!op || op->getOperator() != OO_Plus || op->getNumArgs() != 2 || !op->getDirectCallee() ||
+        !op->getDirectCallee()->isInStdNamespace())
+        return std::nullopt;
+    std::vector<Expr const *> strings;
+    for (auto const *operand : op->arguments()) {
+        if (auto nested = concatenated(operand))
+            strings.append_range(*nested);
+        else if (!isInteger(operand) && !isa<StringLiteral>(operand->IgnoreParenImpCasts()))
+            strings.push_back(operand);
+    }
+    return strings;
 }
 
 // The value of a constant as a number of iterations: at least 1. A compile-time constant that cannot be evaluated yet

@@ -227,6 +227,13 @@ export class LoopNest {
     // The size of `range` inside the current nest. This is the one place that decides whether that is a part of
     // something, for loops, algorithms and arguments alike.
     Size sizeOf(Range const &range, PartRule rule) {
+        if (auto const strings = concatenated(range.what)) {
+            Combined all;
+            Poly value;
+            for (auto const *string : *strings)
+                value += all.add(sizeOf(describeRange(string), rule));
+            return {strings->empty() ? Poly::constant(1) : std::move(value), all.partitionOf()};
+        }
         ValueDecl const *via = nullptr;
         std::optional<std::size_t> outer;
         if (rule == PartRule::mentioned)
@@ -250,6 +257,22 @@ export class LoopNest {
     }
 
   private:
+    // Several sizes that are used together. They are a part only if all of them are part of the same thing: a loop to
+    // `n + a[i]` does more than that.
+    class Combined {
+      public:
+        Poly add(Size size) {
+            partitionOf_.insert(size.partitionOf);
+            return std::move(size.value);
+        }
+        std::optional<LoopId> partitionOf() const {
+            return partitionOf_.size() == 1 ? *partitionOf_.begin() : std::nullopt;
+        }
+
+      private:
+        std::set<std::optional<LoopId>> partitionOf_;
+    };
+
     ASTContext const &ctx_;
     Symbols &symbols_;
     std::vector<std::string> const &partitioned_;
@@ -311,18 +334,14 @@ export class LoopNest {
         return {SizeKind::part, std::move(whole), loop};
     }
 
-    // The size of a bound. The loop walks a partition if all of the bound is a part of the same thing: with `n + a[i]`
-    // it does more than that.
+    // The size of a bound. A product with a part is not a part.
     Size boundSize(Expr const *bound) {
-        std::set<std::optional<LoopId>> partitionOf;
-        Poly value = sizeOfValue(bound, ctx_, [&](Range const &range) {
-            Size size = sizeOf(range, PartRule::mentioned);
-            partitionOf.insert(size.partitionOf);
-            return size.value;
-        });
+        Combined all;
+        Poly value =
+            sizeOfValue(bound, ctx_, [&](Range const &range) { return all.add(sizeOf(range, PartRule::mentioned)); });
         bool const isSum = std::ranges::all_of(
             value.terms, [](auto const &term) { return term.first.size() == 1 && term.first.begin()->second == 1; });
-        return {std::move(value), isSum && partitionOf.size() == 1 ? *partitionOf.begin() : std::nullopt};
+        return {std::move(value), isSum ? all.partitionOf() : std::nullopt};
     }
 
     // the iteration count of a while/do loop: its cap if it has one, else a placeholder named after the line
