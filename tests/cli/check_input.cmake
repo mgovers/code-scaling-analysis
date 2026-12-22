@@ -323,6 +323,48 @@ expect("${err}" "not analyzed: good.cpp")
 run(2 --bound=nonsense good.cpp --)
 run(2 --no-such-option good.cpp --)
 
+# a file without functions has no results, but the output is still complete
+file(WRITE "${WORK_DIR}/nothing.cpp" "int nothing;\n")
+run(0 nothing.cpp --)
+if(NOT "${out}${err}" STREQUAL "")
+    message(FATAL_ERROR "text without results:\n${out}${err}")
+endif()
+run(0 --json nothing.cpp --)
+if(NOT out STREQUAL "[\n]\n")
+    message(FATAL_ERROR "JSON without results:\n${out}")
+endif()
+
+# results that cannot be written, both when the output fits in a buffer and when it does not
+if(EXISTS /dev/full)
+    set(many "")
+    foreach(i RANGE 500)
+        string(APPEND many "void f${i}() {}\n")
+    endforeach()
+    file(WRITE "${WORK_DIR}/many.cpp" "${many}")
+    foreach(
+        arguments
+        IN
+        ITEMS
+            "good.cpp"
+            "many.cpp"
+            "--json;nothing.cpp"
+            "--json;good.cpp"
+            "--json;many.cpp"
+    )
+        execute_process(
+            COMMAND "${CSA}" ${arguments} --
+            WORKING_DIRECTORY "${WORK_DIR}"
+            RESULT_VARIABLE rc
+            OUTPUT_FILE /dev/full
+            ERROR_VARIABLE err
+        )
+        if(NOT rc STREQUAL "1")
+            message(FATAL_ERROR "${arguments}: full disk, status ${rc}: ${err}")
+        endif()
+        expect("${err}" "csa-complexity: ")
+    endforeach()
+endif()
+
 # a directory that does not exist, as in an outdated database, does not end the run
 file(WRITE "${WORK_DIR}/stale/a.cpp" "void stale() {}\n")
 file(WRITE "${WORK_DIR}/stale/b.cpp" "void fresh() {}\n")

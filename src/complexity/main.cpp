@@ -4,7 +4,7 @@
 
 // csa-complexity: estimate the (pre-optimization) algorithmic complexity of functions from the Clang AST.
 // See analysis.cppm for the cost model. Exit status: 0 if every file was analyzed, also with compile errors; 1 if one
-// was not, or an error stopped the tool; 2 for invalid options.
+// was not, or an error stopped the tool, such as a full disk; 2 for invalid options.
 
 #include "clang/Tooling/CommonOptionsParser.h"
 #include "clang/Tooling/CompilationDatabase.h"
@@ -13,9 +13,11 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
 #include <exception>
 #include <expected>
 #include <format>
+#include <print>
 #include <ranges>
 #include <set>
 #include <string>
@@ -161,33 +163,34 @@ void printWarnings(csa::Analysis const &analysis) {
 
 using csa::bigO, csa::complexityClass, csa::toString;
 
+std::string jsonEntry(csa::Result const &r, bool allCodeAnalyzed) {
+    return std::format(
+        R"({{"function": "{}", "file": "{}", "line": {}, "cost": "{}", "big_o": "{}", "class": "{}", "recursive": {}, )"
+        R"("incomplete": {}, "unknown": {}, "not_counted": {}, "source": "{}", "parameters": "{}", "terms": {}, )"
+        R"("all_code_analyzed": {}}})",
+        jsonEscape(r.name), jsonEscape(r.file), r.line, jsonEscape(toString(r.cost)), jsonEscape(bigO(r.cost)),
+        complexityClass(r.cost), r.recursive, r.isIncomplete(), jsonList(csa::placeholders(r.cost)),
+        jsonList(r.notCounted), jsonEscape(r.source), jsonEscape(r.parameters), jsonTerms(r), allCodeAnalyzed);
+}
+
 void printJson(csa::Analysis const &analysis) {
     // of the whole run, because a file with a problem may have no entry of its own
     bool const allCodeAnalyzed = analysis.notAnalyzed.empty() && analysis.compileErrors.empty();
-    llvm::outs() << "[\n";
-    for (std::size_t i = 0; i < analysis.results.size(); ++i) {
-        auto const &r = analysis.results[i];
-        llvm::outs() << "  {\"function\": \"" << jsonEscape(r.name) << "\", \"file\": \"" << jsonEscape(r.file)
-                     << "\", \"line\": " << r.line << ", \"cost\": \"" << jsonEscape(toString(r.cost))
-                     << "\", \"big_o\": \"" << jsonEscape(bigO(r.cost)) << "\", \"class\": \""
-                     << complexityClass(r.cost) << "\", \"recursive\": " << (r.recursive ? "true" : "false")
-                     << ", \"incomplete\": " << (r.isIncomplete() ? "true" : "false")
-                     << ", \"unknown\": " << jsonList(csa::placeholders(r.cost))
-                     << ", \"not_counted\": " << jsonList(r.notCounted) << ", \"source\": \"" << jsonEscape(r.source)
-                     << "\", \"parameters\": \"" << jsonEscape(r.parameters) << "\", \"terms\": " << jsonTerms(r)
-                     << ", \"all_code_analyzed\": " << (allCodeAnalyzed ? "true" : "false") << "}"
-                     << (i + 1 < analysis.results.size() ? "," : "") << "\n";
+    std::print("[");
+    for (std::string_view separator = "\n"; auto const &r : analysis.results) {
+        std::print("{}  {}", separator, jsonEntry(r, allCodeAnalyzed));
+        separator = ",\n";
     }
-    llvm::outs() << "]\n";
+    std::print("\n]\n");
 }
 
 void printText(std::vector<csa::Result> const &results) {
     for (auto const &r : results) {
-        llvm::outs() << r.file << ":" << r.line << ": " << r.name << "\n    cost  = " << toString(r.cost)
-                     << "\n    class = " << (r.isIncomplete() ? "at least " : "") << complexityClass(r.cost) << " "
-                     << bigO(r.cost) << (r.recursive ? " (recursive)" : "") << "\n";
+        std::print("{}:{}: {}\n    cost  = {}\n    class = {}{} {}{}\n", r.file, r.line, r.name, toString(r.cost),
+                   r.isIncomplete() ? "at least " : "", complexityClass(r.cost), bigO(r.cost),
+                   r.recursive ? " (recursive)" : "");
         if (!r.notCounted.empty())
-            llvm::outs() << "    not counted = " << shortList(r.notCounted) << "\n";
+            std::println("    not counted = {}", shortList(r.notCounted));
     }
 }
 
@@ -202,6 +205,11 @@ int run(int argc, char const **argv) {
         printJson(analysis);
     else
         printText(analysis.results);
+    // what is still in the buffer can fail to be written as well, and nothing reports that at the end of the program
+    if (std::fflush(stdout) != 0 || std::ferror(stdout) != 0) {
+        llvm::errs() << "csa-complexity: the results could not be written\n";
+        return 1;
+    }
     return analysis.notAnalyzed.empty() ? 0 : 1;
 }
 
