@@ -19,8 +19,9 @@
 //
 // `// OPTION: partitioned=<substring>` passes a partition hint to the analysis, `// OPTION:
 // bound=<pattern>=<expression>` a bound hint (in order, like `--bound`), and `// OPTION: source=<file>` analyzes
-// another file of the case directory together with the main one. Functions without an expectation line are ignored. The
-// cases need not compile.
+// another file of the case directory together with the main one. Functions without an expectation line are ignored.
+//
+// A case has to compile, because the analysis can miss code with errors. Those that must not are in `doNotCompile`.
 
 #include <doctest/doctest.h>
 
@@ -32,6 +33,7 @@
 #include <iterator>
 #include <optional>
 #include <regex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -42,6 +44,9 @@ import csa.analysis;
 
 namespace {
 namespace fs = std::filesystem;
+
+// the cases with compile errors on purpose
+std::set<std::string> const doNotCompile{"broken"};
 
 struct Expectation {
     std::string function;
@@ -273,6 +278,11 @@ TEST_CASE("Complexity of the test cases") {
             auto const [results, notAnalyzed, compileErrors, droppedFlags] =
                 csa::analyze(compilations, sourceFiles(file), parseOptions(file), true);
             CHECK(notAnalyzed.empty());
+            if (doNotCompile.contains(name))
+                CHECK_MESSAGE(!compileErrors.empty(), name << " compiles: remove it from doNotCompile");
+            else
+                for (auto const &path : compileErrors)
+                    FAIL_CHECK(path << " has compile errors");
             for (auto const &expectation : expected) {
                 auto const failure = verify(expectation, results);
                 CHECK_MESSAGE(!failure.has_value(), failure.value_or(""));

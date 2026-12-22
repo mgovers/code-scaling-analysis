@@ -22,7 +22,7 @@
 // CHECK: ex::each_by_declared O(count(v)*unknown(ex::declared))
 // a comparison of a sort
 // CHECK: ex::sorted_by_declared O(count(v)*log(count(v))*unknown(ex::less))
-// which overrider runs depends on the element
+// which overrider runs depends on the element. Without an instance, `for_each` is matched by name.
 // CHECK: ex::each_by_virtual O(count(v)*unknown(ex::Shape::draw)) incomplete
 // for a template without an instance, what `+` calls is not known
 // CHECK: ex::each_by_generic O(count(v)) incomplete
@@ -117,9 +117,9 @@ void each_by_forwarding(std::vector<int> const &v) { std::for_each(v.begin(), v.
 struct Shape {
     virtual void draw() const {}
 };
-void each_by_virtual(std::vector<Shape> const &v) { std::for_each(v.begin(), v.end(), &Shape::draw); }
-void each_by_generic(std::vector<int> const &v) {
-    std::for_each(v.begin(), v.end(), [](auto x, auto y) { return x + y; });
+template <class T> void each_by_virtual(T const &v) { std::ranges::for_each(v, &Shape::draw); }
+template <class T> void each_by_generic(std::vector<int> const &v, T const &y) {
+    std::for_each(v.begin(), v.end(), [&y](auto x) { return x + y; });
 }
 
 void nothing(int) {}

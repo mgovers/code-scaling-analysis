@@ -165,7 +165,8 @@ void call_reference_wrapper(int m) { reference_wrapper(m); }
 
 void moved(int k) {
     int n = 1;
-    std::move(n) *= k;
+    int &&r = std::move(n);
+    r *= k;
     for (int i = 0; i < n; ++i) {
     }
 }
