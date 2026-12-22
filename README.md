@@ -300,7 +300,8 @@ says so, and also if one is gone. The start of `compare.py` has the exact rule.
 - an expensive new function, unless a chosen function calls it.
 
 An unknown function with another name is yellow, although it can be the same one. "Not there any more" in the report
-helps to see that.
+helps to see that. Functions that call each other recursively can also give a yellow if only their order in the file
+changes, because which `depth(f)` is left depends on the one that is analyzed first.
 
 ## Tests
 
