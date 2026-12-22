@@ -22,6 +22,10 @@
 // CHECK: ex::each_by_declared O(count(v)*unknown(ex::declared))
 // a comparison of a sort
 // CHECK: ex::sorted_by_declared O(count(v)*log(count(v))*unknown(ex::less))
+// which overrider runs depends on the element
+// CHECK: ex::each_by_virtual O(count(v)*unknown(ex::Shape::draw)) incomplete
+// for a template without an instance, what `+` calls is not known
+// CHECK: ex::each_by_generic O(count(v)) incomplete
 // these have a visible body, but its cost depends on what they are passed, which is not worked out
 // CHECK: ex::each_row_by_name O(count(rows)*unknown(ex::clear_row))
 // CHECK: ex::each_row_by_variable O(count(rows)*unknown(lambda@N))
@@ -30,9 +34,9 @@
 // CHECK: ex::each_by_forwarding O(count(v)*unknown(ex::declared))
 //
 // controls: these are constant for each element
-// CHECK: ex::each_by_constant O(count(v))
-// CHECK: ex::each_by_constant_variable O(count(v))
-// CHECK: ex::sorted_by_greater O(count(v)*log(count(v)))
+// CHECK: ex::each_by_constant O(count(v)) complete
+// CHECK: ex::each_by_constant_variable O(count(v)) complete
+// CHECK: ex::sorted_by_greater O(count(v)*log(count(v))) complete
 // CHECK: ex::called_directly O(unknown(ex::declared))
 
 #include <algorithm>
@@ -109,6 +113,14 @@ void each_row_by_variable(std::vector<std::vector<int>> &rows) {
 void each_row_by_object(std::vector<std::vector<int>> &rows) { std::for_each(rows.begin(), rows.end(), Clear{}); }
 void forward(int x) { declared(x); }
 void each_by_forwarding(std::vector<int> const &v) { std::for_each(v.begin(), v.end(), forward); }
+
+struct Shape {
+    virtual void draw() const {}
+};
+void each_by_virtual(std::vector<Shape> const &v) { std::for_each(v.begin(), v.end(), &Shape::draw); }
+void each_by_generic(std::vector<int> const &v) {
+    std::for_each(v.begin(), v.end(), [](auto x, auto y) { return x + y; });
+}
 
 void nothing(int) {}
 void each_by_constant(std::vector<int> const &v) { std::for_each(v.begin(), v.end(), nothing); }

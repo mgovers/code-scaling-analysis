@@ -24,13 +24,15 @@
 // CHECK: ex::in_condition O(iter@N*unknown(ex::declared))
 // the object that a function is called on, and what a call that is not known itself is given
 // CHECK: ex::on_result O(unknown(ex::make_remote) + unknown(ex::Remote::fetch))
+// what the compiler or its analysis does not look into
+// CHECK: ex::by_assembly O(unknown(asm)) incomplete
 // a jump back is a loop
 // CHECK: ex::jumps_back O(iter@N*unknown(ex::declared))
 //
 // controls: what is not called, a function with a visible body, and a jump forward
-// CHECK: ex::not_evaluated O(1)
-// CHECK: ex::visible O(n)
-// CHECK: ex::jumps_forward O(1)
+// CHECK: ex::not_evaluated O(1) complete
+// CHECK: ex::visible O(n) complete
+// CHECK: ex::jumps_forward O(1) complete
 
 #include <cstring>
 #include <vector>
@@ -115,6 +117,8 @@ again:
         goto again;
     }
 }
+
+void by_assembly() { asm("rep movsb"); }
 
 int not_evaluated() { return static_cast<int>(sizeof(declared(1))) + (noexcept(declared(1)) ? 1 : 0); }
 int visible(int n) {
