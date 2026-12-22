@@ -80,6 +80,16 @@ bool isCompileTimeConstant(Expr const *e) {
     return var && var->isConstexpr();
 }
 
+// whether `e` is a local variable that starts at a constant that is not negative, as the counter of a loop does
+bool isCounter(Expr const *e, ASTContext const &ctx) {
+    auto const *ref = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts());
+    auto const *var = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+    if (!var || isa<ParmVarDecl>(var) || !var->hasInit() || var->getInit()->isValueDependent())
+        return false;
+    auto const start = var->getInit()->getIntegerConstantExpr(ctx);
+    return start && !start->isNegative();
+}
+
 // `it` in `it + n`, `n + it` and `it - n`, if n is a number: the sum of two containers is not an offset from the first.
 // `isNumber` tells whether an operand is one.
 Expr const *offsetFrom(Expr const *e, auto const &isNumber) {
@@ -163,7 +173,8 @@ export std::optional<long> constantSize(Expr const *e, ASTContext const &ctx) {
 }
 
 // The size of a bound or an argument, up to a constant offset: an arithmetic expression becomes a polynomial, in which
-// `sizeOf` gives the size of everything that is not arithmetic. A difference is at most what is subtracted from.
+// `sizeOf` gives the size of everything that is not arithmetic. A difference is at most what is subtracted from, unless
+// something negative is subtracted: that is only taken into account if the code says so.
 export template <class SizeOf> Poly sizeOfValue(Expr const *e, ASTContext const &ctx, SizeOf const &sizeOf) {
     e = e->IgnoreParenImpCasts();
     if (auto const constant = constantSize(e, ctx))
@@ -172,6 +183,12 @@ export template <class SizeOf> Poly sizeOfValue(Expr const *e, ASTContext const 
         cast && (cast->isTypeDependent() || cast->getType()->isIntegralOrEnumerationType()))
         if (auto const *from = cast->getSubExpr(); from->isTypeDependent() || from->getType()->isArithmeticType())
             return sizeOfValue(from, ctx, sizeOf);
+    auto negated = [](Expr const *operand) -> Expr const * {
+        auto const *minus = dyn_cast<UnaryOperator>(operand->IgnoreParenImpCasts());
+        return minus && minus->getOpcode() == UO_Minus ? minus->getSubExpr() : nullptr;
+    };
+    if (auto const *operand = negated(e))
+        return sizeOfValue(operand, ctx, sizeOf);
     if (auto const *bin = dyn_cast<BinaryOperator>(e); bin && !bin->getLHS()->getType()->isPointerType()) {
         auto isConstant = [&](Expr const *operand) {
             return constantSize(operand->IgnoreParenImpCasts(), ctx).has_value();
@@ -185,6 +202,11 @@ export template <class SizeOf> Poly sizeOfValue(Expr const *e, ASTContext const 
                 return size(bin->getLHS());
             return size(bin->getLHS()) + size(bin->getRHS());
         case BO_Sub:
+            // it scales with the input only if this is a way to negate (`0 - first`)
+            if (isConstant(bin->getLHS()) && !isCounter(bin->getRHS(), ctx))
+                return size(bin->getRHS());
+            if (auto const *added = negated(bin->getRHS()); added && !isConstant(added))
+                return size(bin->getLHS()) + size(added);
             return size(bin->getLHS());
         case BO_Mul:
             return size(bin->getLHS()) * size(bin->getRHS());
