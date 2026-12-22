@@ -41,6 +41,7 @@ namespace {
 // The result points into `flags`. A last flag without its value is not in the result, but in `incomplete`.
 llvm::opt::InputArgList parse(std::vector<std::string> const &flags, std::string *incomplete = nullptr) {
     std::vector<char const *> argv;
+    argv.reserve(flags.size());
     for (auto const &flag : flags)
         argv.push_back(flag.c_str());
     unsigned missingIndex = 0;
