@@ -169,7 +169,9 @@ std::string normalizeSymbol(std::string text) {
             if (--depth == 0)
                 out += c;
         } else if (depth == 0) {
-            out += c;
+            // the space that is printed before an overloaded operator (` *it`, ` a | b`)
+            if (c != ' ' || out.find_first_not_of("*&") != std::string::npos)
+                out += c;
         }
     }
     return out;

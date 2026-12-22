@@ -25,6 +25,10 @@
 // CHECK: ex::call_default O(default_size)
 // each argument of a parameter pack is an argument of its own
 // CHECK: ex::call_pack O(count(a) + count(b))
+// an overloaded operator does not hide the parameter below it
+// CHECK: ex::call_dereferenced O(count(*box))
+// the size of the callee's own object is not that of the caller's object
+// CHECK: ex::Owner::call_own_size O(size(...))
 //
 // a closure: its captures belong to the function that made it, wherever it is called
 // CHECK: ex::call_made O(count(w)*n)
@@ -114,6 +118,30 @@ long sum(std::vector<int> const &values) {
 }
 template <class... T> long sum_all(T const &...args) { return (sum(args) + ...); }
 long call_pack(std::vector<int> const &a, std::vector<int> const &b) { return sum_all(a, b); }
+
+struct Box {
+    std::vector<int> values;
+    std::vector<int> const &operator*() const { return values; }
+};
+void dereferenced(Box const &b) {
+    for (int value : *b) {
+        (void)value;
+    }
+}
+void call_dereferenced(Box const &box) { dereferenced(box); }
+
+struct Items {
+    int n;
+    int size() const { return n; }
+    void visit() const {
+        for (int i = 0; i < size(); ++i) {
+        }
+    }
+};
+struct Owner {
+    Items items;
+    void call_own_size() const { items.visit(); }
+};
 
 auto make(std::vector<int> &values) {
     return [&values](int times) {

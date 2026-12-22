@@ -159,7 +159,8 @@ export template <class SizeOf> Poly sizeOfValue(Expr const *e, ASTContext const 
             break;
         }
     }
-    if (auto const *container = subjectOf(e, {"size", "ssize", "length"}))
+    // `size()` of the current object is left as it is: `count(this)` would seem to be about the object of a caller
+    if (auto const *container = subjectOf(e, {"size", "ssize", "length"}); container && !isa<CXXThisExpr>(container))
         return sizeOf(Range{SizeKind::count, container->IgnoreParenImpCasts()});
     return sizeOf(Range{SizeKind::plain, e});
 }
