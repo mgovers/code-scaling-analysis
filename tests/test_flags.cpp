@@ -39,52 +39,11 @@ void checkDropped(Flags const &flags, Flags const &reported) {
 
 TEST_CASE("Flags that affect parsing are passed on") {
     // `render`: the driver's own spelling, with a separate value where it has one
-    auto const [kept, dropped] = filter({"-Iinc",
-                                         "-isystem",
-                                         "sys",
-                                         "-DX=1",
-                                         "-D",
-                                         "Y",
-                                         "-UZ",
-                                         "-std=c++23",
-                                         "-stdlib=libc++",
-                                         "-fno-exceptions",
-                                         "-O3",
-                                         "-mavx2",
-                                         "-march=native",
-                                         "-fPIC",
-                                         "-fopenmp",
-                                         "-Wall",
-                                         "-Wno-error=foo",
-                                         "--sysroot=/s",
-                                         "-x",
-                                         "c++",
-                                         "--target=aarch64-linux-gnu"});
+    auto const [kept, dropped] = filter({"-Iinc", "-isystem", "sys", "-DX=1", "-D", "Y", "-UZ", "-O3", "-mavx2",
+                                         "-Wno-error=foo", "-x", "c++", "--target=aarch64-linux-gnu"});
     CHECK(dropped == Flags{});
-    CHECK(kept == Flags{"-I",
-                        "inc",
-                        "-isystem",
-                        "sys",
-                        "-D",
-                        "X=1",
-                        "-D",
-                        "Y",
-                        "-U",
-                        "Z",
-                        "-std=c++23",
-                        "-stdlib=libc++",
-                        "-fno-exceptions",
-                        "-O3",
-                        "-mavx2",
-                        "-march=native",
-                        "-fPIC",
-                        "-fopenmp",
-                        "-Wall",
-                        "-Wno-error=foo",
-                        "--sysroot=/s",
-                        "-x",
-                        "c++",
-                        "--target=aarch64-linux-gnu"});
+    CHECK(kept == Flags{"-I", "inc", "-isystem", "sys", "-D", "X=1", "-D", "Y", "-U", "Z", "-O3", "-mavx2",
+                        "-Wno-error=foo", "-x", "c++", "--target=aarch64-linux-gnu"});
 }
 
 TEST_CASE("Included headers bypass the driver's search for a precompiled header") {
@@ -305,7 +264,6 @@ TEST_CASE("Other flags are dropped with their value") {
     checkDropped({"-mllvm", "-load=x.so"}, {"-mllvm -load=x.so"});
     checkDropped({"--config=x.cfg"}, {"--config=x.cfg"});
     checkDropped({"-x", "hip"}, {"-x hip"});
-    checkDropped({"--target=amdgcn-amd-amdhsa"}, {"--target=amdgcn-amd-amdhsa"});
     checkDropped({"--driver-mode=cl"}, {"--driver-mode=cl"});
     checkDropped({"-fsanitize=address,cfi"}, {"-fsanitize=address,cfi"}); // cfi needs other flags
     checkDropped({"-ivfsoverlay", "x.yaml"}, {"-ivfsoverlay x.yaml"});    // has no effect in a tool

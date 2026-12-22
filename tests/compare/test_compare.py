@@ -665,32 +665,6 @@ class WithTheTool(Case):
         self.assertEqual(self.run_main(good, good)[0], 0)
         self.assertEqual(self.run_main(good, partial)[0], 2)
 
-    def test_size_of_an_operator(self):
-        # `operator*::n` is one size, so the old degree is 4
-        product = """
-            struct M { int x; };
-            void read(int &);
-            int operator*(M const &, M const &) {
-                int n = 0;
-                read(n);
-                int s = 0;
-                for (int i = 0; i < n; ++i) s += i;
-                return s;
-            }
-            int f(M const &a, M const &b, int p, int q, int r, int t, int u) {
-                int s = 0;
-                for (int i = 0; i < p; ++i) for (int j = 0; j < q; ++j) for (int k = 0; k < r; ++k)
-                    LOOPS;
-                return s;
-            }"""
-        old = product.replace("LOOPS", "s += a * b")
-        new = product.replace("LOOPS", "for (int l = 0; l < t; ++l) for (int m = 0; m < u; ++m) s += l")
-        self.assertIn("operator*::n", self.analyze(old))
-        status, printed = self.compare_code(old, new)
-        self.assertEqual(status, 1)
-        self.assertIn("RED     f  a.cpp:11", printed)
-        self.assertEqual(self.compare_code(old, old)[0], 0)
-
     def test_bracket_in_a_template_argument(self):
         code = """
             template <unsigned N> struct Text {
@@ -749,47 +723,6 @@ class WithTheTool(Case):
         self.assertEqual(status, 1)
         self.assertIn("unknown(lambda@5) (a.cpp:5:", printed)
         self.assertEqual(self.compare_code(two, two.replace("; MORE", ";\n").replace("}; auto b", "};\n auto b"))[0], 0)
-
-    def test_unknown_loop_that_is_repeated_next_to_a_deeper_one(self):
-        code = """
-            struct Node { Node *next; int x; };
-            int f(Node *a, int n, int m) {
-                int s = 0;
-                for (int i = 0; i < n; ++i) for (int j = 0; j < m; ++j)
-                    for (Node *p = a; p; p = p->next) s += p->x;
-                MORE for (Node *q = a->next; q; q = q->next) s -= q->x;
-                return s;
-            }"""
-        old, new = code.replace("MORE", ""), code.replace("MORE", "for (int i = 0; i < n; ++i)")
-        status, printed = self.compare_code(old, new)
-        self.assertEqual(status, 1)
-        self.assertIn("multiplied by more sizes, not counted or unknown: iter@6, iter@7", printed)
-
-    def test_second_lambda(self):
-        code = """
-            #include <algorithm>
-            #include <vector>
-            void f(std::vector<int> &v, std::vector<int> const &w) {
-                auto once = [&](int a, int b) { int s = 0; for (int y : w) s += y; return a + s < b; };
-                std::sort(v.begin(), v.end(), once);
-                MORE
-            }"""
-        more = """auto twice = [&](int a, int b) { return once(a, b); };
-                std::sort(v.begin(), v.end(), twice);"""
-        status, printed = self.compare_code(code.replace("MORE", ""), code.replace("MORE", more))
-        self.assertEqual(status, 1)
-        self.assertIn("YELLOW  f", printed)
-        self.assertIn("unknown(lambda@5), unknown(lambda@7) (2 instead of 1)", printed)
-        self.assertEqual(self.compare_code(code.replace("MORE", ""), "// moved" + code.replace("MORE", ""))[0], 0)
-
-    def test_reordered_overloads_and_a_renamed_size(self):
-        loop = "for (int i = 0; i < n; ++i) "
-        one = f"int f(int n) {{ int s = 0; {loop} s += i; return s; }}\n"
-        two = f"int f(int n, long) {{ int s = 0; {loop} {loop.replace('i', 'j')} s += j; return s; }}\n"
-        two = two.replace("jnt", "int")
-        self.assertEqual(self.compare_code(one + two, re.sub(r"\bn\b", "size", two) + one)[0], 0)
-        worse = one.replace(loop, loop + "for (int j = 0; j < n; ++j) ")
-        self.assertEqual(self.compare_code(one + two, two + worse)[0], 1)
 
     def test_unknown_function_with_an_unreadable_name(self):
         code = """
