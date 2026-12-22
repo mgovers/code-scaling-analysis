@@ -439,7 +439,10 @@ void addComparisons(Expr const *e, bool isNegated, std::vector<Comparison> &resu
     result.push_back(*comparison);
 }
 
+// whether `s` always ends the loop
 bool leaves(Stmt const *s) {
+    if (Progress::leavesIteration(s)) // it can go on with the next one instead
+        return false;
     auto const *block = dyn_cast_or_null<CompoundStmt>(s);
     if (block)
         s = block->body_empty() ? nullptr : block->body_back();

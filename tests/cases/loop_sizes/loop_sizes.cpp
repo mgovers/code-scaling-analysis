@@ -15,6 +15,8 @@
 // CHECK: ex::used_twice O(n) complete
 // CHECK: ex::two_variables O(n) complete
 // CHECK: ex::guarded O(n) complete
+// CHECK: ex::guarded_after_work O(n) complete
+// CHECK: ex::guarded_by_else O(n) complete
 // CHECK: ex::early_exit O(n) complete
 // CHECK: ex::on_every_path O(n) complete
 // CHECK: ex::in_the_condition O(n) complete
@@ -68,6 +70,10 @@
 // CHECK: ex::growing_container O(iter@N) incomplete
 // CHECK: ex::either_condition O(iter@N) incomplete
 // CHECK: ex::guard_after_continue O(iter@N) incomplete
+// CHECK: ex::guard_that_continues O(iter@N) incomplete
+// CHECK: ex::guard_that_continues_in_while O(iter@N) incomplete
+// CHECK: ex::else_guard_that_continues O(iter@N) incomplete
+// CHECK: ex::guard_that_jumps O(iter@N) incomplete
 // CHECK: ex::guard_that_varies O(iter@N) incomplete
 //
 // both together pass n + m elements, so neither is the size
@@ -118,6 +124,30 @@ void two_variables(int n) {
 void guarded(int n) {
     for (int i = 0;; ++i) {
         if (i >= n) {
+            break;
+        }
+    }
+}
+// the `continue` belongs to the loop inside the branch
+void guarded_after_work(int n) {
+    for (int i = 0;; ++i) {
+        if (i >= n) {
+            for (int j = 0; j < 3; ++j) {
+                if (j == 1) {
+                    continue;
+                }
+            }
+            return;
+        }
+    }
+}
+void guarded_by_else(int n) {
+    int i = 0;
+    while (true) {
+        ++i;
+        if (i < n) {
+            continue;
+        } else {
             break;
         }
     }
@@ -400,6 +430,52 @@ void guard_after_continue(int n, bool const &wait) {
         if (i == n) {
             break;
         }
+    }
+}
+void guard_that_continues(int n, bool const &more) {
+    for (int i = 0;; ++i) {
+        if (i >= n) {
+            if (more) {
+                continue;
+            }
+            break;
+        }
+    }
+}
+void guard_that_continues_in_while(int n, bool const &more) {
+    int i = 0;
+    while (true) {
+        ++i;
+        if (i >= n) {
+            if (more) {
+                continue;
+            }
+            return;
+        }
+    }
+}
+void else_guard_that_continues(int n, bool const &more) {
+    for (int i = 0;; ++i) {
+        if (i < n) {
+        } else {
+            if (more) {
+                continue;
+            }
+            throw 1;
+        }
+    }
+}
+void guard_that_jumps(int n, bool const &more) {
+    int i = 0;
+    while (true) {
+        ++i;
+        if (i >= n) {
+            if (more) {
+                goto next;
+            }
+            break;
+        }
+    next:;
     }
 }
 void guard_that_varies(int const *v) {
