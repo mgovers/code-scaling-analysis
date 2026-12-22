@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap G12: find, insert and erase on a `std::map` / `std::set` cost the logarithm of the size of the container, not
+// Gap: find, insert and erase on a `std::map` / `std::set` cost the logarithm of the size of the container, not
 // something linear in (and named after) the key (power-grid-model: DegreeLookup in sparse_ordering.hpp).
 //
 // XFAIL: ex::set_find O(log(count(vertices)))

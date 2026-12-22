@@ -2,8 +2,8 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
-# Each test case is an OBJECT library, excluded from the default build: the cases are only parsed by the analysis
-# (they may not compile yet), but being targets they end up in compile_commands.json with the right flags.
+# Each test case is an OBJECT library, excluded from the default build: the cases are only parsed by the analysis,
+# but being targets they end up in compile_commands.json with the right flags.
 # Like tests/test_cases.cpp, this takes every directory <name> as the case <name>/<name>.cpp.
 file(
     GLOB CSA_TEST_CASES

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap G7: a range of literal size (`IdxRange{3}`) is not constant, and a partition bound read into a local first
+// Gap: a range of literal size (`IdxRange{3}`) is not constant, and a partition bound read into a local first
 // (`diag_idx = diag[row]`) is not a partition (power-grid-model: main_core/y_bus.hpp, sparse_lu_solver.hpp).
 //
 // XFAIL: ex::three O(1)

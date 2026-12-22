@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap G8: a search in one row of a sparse matrix is charged for all of the column indices (power-grid-model:
+// Gap: a search in one row of a sparse matrix is charged for all of the column indices (power-grid-model:
 // SparseLUSolver::find_entry).
 //
 // each row is searched once: all rows together are the column indices once

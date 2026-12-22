@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The smallest useful test case. Expectations are checked by tests/check_case.py:
+// The smallest useful test case. Expectations are checked by tests/test_cases.cpp:
 // CHECK: ex::constant O(1)
 // CHECK: ex::linear O(count(values))
 

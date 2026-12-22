@@ -18,31 +18,7 @@ set(MARKER "${WORK_DIR}/marker")
 file(REMOVE_RECURSE "${WORK_DIR}")
 file(MAKE_DIRECTORY "${WORK_DIR}")
 
-# runs csa-complexity with the given arguments, and checks its exit status
-function(run expected_status)
-    execute_process(
-        COMMAND "${CSA}" ${ARGN}
-        WORKING_DIRECTORY "${WORK_DIR}"
-        RESULT_VARIABLE rc
-        OUTPUT_VARIABLE out
-        ERROR_VARIABLE err
-    )
-    if(NOT rc STREQUAL expected_status)
-        message(
-            FATAL_ERROR
-            "${ARGN}: exit status ${rc}, expected ${expected_status}\n${out}${err}"
-        )
-    endif()
-    set(out "${out}" PARENT_SCOPE)
-    set(err "${err}" PARENT_SCOPE)
-endfunction()
-
-function(expect text part)
-    string(FIND "${text}" "${part}" pos)
-    if(pos LESS 0)
-        message(FATAL_ERROR "'${part}' not found in:\n${text}")
-    endif()
-endfunction()
+include("${CMAKE_CURRENT_LIST_DIR}/helpers.cmake")
 
 function(write_tool path)
     file(WRITE "${path}" "#!/bin/sh\necho ran > '${MARKER}'\n")
@@ -328,10 +304,7 @@ file(WRITE "${WORK_DIR}/escape/compile_flags.txt" "-${escape}x\n-${escape}x\n")
 run(0 escape/a.cpp)
 expect("${err}" "passes them on): -\\033x\n")
 run(1 "escape/${escape}.cpp")
-string(FIND "${err}" "not analyzed: escape/\\033.cpp" pos)
-if(pos LESS 0)
-    message(FATAL_ERROR "the path is not escaped:\n${err}")
-endif()
+expect("${err}" "not analyzed: escape/\\033.cpp")
 
 # --- exit status
 file(WRITE "${WORK_DIR}/good.cpp" "void good() {}\n")

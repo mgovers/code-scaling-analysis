@@ -20,7 +20,6 @@ module;
 #include <format>
 #include <functional>
 #include <map>
-#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
