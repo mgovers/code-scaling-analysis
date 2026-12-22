@@ -20,6 +20,13 @@
 // CHECK: ex::allocates_many O(unknown(new int [...](...)))
 // CHECK: ex::iterates O(count(tree)*unknown(ex::Tree::Iterator::operator++) + unknown(ex::Tree::begin))
 //
+// The elements that `{}` fills in are constructed like any other:
+// CHECK: ex::declares_array O(unknown(ex::declared))
+// CHECK: ex::fills_array O(unknown(ex::declared))
+// CHECK: ex::fills_rest_of_array O(unknown(ex::declared))
+// CHECK: ex::fills_standard_array O(unknown(ex::declared))
+// CHECK: ex::fills_member O(unknown(ex::declared))
+//
 // in the constructor itself the size is known, also if it is used in an initializer
 // CHECK: ex::Sized::Sized O(n)
 // CHECK: ex::Initialized::Initialized O(n + unknown(ex::declared))
@@ -28,6 +35,9 @@
 // CHECK: ex::constructs_plain O(1)
 // CHECK: ex::allocates_plain O(1)
 // CHECK: ex::destroys_plain O(1)
+// CHECK: ex::fills_plain O(1) complete
+
+#include <array>
 
 namespace ex {
 int declared(int);
@@ -120,4 +130,18 @@ struct Plain {
 void constructs_plain() { Plain object{1, 2}; }
 int *allocates_plain(int n) { return new int[n]; }
 void destroys_plain(Plain *object) { delete object; }
+
+struct Heavy {
+    Heavy() { x = declared(1); }
+    int x;
+};
+void declares_array() { Heavy a[8]; }
+void fills_array() { Heavy a[8]{}; }
+void fills_rest_of_array(Heavy const &first) { Heavy a[8] = {first}; }
+void fills_standard_array() { std::array<Heavy, 8> a{}; }
+struct Table {
+    Heavy rows[8] = {};
+};
+void fills_member() { Table table; }
+void fills_plain() { int a[8] = {1}; }
 } // namespace ex

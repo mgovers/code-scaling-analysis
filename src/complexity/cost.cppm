@@ -139,6 +139,10 @@ export class CostAnalyzer final : private CostEvaluator {
                 captures += cost(init);
             return captures.withoutConstant();
         }
+        case Stmt::InitListExprClass: // `Item items[8]{}`: the elements that are not written
+            return children(s) + cost(cast<InitListExpr>(s)->getArrayFiller()).withoutConstant();
+        case Stmt::CXXParenListInitExprClass:
+            return children(s) + cost(cast<CXXParenListInitExpr>(s)->getArrayFiller()).withoutConstant();
         case Stmt::CXXDefaultArgExprClass:
             return cost(cast<CXXDefaultArgExpr>(s)->getExpr()).withoutConstant();
         case Stmt::CXXDefaultInitExprClass:
