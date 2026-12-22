@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 import csa.polynomial;
 
@@ -92,6 +93,37 @@ TEST_CASE("Polynomial") {
         CHECK(complexityClass(n * n * n) == "cubic");
         CHECK(complexityClass(n * n * n * n) == "polynomial");
         CHECK(complexityClass(n * log_n) == "linearithmic");
+
+        // the class is that of the known part
+        auto const f = Poly::symbol("unknown(f)");
+        auto const iterations = Poly::symbol("iter@3");
+        CHECK(complexityClass(f) == "constant");
+        CHECK(complexityClass(f * f * n + one) == "linear");
+        CHECK(complexityClass(iterations * f + n * n) == "quadratic");
+        CHECK(complexityClass(logarithm(iterations)) == "constant");
+        CHECK(placeholders(n * f + logarithm(iterations) * m) == std::vector<std::string>{"iter@3", "unknown(f)"});
+        CHECK(placeholders(n * log_n + one).empty());
+    }
+
+    SUBCASE("What is not known") {
+        auto const f = Poly::symbol("unknown(ex::operator<<)");
+        CHECK(bigO(f + one) == "O(unknown(ex::operator<<))");
+        CHECK(bigO(n * f + n + f) == "O(n*unknown(ex::operator<<))"); // it is at least 1
+        CHECK(bigO(n * f + n * n) == "O(n*unknown(ex::operator<<) + n^2)");
+
+        // it can be written as text and read again, and filled in
+        auto const text = toString(n * f + m);
+        CHECK(toString(csa::parsePoly(text).value()) == text);
+        for (auto const &[name, hint] : {std::pair{"unknown(ex::operator<<)", "unknown(ex::operator<<)=m^2"},
+                                         {"unknown(ex::operator==)", "unknown(ex::operator==)=m^2"},
+                                         {"unknown(ex::operator())", "unknown(ex::operator()) = m^2"},
+                                         {"unknown(object .* function)", "unknown(object .* function)=m^2"}}) {
+            auto const bound = csa::parseBound(hint);
+            REQUIRE(bound.has_value());
+            auto const result = (n * Poly::symbol(name)).rewrite(bound->first, bound->second);
+            CHECK(toString(result) == "m^2*n");
+            CHECK(placeholders(result).empty());
+        }
     }
 
     SUBCASE("Substitution") {
@@ -115,6 +147,15 @@ TEST_CASE("Symbols") {
                                          {"max(g.rows(...))", SizeKind::max},
                                          {"depth(f)", SizeKind::depth},
                                          {"iter@12", SizeKind::iterations},
+                                         {"unknown(ex::f)", SizeKind::unknown},
+                                         {"unknown(ex::operator())", SizeKind::unknown},
+                                         {"unknown(ex::operator<<)", SizeKind::unknown},
+                                         {"unknown(object .* function)", SizeKind::unknown},
+                                         // what a function called `unknown` returns, and a variable of that name
+                                         {"unknown(...)", SizeKind::plain},
+                                         {"unknown(...).size", SizeKind::plain},
+                                         {"unknown", SizeKind::plain},
+                                         {"count(unknown(...))", SizeKind::count},
                                          {"count(a) - count(b)", SizeKind::plain},
                                          {"counter(v)", SizeKind::plain}}) {
             CAPTURE(text);

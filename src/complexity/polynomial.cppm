@@ -13,6 +13,7 @@ module;
 #include <expected>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -88,7 +89,11 @@ export enum class SizeKind {
     max,        // max(X): the size of the largest part of X
     depth,      // depth(f): how deep the recursion of f goes
     iterations, // iter@N: how often the loop on line N runs
+    unknown,    // unknown(f): what a call of f costs, at least 1 and at most this much each time
 };
+
+// whether a size of this kind stands for something that the analysis could not derive
+export bool isPlaceholder(SizeKind kind) { return kind == SizeKind::iterations || kind == SizeKind::unknown; }
 
 // A size that a cost depends on, or the logarithm of one.
 export class Symbol {
@@ -120,6 +125,9 @@ export class Symbol {
         for (auto kind : {SizeKind::count, SizeKind::total, SizeKind::max, SizeKind::depth})
             if (auto argument = argumentOf(prefix(kind, false)))
                 return {kind, {std::string(*argument)}};
+        // a call to a function of the analyzed code that is called `unknown` is printed as `unknown(...)`
+        if (auto argument = argumentOf(prefix(SizeKind::unknown, false)); argument && *argument != "...")
+            return {SizeKind::unknown, {std::string(*argument)}};
         if (auto const iter = prefix(SizeKind::iterations, false); text.starts_with(iter))
             return {SizeKind::iterations, {std::string(text.substr(iter.size()))}};
         return {SizeKind::plain, {std::string(text)}};
@@ -177,6 +185,8 @@ export class Symbol {
             return log + "depth(";
         case SizeKind::iterations:
             return log + "iter@";
+        case SizeKind::unknown:
+            return log + "unknown(";
         }
         std::unreachable();
     }
@@ -218,6 +228,18 @@ export struct Poly {
         }
         return std::pow(static_cast<double>(terms.size()), degree) <= 256 && std::pow(coefficient, degree) <= 1e15 &&
                static_cast<double>(highest) * degree <= 32;
+    }
+
+    bool dependsOn(SizeKind kind) const {
+        return std::ranges::any_of(terms, [&](auto const &term) {
+            return std::ranges::any_of(term.first, [&](auto const &factor) { return factor.first.kind() == kind; });
+        });
+    }
+    // without the constant term
+    Poly withoutConstant() const {
+        Poly result = *this;
+        result.terms.erase(Monomial{});
+        return result;
     }
 
     Poly &operator+=(Poly const &o) {
@@ -465,10 +487,12 @@ export std::expected<std::pair<Monomial, Poly>, std::string> parseBound(std::str
     return std::pair{pattern->terms.begin()->first, *bound};
 }
 
-std::pair<int, int> degrees(Monomial const &m) { // (polynomial degree, log degree)
+// (polynomial degree, log degree)
+std::pair<int, int> degrees(Monomial const &m, bool withPlaceholders = true) {
     int d = 0, l = 0;
     for (auto const &[s, e] : m)
-        (s.isLog() ? l : d) += e;
+        if (withPlaceholders || !isPlaceholder(s.kind()))
+            (s.isLog() ? l : d) += e;
     return {d, l};
 }
 
@@ -530,15 +554,27 @@ export std::string bigO(Poly const &p) {
     return "O(" + s + ")";
 }
 
+// The class of the known part: what the class would be if everything that could not be derived were constant.
 export std::string complexityClass(Poly const &p) {
-    auto v = sortedTerms(p);
-    if (v.empty() || v.front().first.empty())
-        return "constant";
-    auto [d, l] = degrees(v.front().first);
+    std::pair<int, int> highest{0, 0};
+    for (auto const &[m, c] : p.terms)
+        if (c != 0)
+            highest = std::max(highest, degrees(m, false));
+    auto const [d, l] = highest;
     if (d == 0)
-        return "logarithmic";
+        return l == 0 ? "constant" : "logarithmic";
     if (l > 0)
         return d == 1 ? "linearithmic" : "polynomial*log";
     return d == 1 ? "linear" : d == 2 ? "quadratic" : d == 3 ? "cubic" : "polynomial";
+}
+
+// the symbols in `p` that stand for something that could not be derived, as printed
+export std::vector<std::string> placeholders(Poly const &p) {
+    std::set<std::string> found;
+    for (auto const &[m, c] : p.terms)
+        for (auto const &[s, e] : m)
+            if (c != 0 && isPlaceholder(s.kind()))
+                found.insert(s.withoutLogarithm().text());
+    return {found.begin(), found.end()};
 }
 } // namespace csa
