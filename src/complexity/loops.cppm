@@ -131,6 +131,7 @@ export struct Loop {
     ValueDecl const *variable = nullptr;    // the loop variable, if it declares one
     std::optional<Name> range = {};         // what `variable` is an element of, if it is one
     std::optional<LoopId> partitionOf = {}; // set if this loop walks a partition of that enclosing loop
+    bool passesOnce = true;                 // whether each element is passed (about) once, unlike in a sort
 };
 
 // The loops around the statement being analyzed. A loop whose bound depends on an enclosing loop variable walks a
@@ -177,7 +178,8 @@ export class LoopNest {
         Name name = symbols_.name(range.what);
         if (element)
             symbols_.setElementOf(element, name);
-        return {idOf(call), size.value * callsPerElement, element, std::move(name), size.partitionOf};
+        bool const passesOnce = callsPerElement.terms == Poly::constant(1).terms;
+        return {idOf(call), size.value * callsPerElement, element, std::move(name), size.partitionOf, passesOnce};
     }
 
     // an algorithm over a range that is not known
@@ -245,15 +247,23 @@ export class LoopNest {
         Name name = symbols_.name(range.what);
         if (rule == PartRule::mentioned)
             for (auto const &hint : partitioned_)
-                if (name.text.contains(hint)) // which loop the parts belong to is not known: assume the nearest one
-                    return {Poly::symbol(Symbol{SizeKind::part, std::move(name), innermost()}), innermost()};
+                if (name.text.contains(hint)) { // which loop the parts belong to is not known: assume the nearest one
+                    Symbol const size = closeOverCaller({SizeKind::part, std::move(name), callerLoop});
+                    return {Poly::symbol(size), size.openOver()};
+                }
         return {Poly::symbol(Symbol{range.kind, std::move(name)})};
     }
 
     // A size in the cost of a function that is called here. A part that is open over whatever loop the function is
-    // called in, is open over the innermost loop here.
+    // called in, is open over the innermost loop here. If that comes back to its elements, as a sort does, the parts do
+    // not add up to the total: each time it is at most the largest part.
     Symbol closeOverCaller(Symbol const &size) const {
-        return size.openOver() == callerLoop ? size.as(size.kind(), innermost()) : size;
+        if (size.openOver() != callerLoop || enclosing_.size() == functionStart_)
+            return size;
+        Loop const &loop = enclosing_.back();
+        if (loop.passesOnce)
+            return size.as(size.kind(), loop.id);
+        return size.as(size.kind() == SizeKind::part ? SizeKind::max : size.kind(), std::nullopt);
     }
 
   private:
@@ -284,8 +294,6 @@ export class LoopNest {
     LoopId idOf(Stmt const *loop) {
         return ids_.try_emplace(loop, LoopId{static_cast<int>(ids_.size()) + 1}).first->second;
     }
-
-    LoopId innermost() const { return enclosing_.size() > functionStart_ ? enclosing_.back().id : callerLoop; }
 
     // the innermost enclosing loop whose variable occurs in `e`, if any. A structured binding (`auto [a, b] : range`)
     // refers to its loop variable too; `via` then receives that binding.
