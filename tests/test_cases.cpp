@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <regex>
 #include <string>
@@ -110,16 +111,31 @@ csa::Options parseOptions(fs::path const &file) {
     return options;
 }
 
+// Whether `line` seems to contain an expectation that is not checked: a formatter may join comment lines into running
+// text, or split them.
+bool hidesExpectation(std::string const &line) {
+    static std::regex const marker{"(CHECK|XFAIL):"};
+    auto const count = std::distance(std::sregex_iterator(line.begin(), line.end(), marker), std::sregex_iterator());
+    return count > 1 || (count == 1 && !parseExpectation(line));
+}
+
+// all files of a case, since an expectation outside the main one is not read
+void checkNoHiddenExpectations(fs::path const &main) {
+    for (auto const &entry : fs::directory_iterator(main.parent_path())) {
+        std::ifstream in(entry.path());
+        for (std::string line; std::getline(in, line);) {
+            bool const hidden = hidesExpectation(line) || (entry.path() != main && parseExpectation(line));
+            CHECK_MESSAGE(!hidden, entry.path().filename().string() << ": not read as an expectation: " << line);
+        }
+    }
+}
+
 std::vector<Expectation> parseExpectations(fs::path const &file) {
     std::ifstream in(file);
     std::vector<Expectation> expected;
-    for (std::string line; std::getline(in, line);) {
+    for (std::string line; std::getline(in, line);)
         if (auto e = parseExpectation(line))
             expected.push_back(std::move(*e));
-        else // a malformed line must not be skipped silently
-            REQUIRE_MESSAGE(!(line.starts_with("// CHECK:") || line.starts_with("// XFAIL:")),
-                            file.filename().string() << ": malformed line: " << line);
-    }
     return expected;
 }
 
@@ -168,6 +184,16 @@ TEST_CASE("Expectation lines") {
     CHECK_FALSE(absent->bigO.has_value());
 
     CHECK_FALSE(parseExpectation("// an ordinary comment").has_value());
+
+    // what a formatter can make of expectation lines must not pass unnoticed
+    CHECK_FALSE(hidesExpectation("// CHECK: ex::f O(n)"));
+    CHECK_FALSE(hidesExpectation("// an ordinary comment"));
+    CHECK(hidesExpectation("// some text. CHECK: ex::f O(n)"));
+    CHECK(hidesExpectation("// CHECK: ex::f O(n) CHECK: ex::g O(n)"));
+    CHECK(hidesExpectation("// CHECK: ex::f O(n) XFAIL: ex::g O(n)"));
+    CHECK(hidesExpectation("// CHECK: ex::f O(n +"));
+    CHECK(hidesExpectation("    // XFAIL: ex::f O(n)"));
+    CHECK(hidesExpectation("/* CHECK: ex::f O(n) */"));
 }
 
 TEST_CASE("Verification of expectations") {
@@ -177,7 +203,7 @@ TEST_CASE("Verification of expectations") {
     std::vector<csa::Result> const results{result("ex::f<int>", "n"),        result("ex::overloaded", "n"),
                                            result("ex::overloaded", "m"),    result("ex::differs<int>", "n"),
                                            result("ex::differs<long>", "m"), result("ex::same<int>", "n"),
-                                           result("ex::same<long>", "n")};
+                                           result("ex::same<long>", "n"),    result("ex::foo", "m")};
     auto const failure = [&](std::string const &line) {
         auto const expected = parseExpectation(line);
         REQUIRE(expected.has_value());
@@ -194,6 +220,9 @@ TEST_CASE("Verification of expectations") {
     CHECK(failure("// CHECK: ex::f absent") == "ex::f: expected absent, analyzed O(n) for ex::f<int>");
     CHECK(failure("// XFAIL: ex::f absent") == "");
     CHECK(failure("// XFAIL: ex::g absent") == "ex::g now gives absent: turn its XFAIL into a CHECK");
+
+    // `ex::foo` is another function than `ex::f`, checked above
+    CHECK(failure("// CHECK: ex::foo O(m)") == "");
 
     // every overload and instantiation counts, unless one is named
     CHECK(failure("// CHECK: ex::same O(n)") == "");
@@ -216,6 +245,7 @@ TEST_CASE("Complexity of the test cases") {
     for (auto const &file : files) {
         auto const name = file.parent_path().filename().string();
         SUBCASE(name.c_str()) {
+            checkNoHiddenExpectations(file);
             auto const expected = parseExpectations(file);
             REQUIRE_MESSAGE(!expected.empty(), name << " has no CHECK or XFAIL lines");
 
