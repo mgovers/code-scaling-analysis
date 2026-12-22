@@ -169,3 +169,24 @@ string(JSON incomplete GET "${json}" 0 incomplete)
 if(NOT "${big_o} ${incomplete}" STREQUAL "O(m^2*n) OFF")
     message(FATAL_ERROR "--bound does not fill in an unknown:\n${json}${err}")
 endif()
+
+# The names of lambdas and of classes without a name say where these are, but not in which directory. The file of the
+# function itself is still a path.
+execute_process(
+    COMMAND
+        "${CSA}" --hide-diagnostics --json "${SOURCE_DIR}/names.cpp" --
+        -std=c++23
+    RESULT_VARIABLE rc
+    OUTPUT_VARIABLE json
+    ERROR_VARIABLE err
+)
+foreach(
+    expected
+    "\"function\": \"apply<(lambda at names.cpp:15:11)>\", \"file\": \"${SOURCE_DIR}/names.cpp\""
+    "\"function\": \"copied<(unnamed struct at names.cpp:8:1)>\""
+)
+    string(FIND "${json}" "${expected}" pos)
+    if(NOT rc EQUAL 0 OR pos LESS 0)
+        message(FATAL_ERROR "JSON output lacks '${expected}':\n${json}${err}")
+    endif()
+endforeach()

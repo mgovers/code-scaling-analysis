@@ -31,6 +31,7 @@ module;
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclTemplate.h"
+#include "clang/AST/PrettyPrinter.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendAction.h"
@@ -129,6 +130,13 @@ class OverriderCollector : public RecursiveASTVisitor<OverriderCollector> {
     }
 };
 
+// Clang names a lambda, or a class without a name, after its place in the code: `(lambda at a.cpp:3:5)`. Without the
+// directory, so that two copies of the code have the same names.
+class WithoutDirectories : public PrintingCallbacks {
+  public:
+    std::string remapPath(StringRef path) const override { return llvm::sys::path::filename(path).str(); }
+};
+
 class Visitor : public RecursiveASTVisitor<Visitor> {
   public:
     Visitor(ASTContext &ctx, CostAnalyzer &an, Options const &opts, std::vector<Result> &results)
@@ -184,10 +192,16 @@ class Consumer : public ASTConsumer {
         : opts_(opts), results_(results), analyzed_(analyzed) {}
     void HandleTranslationUnit(ASTContext &ctx) override {
         ++analyzed_;
+        WithoutDirectories const callbacks;
+        PrintingPolicy policy = ctx.getPrintingPolicy();
+        policy.Callbacks = &callbacks;
+        ctx.setPrintingPolicy(policy);
         OverriderCollector collector;
         collector.TraverseDecl(ctx.getTranslationUnitDecl());
         CostAnalyzer an(ctx, opts_.partitioned, std::move(collector.overriders));
         Visitor(ctx, an, opts_, results_).TraverseDecl(ctx.getTranslationUnitDecl());
+        policy.Callbacks = nullptr; // they end here
+        ctx.setPrintingPolicy(policy);
     }
 
   private:
