@@ -280,11 +280,16 @@ std::string ownName(NamedDecl const *named) {
 // class)`.
 export std::string sourceName(FunctionDecl const *fd) {
     std::string name = ownName(fd);
-    // of a template: `operator T *`, and not `operator int *`
+    // The type as written, and of a template: `operator T *`, and not `operator int *`
+    FunctionDecl const *written = fd;
     auto const *primary = fd->getPrimaryTemplate() ? fd->getPrimaryTemplate() : fd->getDescribedFunctionTemplate();
     while (primary && primary->getInstantiatedFromMemberTemplate())
         primary = primary->getInstantiatedFromMemberTemplate();
-    if (auto const *conversion = primary ? dyn_cast<CXXConversionDecl>(primary->getTemplatedDecl()) : nullptr)
+    if (primary)
+        written = primary->getTemplatedDecl();
+    else if (auto const *pattern = fd->getTemplateInstantiationPattern())
+        written = pattern;
+    if (auto const *conversion = dyn_cast<CXXConversionDecl>(written))
         name = "operator " + conversion->getConversionType().getAsString(fd->getASTContext().getPrintingPolicy());
     for (auto const *dc = fd->getDeclContext(); dc; dc = dc->getParent()) {
         auto const *around = dyn_cast<NamedDecl>(dc);

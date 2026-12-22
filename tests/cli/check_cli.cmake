@@ -195,13 +195,15 @@ endforeach()
 # `source` is the same for all instances of a template, and `parameters` tells overloads apart
 foreach(
     expected
-    "apply<(lambda at names.cpp:34:11)> | apply | ((lambda at names.cpp:34:11))\n"
+    "apply<(lambda at names.cpp:35:11)> | apply | ((lambda at names.cpp:35:11))\n"
     "copied<(unnamed struct at names.cpp:8:1)> | copied | "
     "Box<int>::~Box | (anonymous namespace)::Box::~Box | ()\n"
     "Box::~Box<T> | (anonymous namespace)::Box::~Box | ()\n"
     "Box<int>::get | (anonymous namespace)::Box::get | (int, const char *, ...) const &\n"
     "Box<int>::get | (anonymous namespace)::Box::get | () &\n"
     "Box<int>::operator int *<int> | (anonymous namespace)::Box::operator U * | ()\n"
+    "Box<int>::operator int | (anonymous namespace)::Box::operator T | () const\n"
+    "Box::operator type-parameter-0-0 | (anonymous namespace)::Box::operator T | () const\n"
     "Box<int>::operator<<<long> | (anonymous namespace)::Box::operator<< | (long)\n"
     "{\"a<b\"}> | (anonymous namespace)::titled | (int)\n"
 )

@@ -17,6 +17,7 @@ template <class T> struct Box {
     int get(int, char const *, ...) const & { return 1; }
     int get() & { return 2; }
     template <class U> operator U *() { return nullptr; }
+    operator T() const { return value; }
     template <class U> bool operator<<(U) { return true; }
     T value{};
 };
@@ -36,5 +37,6 @@ void calls() {
     Box<int> box;
     int *pointer = box;
     box << 1L;
-    titled<"a<b">(box.get(1, "") + box.get());
+    int const number = box;
+    titled<"a<b">(number + box.get(1, "") + box.get());
 }
