@@ -11,12 +11,14 @@
 // CHECK: ex::sum_of_squares_sorted O(count(values)*log(count(values)))
 // CHECK: ex::count_pairs O(count(values)^2)
 // CHECK: ex::halve_until_one O(iter@N)
-// CHECK: ex::fib O(depth(fib))
 // CHECK: ex::is_even O(depth(is_even))
 // CHECK: ex::is_odd O(depth(is_even))
 // CHECK: ex::apply_twice O(1)
 // CHECK: ex::run_all O(count(values)^2)
 // CHECK: ex::transform_lambda O(count(values))
+//
+// `fib` has no expected answer: it calls itself twice per level, so it is exponential in its depth, and the notation
+// has no exponentials. The analysis gives O(depth(fib)), which is too low.
 
 #include <algorithm>
 #include <cstddef>
