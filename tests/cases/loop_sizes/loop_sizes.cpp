@@ -52,6 +52,10 @@
 // CHECK: ex::changed_by_call O(iter@N) incomplete
 // CHECK: ex::changed_by_reference O(iter@N) incomplete
 // CHECK: ex::changed_by_visible_call O(iter@N) incomplete
+// CHECK: ex::changed_by_earlier_reference O(iter@N) incomplete
+// CHECK: ex::changed_by_earlier_pointer O(iter@N) incomplete
+// CHECK: ex::changed_by_lambda O(iter@N) incomplete
+// CHECK: ex::changed_by_capture O(iter@N) incomplete
 // CHECK: ex::sometimes O(iter@N) incomplete
 // CHECK: ex::skipped O(iter@N) incomplete
 // CHECK: ex::by_unknown_steps O(iter@N) incomplete
@@ -292,6 +296,34 @@ void changed_by_reference(int n) {
     for (int i = 0; i < n; ++i) {
         int &j = i;
         j = 0;
+    }
+}
+void changed_by_earlier_reference(int n) {
+    int i = 0;
+    int &j = i;
+    for (i = 0; i < n; ++i) {
+        j = 0;
+    }
+}
+void changed_by_earlier_pointer(int n) {
+    for (int i = 0, *p = &i; i < n; ++i) {
+        *p = 0;
+    }
+}
+void changed_by_lambda(int n) {
+    int i = 0;
+    auto start_over = [&] { i = 0; };
+    while (i < n) {
+        ++i;
+        start_over();
+    }
+}
+void changed_by_capture(int n) {
+    int i = 0;
+    auto start_over = [&j = i] { j = 0; };
+    while (i < n) {
+        ++i;
+        start_over();
     }
 }
 template <class T> void reset(T &&value) { value = 0; }

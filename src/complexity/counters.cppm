@@ -77,6 +77,12 @@ std::optional<std::int64_t> constantValue(Expr const *e, ASTContext const &ctx) 
     return value && value->isRepresentableByInt64() ? std::optional(value->getExtValue()) : std::nullopt;
 }
 
+bool mentions(Stmt const *s, ValueDecl const *variable) {
+    if (auto const *ref = dyn_cast_or_null<DeclRefExpr>(s))
+        return ref->getDecl() == variable;
+    return s && std::ranges::any_of(s->children(), [&](Stmt const *child) { return mentions(child, variable); });
+}
+
 // an operator, whether it is built in or not
 struct Operation {
     OverloadedOperatorKind kind;
@@ -124,9 +130,18 @@ class Moves {
             return;
         parents_.push_back(s);
         if (auto const *lambda = dyn_cast<LambdaExpr>(s)) {
+            for (auto const &capture : lambda->captures()) // another name for it
+                if (auto const *own =
+                        capture.capturesVariable() ? dyn_cast<VarDecl>(capture.getCapturedVar()) : nullptr;
+                    own && own->isInitCapture() && own->getType()->isReferenceType() &&
+                    mentions(own->getInit(), variable_))
+                    isKnown_ = false;
             for (auto const *init : lambda->capture_inits())
                 add(init);
+            // when it is called is not known
+            auto const changes = steps_.size() + assigned_.size();
             add(lambda->getBody());
+            isKnown_ = isKnown_ && steps_.size() + assigned_.size() == changes;
         } else {
             for (auto const *child : s->children())
                 add(child);
@@ -470,12 +485,6 @@ VarDecl const *counterIn(Expr const *e) {
 // whether only this function can change it
 bool isOwn(VarDecl const *variable) { return owner(variable) && variable->hasLocalStorage(); }
 
-bool mentions(Stmt const *s, ValueDecl const *variable) {
-    if (auto const *ref = dyn_cast_or_null<DeclRefExpr>(s))
-        return ref->getDecl() == variable;
-    return s && std::ranges::any_of(s->children(), [&](Stmt const *child) { return mentions(child, variable); });
-}
-
 // Whether each step goes up. The size of a step that is not a constant has to stay the same: then a loop that ends
 // cannot have one that is zero or negative.
 bool goUp(std::vector<Moves::Step> const &steps, Changed const &changed, ASTContext const &ctx) {
@@ -495,8 +504,9 @@ bool isOne(Moves::Step const &step, ASTContext const &ctx) {
     return !step.size || constantValue(step.size->IgnoreParenImpCasts(), ctx) == 1;
 }
 
-// Where the counter can be when the loop starts, or nothing if that is not known. It can have counted up before.
-std::optional<std::vector<Expr const *>> startsOf(VarDecl const *counter, LoopParts const &loop,
+// Where the counter can be when the loop starts, or nothing if that is not known. It can have counted up before. `all`:
+// what the whole function does with it.
+std::optional<std::vector<Expr const *>> startsOf(VarDecl const *counter, LoopParts const &loop, Moves const &all,
                                                   ASTContext const &ctx) {
     if (auto const *decls = dyn_cast_or_null<DeclStmt>(loop.init))
         if (std::ranges::contains(decls->decls(), counter))
@@ -507,18 +517,11 @@ std::optional<std::vector<Expr const *>> startsOf(VarDecl const *counter, LoopPa
         if (moves.isKnown() && moves.steps().empty() && moves.assigned().size() == 1)
             return moves.assigned();
     }
-    FunctionDecl const *def = nullptr;
-    if (!owner(counter)->hasBody(def))
-        return std::nullopt;
-    Moves moves{counter, ctx};
-    moves.add(def->getBody());
-    if (!moves.isKnown())
-        return std::nullopt;
-    for (auto const &step : moves.steps())
+    for (auto const &step : all.steps())
         if (step.size)
             if (auto const value = constantValue(step.size->IgnoreParenImpCasts(), ctx); value && *value < 0)
                 return std::nullopt;
-    auto starts = moves.assigned();
+    auto starts = all.assigned();
     if (counter->hasInit() && !isa<ParmVarDecl>(counter))
         starts.push_back(counter->getInit());
     return starts;
@@ -545,6 +548,14 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
             if (!moves.isKnown() || !moves.assigned().empty() || !goUp(moves.steps(), *changed, ctx) ||
                 !Progress{moves.steps()}.isMade(loop) || changed->contains(rhs, true))
                 continue;
+            // Another name for the counter, a pointer to it or a lambda that changes it can be made before the loop.
+            FunctionDecl const *def = nullptr;
+            if (!owner(counter)->hasBody(def))
+                continue;
+            Moves all{counter, ctx};
+            all.add(def->getBody());
+            if (!all.isKnown())
+                continue;
             // it has to hit the bound exactly
             if (op == BO_NE && (moves.steps().size() != 1 || !isOne(moves.steps().front(), ctx)))
                 continue;
@@ -560,7 +571,7 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
             }
             if (!type->isDependentType() && !type->isIntegerType())
                 continue;
-            auto starts = startsOf(counter, loop, ctx);
+            auto starts = startsOf(counter, loop, all, ctx);
             if (!starts)
                 continue;
             if (!rhs->isValueDependent() && rhs->getIntegerConstantExpr(ctx)) {
