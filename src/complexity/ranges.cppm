@@ -8,6 +8,7 @@ module;
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
@@ -68,6 +69,16 @@ Expr const *subjectOf(Expr const *e, std::initializer_list<char const *> names) 
     return nullptr;
 }
 
+// whether `e` is a local variable that starts at a constant that is not negative, as the counter of a loop does
+bool isCounter(Expr const *e, ASTContext const &ctx) {
+    auto const *ref = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts());
+    auto const *var = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+    if (!var || isa<ParmVarDecl>(var) || !var->hasInit() || var->getInit()->isValueDependent())
+        return false;
+    auto const start = var->getInit()->getIntegerConstantExpr(ctx);
+    return start && !start->isNegative();
+}
+
 namespace {
 
 bool isCompileTimeConstant(Expr const *e) {
@@ -78,16 +89,6 @@ bool isCompileTimeConstant(Expr const *e) {
         return true;
     auto const *var = dyn_cast<VarDecl>(ref->getDecl());
     return var && var->isConstexpr();
-}
-
-// whether `e` is a local variable that starts at a constant that is not negative, as the counter of a loop does
-bool isCounter(Expr const *e, ASTContext const &ctx) {
-    auto const *ref = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts());
-    auto const *var = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
-    if (!var || isa<ParmVarDecl>(var) || !var->hasInit() || var->getInit()->isValueDependent())
-        return false;
-    auto const start = var->getInit()->getIntegerConstantExpr(ctx);
-    return start && !start->isNegative();
 }
 
 // `it` in `it + n`, `n + it` and `it - n`, if n is a number: the sum of two containers is not an offset from the first.
@@ -117,6 +118,16 @@ bool isInteger(Expr const *e) {
     return !e->isTypeDependent() && e->getType().getNonReferenceType()->isIntegralOrEnumerationType();
 }
 
+// whether an object of this type has a size of its own; a reference is another name for something that has
+bool isContainer(QualType type) {
+    auto const *record = type->getAsCXXRecordDecl();
+    if (!record || !record->hasDefinition())
+        return false;
+    DeclarationName const begin = &record->getASTContext().Idents.get("begin");
+    auto hasBegin = [&](CXXRecordDecl const *r) { return !r->lookup(begin).empty(); };
+    return hasBegin(record) || !record->forallBases([&](CXXRecordDecl const *base) { return !hasBegin(base); });
+}
+
 // The container that `e` is an iterator of, or null: look through local iterator variables, offsets and
 // begin()/end()/data() (`first = v.begin() + 2`, `v.end()`, `std::begin(v)`).
 Expr const *iteratedContainer(Expr const *e, int depth = 0) {
@@ -129,7 +140,8 @@ Expr const *iteratedContainer(Expr const *e, int depth = 0) {
     if (auto const *container = subjectOf(e, {"begin", "end", "cbegin", "cend", "data"}))
         return withoutCopies(container);
     if (auto const *ref = dyn_cast<DeclRefExpr>(e))
-        if (auto const *var = dyn_cast<VarDecl>(ref->getDecl()); var && !isa<ParmVarDecl>(var) && var->hasInit())
+        if (auto const *var = dyn_cast<VarDecl>(ref->getDecl());
+            var && !isa<ParmVarDecl>(var) && var->hasInit() && !isContainer(var->getType()))
             return iteratedContainer(var->getInit(), depth + 1);
     return nullptr;
 }
@@ -164,11 +176,15 @@ export std::optional<std::vector<Expr const *>> concatenated(Expr const *e) {
 }
 
 // The value of a constant as a number of iterations: at least 1. A compile-time constant that cannot be evaluated yet
-// (template parameter, constexpr member of a template) does not scale with the input, so it is 1 as well.
+// (template parameter, constexpr member of a template) does not scale with the input, so it is 1 as well, and so is a
+// fraction.
 export std::optional<long> constantSize(Expr const *e, ASTContext const &ctx) {
-    if (!e->isValueDependent())
+    if (!e->isValueDependent()) {
         if (auto const value = e->getIntegerConstantExpr(ctx))
             return std::max<long>(value->getSExtValue(), 1);
+        if (e->getType()->isRealFloatingType() && e->isEvaluatable(ctx))
+            return 1;
+    }
     return isCompileTimeConstant(e) ? std::optional<long>(1) : std::nullopt;
 }
 

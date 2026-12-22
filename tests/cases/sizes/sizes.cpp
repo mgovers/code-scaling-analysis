@@ -9,6 +9,8 @@
 // CHECK: ex::product_of_sizes O(count(a)*count(b))
 // CHECK: ex::sum O(m + n)
 // CHECK: ex::half O(n)
+// CHECK: ex::half_fraction O(n)
+// CHECK: ex::double_fraction O(n^2)
 // CHECK: ex::remaining O(n^2)
 // CHECK: ex::up_to_two_rows O(n + total(a[...]) + total(b[...]))
 //
@@ -19,6 +21,10 @@
 // a local container is named after itself, also through its iterators, and two of them are two sizes
 // CHECK: ex::sort_locals O(count(a) + count(left)*log(count(left)) + count(right)*log(count(right)))
 // CHECK: ex::local_iterators O(count(a))
+//
+// that includes a copy of another container, which can grow; a reference is still the other one
+// CHECK: ex::grown_copy O(count(copy))
+// CHECK: ex::reference_to_other O(count(table))
 
 #include <algorithm>
 #include <vector>
@@ -32,6 +38,37 @@ void product(int n, int m) {
 void product_of_sizes(std::vector<int> const &a, std::vector<int> const &b) {
     for (std::size_t i = 0; i < a.size() * b.size(); ++i) {
     }
+}
+
+void half_fraction(int n) {
+    for (int i = 0; i < n * 0.5; ++i) {
+    }
+}
+void double_fraction(int n) {
+    for (int i = 0; i < static_cast<int>(1.5 * n * n + 0.5); ++i) {
+    }
+}
+
+struct Table {
+    std::vector<int> values;
+    std::vector<int> const &data() const { return values; }
+};
+int grown_copy(Table const &table) {
+    std::vector<int> copy = table.data();
+    copy.push_back(1);
+    int result = 0;
+    for (int x : copy) {
+        result += x;
+    }
+    return result;
+}
+int reference_to_other(Table const &table) {
+    std::vector<int> const &values = table.data();
+    int result = 0;
+    for (int x : values) {
+        result += x;
+    }
+    return result;
 }
 
 void sum(int n, int m) {

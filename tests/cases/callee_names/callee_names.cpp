@@ -27,6 +27,8 @@
 // CHECK: ex::call_pack O(count(a) + count(b))
 // an overloaded operator does not hide the parameter below it
 // CHECK: ex::call_dereferenced O(count(*box))
+// functions of the same name in two classes are not the same function
+// CHECK: ex::call_both_runs O(count(First::run::items) + count(Second::run::items)^2)
 // the size of the callee's own object is not that of the caller's object
 // CHECK: ex::Owner::call_own_size O(size(...))
 //
@@ -158,4 +160,29 @@ void pass_made(std::vector<int> &w, int n) {
     auto job = make(w);
     run(job, n);
 }
+
+std::vector<int> load();
+struct First {
+    static int run() {
+        auto items = load();
+        int result = 0;
+        for (int x : items) {
+            result += x;
+        }
+        return result;
+    }
+};
+struct Second {
+    static int run() {
+        auto items = load();
+        int result = 0;
+        for (int x : items) {
+            for (int y : items) {
+                result += x * y;
+            }
+        }
+        return result;
+    }
+};
+int call_both_runs() { return First::run() + Second::run(); }
 } // namespace ex

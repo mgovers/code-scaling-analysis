@@ -365,10 +365,14 @@ export class Symbols {
         return nullptr;
     }
 
+    // the name of `fd`, with its class
     std::string functionName(FunctionDecl const *fd) const {
-        if (auto const *method = dyn_cast<CXXMethodDecl>(fd); method && method->getParent()->isLambda())
+        auto const *method = dyn_cast<CXXMethodDecl>(fd);
+        if (!method)
+            return fd->getNameAsString();
+        if (method->getParent()->isLambda())
             return "lambda@" + std::to_string(ctx_.getSourceManager().getPresumedLineNumber(fd->getLocation()));
-        return fd->getNameAsString();
+        return method->getParent()->getNameAsString() + "::" + fd->getDeclName().getAsString();
     }
 };
 
