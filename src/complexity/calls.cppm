@@ -1178,6 +1178,8 @@ export class CallAnalyzer {
                 arg, ctx_, [&](Range const &range) { return sizeOf(range).value; }, loops_.signs(),
                 loops_.signs().isNegated(symbols_.declaration(*size.variable())));
 
+        if (isParameter && size.kind() == SizeKind::count && isa<StringLiteral>(withoutConversions(arg)))
+            return Poly::constant(1); // written in the code
         Range const range = describeRange(arg);
         Name const argument = symbols_.name(range.what);
         if (argument.text.empty())

@@ -37,6 +37,7 @@
 // CHECK: ex::append_literal O(1) complete
 // CHECK: ex::assign O(count(p)) complete
 // CHECK: ex::starts O(count(p)) complete
+// CHECK: ex::append_default O(1) complete
 //
 // CHECK: ex::append_all O(count(words) + total(words)) complete
 // one search in t for each word; an empty word is found at once
@@ -77,6 +78,11 @@ void append_literal(std::string &t) { t += "abc"; }
 void assign(std::string &t, std::string const &p) { t.assign(p); }
 bool starts(std::string const &t, std::string const &p) { return t.starts_with(p); }
 
+void append_text(std::string &t, std::string const &p = "") { t += p; }
+void append_default(std::string &t) {
+    append_text(t);
+    append_text(t, "abc");
+}
 void append_all(std::string &t, std::vector<std::string> const &words) {
     for (auto const &word : words) {
         t += word;
