@@ -751,14 +751,15 @@ export class CallAnalyzer {
             if (Library::isPlainRange(type) && !isCallable(type))
                 return isRange(type);
             auto const *record = type.getNonReferenceType()->getAsCXXRecordDecl();
-            if (Library::isPlainValue(type))
+            if (folds.contains(name) && Library::isPlainValue(type)) // what it starts with
                 given.push_back(type);
             return isCallable(type) || Library::isPlainValue(type) || Library::isTag(type) ||
                    Library::isOperatorObject(record);
         });
-        for (auto const &functions : called) // one can be called with what another one returns
-            for (auto const *fd : functions)
-                given.push_back(fd->getReturnType());
+        if (folds.contains(name)) // these pass on what a function returns
+            for (auto const &functions : called)
+                for (auto const *fd : functions)
+                    given.push_back(fd->getReturnType());
         if (!std::ranges::all_of(called, [&](auto const &functions) { return takesAsIs(functions, given); }))
             return false;
         // what a function returns is used as it is: as an element, or else as a number or a condition

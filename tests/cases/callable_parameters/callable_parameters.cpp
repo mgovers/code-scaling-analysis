@@ -26,6 +26,8 @@
 //
 // Another type is made from the element, also for a reference.
 // CHECK: ex::converted_to_number O(count(v)) incomplete
+// CHECK: ex::converted_to_condition O(count(v)) incomplete
+// CHECK: ex::converted_to_sort O(count(v)*log(count(v))) incomplete
 // CHECK: ex::converted_from_number O(count(v)) incomplete
 // CHECK: ex::converted_text O(count(v)) incomplete
 // CHECK: ex::converted_pair O(count(m)) incomplete
@@ -148,6 +150,12 @@ struct Number {
 };
 void converted_to_number(std::vector<Number> const &v) {
     std::for_each(v.begin(), v.end(), [](int) {});
+}
+auto converted_to_condition(std::vector<Number> const &v) {
+    return std::count_if(v.begin(), v.end(), [](int x) { return x > 0; });
+}
+void converted_to_sort(std::vector<Number> &v) {
+    std::sort(v.begin(), v.end(), [](int a, int b) { return a < b; });
 }
 void converted_from_number(std::vector<int> const &v) {
     std::for_each(v.begin(), v.end(), [](Number const &) {});
