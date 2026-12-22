@@ -15,7 +15,8 @@ You need:
 
 - [uv](https://docs.astral.sh/uv/), which provides CMake, Ninja, the formatters and pre-commit;
 - LLVM and Clang 23 with development files, with `clang++` and `clang-scan-deps` on your `PATH`. On Debian and Ubuntu, these
-  are the packages `clang-23 clang-tools-23 llvm-23-dev libclang-23-dev libclang-cpp23-dev`, in `/usr/lib/llvm-23/bin`;
+  are the packages `clang-23 clang-tidy-23 clang-tools-23 llvm-23-dev libclang-23-dev libclang-cpp23-dev`, in
+  `/usr/lib/llvm-23/bin`;
 - a recent C++ standard library. The tool is developed with libstdc++ 15; older ones are not tested.
 
 ```bash
@@ -107,6 +108,20 @@ The formatters in pre-commit decide on the layout. In addition, prefer the patte
 Use LLVM's streams only where LLVM or Clang needs one, such as for printing a type, or for `write_escaped`: text from the
 analyzed code or its compiler flags must not reach the terminal unescaped. Older code still uses `llvm::outs()` and
 `llvm::errs()`. Do not mix them with `std::print` for the same output: each has its own buffer, so the order can change.
+
+[clang-tidy](.clang-tidy) 23 looks for mistakes and for part of this style. Every warning is an error, and the "Build and
+test" check runs it. To run it yourself, build first, after every change to a module, and then:
+
+```bash
+run-clang-tidy -p tmp/build -quiet -j 1 '/src/complexity/' '/tests/[^/]*\.cpp$'
+```
+
+It takes about 7 minutes, and up to 4.5 GB of memory for the largest files: raise `-j` only if you have that much for each.
+For one file, give only its name, such as `'/flags\.cppm$'`.
+
+Of the style above, it reports `printf`, loops with an index that can be range-`for` loops, some algorithms on a pair of
+iterators that have a ranges version, and `std::enable_if`. It does not check the rest: streams, joining strings with
+`std::to_string`, templates without constraints, monadic operations and curly braces are for you and the reviewer.
 
 ## Commits and pull requests
 

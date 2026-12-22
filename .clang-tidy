@@ -1,0 +1,98 @@
+# SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# How to run it: see "Code style" in CONTRIBUTING.md. Every warning is an error.
+#
+# Left out:
+#
+# Against the code style or the idioms of this code:
+#   modernize-use-trailing-return-type, readability-braces-around-statements, readability-implicit-bool-conversion,
+#   readability-identifier-length, misc-no-recursion (the analysis is a recursion over the AST)
+#
+# Noise: nearly all their findings here were false or a matter of taste:
+#   bugprone-unchecked-optional-access (optionals that are checked), clang-analyzer-deadcode.DeadStores (variables that
+#   a lambda changes), bugprone-derived-method-shadowing-base-method (RecursiveASTVisitor),
+#   bugprone-throwing-static-initialization (static sets of names), bugprone-easily-swappable-parameters,
+#   modernize-use-nodiscard, modernize-use-designated-initializers, modernize-raw-string-literal,
+#   performance-enum-size, and the other checks of misc-, readability- and cppcoreguidelines-, of which only those
+#   listed below are on (for example misc-include-cleaner, misc-const-correctness, readability-redundant-member-init and
+#   cppcoreguidelines-special-member-functions)
+#
+# Not yet: existing code has findings. Turn each on together with the fix:
+#   bugprone-assignment-in-if-condition, cppcoreguidelines-pro-type-member-init, cppcoreguidelines-slicing,
+#   modernize-avoid-c-arrays, modernize-use-string-view, performance-inefficient-string-concatenation,
+#   performance-no-automatic-move, performance-prefer-single-char-overloads (and its old name
+#   performance-faster-string-find), performance-unnecessary-value-param,
+#   performance-use-std-move
+
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-assignment-in-if-condition,
+  -bugprone-derived-method-shadowing-base-method,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-throwing-static-initialization,
+  -bugprone-unchecked-optional-access,
+  clang-analyzer-*,
+  -clang-analyzer-deadcode.DeadStores,
+  modernize-*,
+  -modernize-avoid-c-arrays,
+  -modernize-raw-string-literal,
+  -modernize-use-designated-initializers,
+  -modernize-use-nodiscard,
+  -modernize-use-string-view,
+  -modernize-use-trailing-return-type,
+  performance-*,
+  -performance-enum-size,
+  -performance-faster-string-find,
+  -performance-inefficient-string-concatenation,
+  -performance-no-automatic-move,
+  -performance-prefer-single-char-overloads,
+  -performance-unnecessary-value-param,
+  -performance-use-std-move,
+  cppcoreguidelines-avoid-reference-coroutine-parameters,
+  cppcoreguidelines-interfaces-global-init,
+  cppcoreguidelines-misleading-capture-default-by-value,
+  cppcoreguidelines-missing-std-forward,
+  cppcoreguidelines-no-suspend-with-lock,
+  cppcoreguidelines-prefer-member-initializer,
+  cppcoreguidelines-rvalue-reference-param-not-moved,
+  cppcoreguidelines-virtual-class-destructor,
+  misc-misplaced-const,
+  misc-non-copyable-objects,
+  misc-redundant-expression,
+  misc-static-assert,
+  misc-throw-by-value-catch-by-reference,
+  misc-unconventional-assign-operator,
+  misc-uniqueptr-reset-release,
+  misc-unused-alias-decls,
+  misc-unused-parameters,
+  misc-unused-using-decls,
+  readability-container-contains,
+  readability-container-data-pointer,
+  readability-container-size-empty,
+  readability-delete-null-pointer,
+  readability-duplicate-include,
+  readability-else-after-return,
+  readability-make-member-function-const,
+  readability-misplaced-array-index,
+  readability-non-const-parameter,
+  readability-redundant-control-flow,
+  readability-redundant-smartptr-get,
+  readability-redundant-string-cstr,
+  readability-redundant-string-init,
+  readability-simplify-boolean-expr,
+  readability-string-compare,
+  readability-uniqueptr-delete-release,
+  readability-use-anyofallof,
+  readability-use-std-min-max
+
+WarningsAsErrors: "*"
+
+# the project has no headers of its own
+HeaderFilterRegex: ""
+
+CheckOptions:
+  # `!(a && b)` is as clear as the form that De Morgan gives
+  readability-simplify-boolean-expr.SimplifyDeMorgan: false
