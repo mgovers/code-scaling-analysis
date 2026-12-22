@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 name: adversarial-review
-description: Review the analysis, or a change to it, by trying to prove it wrong. Use before merging a change to the cost model, or when asked for a critical review of correctness.
+description: Review csa-complexity's analysis, or a change to it, by trying to prove it wrong. Use before merging a change to the cost model, or when asked for a critical review of correctness.
 ---
 
 # Review by trying to break it

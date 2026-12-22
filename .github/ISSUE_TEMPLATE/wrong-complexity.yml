@@ -4,7 +4,7 @@
 
 name: Wrong complexity
 description: The tool reports a complexity that is not correct
-labels: [accuracy]
+labels: [bug]
 body:
   - type: textarea
     id: code

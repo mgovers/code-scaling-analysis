@@ -30,4 +30,5 @@ It is a normal bug, for which a public issue is fine, if input makes the tool cr
 wrong result.
 
 Clang is not hardened against malicious source code. Analyze code from an unknown origin in a container or virtual
-machine, without access to your files or credentials.
+machine, without access to your files or credentials. It can include any file that you can read, so do not publish the
+output for unknown code unread.

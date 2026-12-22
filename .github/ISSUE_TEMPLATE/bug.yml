@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 name: Crash, hang or other bug
-description: Something else than a wrong complexity
+description: Something other than a wrong complexity
 labels: [bug]
 body:
   - type: markdown

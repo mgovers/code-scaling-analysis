@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 name: verify-complexity
-description: Check a predicted complexity against measurements, by running a function at growing input sizes and counting operations. Use when a result is doubted, or to validate the analysis on real code.
+description: Check a predicted complexity against measurements, by running a function at growing input sizes and counting operations. Use when asked to measure or benchmark a prediction, for code that may be built and run.
 ---
 
 # Check a prediction against measurements
@@ -16,8 +16,8 @@ Only do this for code that the user is willing to build and run.
 3. **Count operations, not time.** Add counters to a copy of the function, in the innermost loops and in the operations that
    the prediction counts. Check that the copy gives the same output as the original. Time is only a second opinion: caches,
    vectorization and small inputs distort it.
-4. **Choose inputs that can reach the worst case,** and also typical ones. The prediction is an upper bound, so typical
-   inputs may grow more slowly. That does not make it wrong.
+4. **Choose inputs that can reach the worst case,** and also typical ones. The prediction is meant as an upper bound,
+   except for recursive functions, so typical inputs may grow more slowly. That does not make it wrong.
 5. **Measure at five or more sizes,** each about twice the one before, and over a factor of at least 100 if you can.
 6. **Compare the growth.** Divide the count by the prediction: for a correct and tight bound, that ratio settles at a
    constant. A ratio that keeps growing means that the prediction is too low, which is a bug in the analysis. One that keeps

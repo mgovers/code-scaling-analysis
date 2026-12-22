@@ -20,7 +20,10 @@ description: Run csa-complexity on another C++ code base and read the results cr
    - `iter@N` is a loop whose number of iterations is not known. Look at line N.
    - A function that is only declared here, or that is compiled in another file, is not included in the cost.
    - A surprisingly low result for a function with loops deserves a look at the source, more than a high one.
-   - `depth(f)` is the depth of a recursion, which may itself depend on the input.
+   - `depth(f)` marks recursion. The result is then a lower bound: a naive Fibonacci function gets `linear`, but is
+     exponential.
+   - `total(i)` over a loop variable is a sum that can be quadratic, although the class says `linear`.
+   - Loops that count down or divide can be reported as constant. Check them by hand.
 6. **Use hints only for facts about the input,** such as how two sizes relate (`--bound`) or that rows are parts of one
    array (`--partitioned`). State every hint next to the result, as an assumption.
 

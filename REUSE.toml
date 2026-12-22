@@ -8,7 +8,7 @@ SPDX-PackageSupplier = "Martijn Govers <martygovers@hotmail.com>"
 SPDX-PackageDownloadLocation = "https://github.com/mgovers/code-scaling-analysis"
 
 [[annotations]]
-path = ["*.json", "**/*.json", ".gitignore", "README.md", "uv.lock", ".python-version"]
+path = ["*.json", "**/*.json", ".gitignore", "README.md", "uv.lock", ".python-version", ".claude/skills/*"]
 precedence = "override"
 SPDX-FileCopyrightText = "Martijn Govers <martygovers@hotmail.com>"
 SPDX-License-Identifier = "MPL-2.0"

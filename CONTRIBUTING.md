@@ -14,7 +14,8 @@ results. This file explains how to change it.
 You need:
 
 - [uv](https://docs.astral.sh/uv/), which provides CMake, Ninja, the formatters and pre-commit;
-- LLVM and Clang 23 with development files, with `clang++` on your `PATH`;
+- LLVM and Clang 23 with development files, with `clang++` and `clang-scan-deps` on your `PATH`. On Debian and Ubuntu, these
+  are the packages `clang-23 clang-tools-23 llvm-23-dev libclang-23-dev libclang-cpp23-dev`, in `/usr/lib/llvm-23/bin`;
 - a recent C++ standard library. The tool is developed with libstdc++ 15; older ones are not tested.
 
 ```bash
@@ -34,8 +35,8 @@ Put temporary files in `tmp/`, which git ignores.
 
 ## What a correct result is
 
-- **Too low is the worst error.** A result is meant as an upper bound on how the cost grows. A result that is too high is
-  imprecise; one that is too low is misleading.
+- **Too low is the worst error.** Except for recursive functions, a result is meant as an upper bound on how the cost
+  grows. A result that is too high is imprecise; one that is too low is misleading.
 - **Do not guess.** If the analysis cannot derive something, the result has to show that. It must not silently count as
   constant. The code does not do this everywhere yet; do not add new places where it fails to.
 - **Derive first, hint second.** Prefer an analysis that derives a cost from the code. Hints such as `--bound` are for facts
@@ -45,8 +46,9 @@ Put temporary files in `tmp/`, which git ignores.
 
 ## Tests
 
-Every change in behavior needs a test case in `tests/cases/<name>/<name>.cpp`. The
-[README](README.md#tests) describes the format.
+Every change in behavior needs a test. Changes to the analysis get a case in `tests/cases/<name>/<name>.cpp`; the
+[README](README.md#tests) describes the format. The command line is tested in `tests/cli/`, the flag filter in
+`tests/test_flags.cpp`, and the arithmetic in `tests/test_polynomial.cpp`.
 
 - **Work out the expected answer by hand,** from the code in the case, and explain it in a comment if it is not obvious.
   Never copy what the tool prints: that only tests that the tool does what it does.
@@ -73,6 +75,7 @@ The modules in `src/complexity/` depend on each other in one direction only. Eac
 | `csa.polynomial` | symbolic costs; does not know about Clang |
 | `csa.symbols` | names of sizes |
 | `csa.summary` | what is known about a function, without reference to the AST |
+| `csa.changes` | whether a function changes one of its parameters |
 | `csa.ranges` | what an expression ranges over |
 | `csa.loops` | how often loops run, and partitions |
 | `csa.calls` | which function is called, and what a call costs |
@@ -86,7 +89,8 @@ the same function.
 ## Commits and pull requests
 
 - One topic per commit, with a message that says what changes and why. Separate restructuring from changes in behavior.
-- The tests and `uv run pre-commit run --all-files` pass. The hooks may reformat files; add them again and commit once more.
+- The tests and `uv run pre-commit run --all-files` pass. Add new files with `git add` first:
+  the hooks skip files that git does not track. If they reformat a file, add it again and commit once more.
 - Every file has a copyright and license header ([REUSE](https://reuse.software/)). Contributions are licensed under the
   [MPL-2.0](LICENSE).
 - You may use AI tools, but none is needed. You are responsible for what you submit: understand it, and check the claims
