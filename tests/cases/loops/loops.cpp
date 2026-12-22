@@ -5,8 +5,8 @@
 // CHECK: (anonymous namespace)::first O(1)
 // CHECK: (anonymous namespace)::scale O(count(values))
 // CHECK: (anonymous namespace)::dot_all_pairs O(count(a)*count(b))
-// it also calls a function that does not exist
-// CHECK: (anonymous namespace)::mixed O(count(a)^2 + unknown(scale_const))
+// CHECK: (anonymous namespace)::sum O(count(values)) complete
+// CHECK: (anonymous namespace)::mixed O(count(a)^2) complete
 // CHECK: (anonymous namespace)::sort_values O(count(values)*log(count(values)))
 // CHECK: (anonymous namespace)::contains_after_first O(count(v))
 // CHECK: (anonymous namespace)::Block::scale_all O(1)
@@ -40,11 +40,17 @@ double dot_all_pairs(std::span<double const> a, std::span<double const> b) {
     return sum;
 }
 
-// linear + quadratic: dominated by the quadratic term
-double mixed(std::span<double const> a) {
-    scale_const(a);
-    return dot_all_pairs(a, a);
+// linear: count(values)
+double sum(std::span<double const> values) {
+    double result = 0.0;
+    for (auto v : values) {
+        result += v;
+    }
+    return result;
 }
+
+// linear + quadratic: dominated by the quadratic term
+double mixed(std::span<double const> a) { return sum(a) + dot_all_pairs(a, a); }
 
 // n log n
 void sort_values(std::vector<int> &values) { std::sort(values.begin(), values.end()); }
