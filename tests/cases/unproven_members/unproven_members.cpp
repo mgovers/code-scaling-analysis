@@ -17,11 +17,23 @@
 //
 // CHECK: ex::call_expanded O(unknown(run))
 //
+// Only one function accepts the arguments, but the call leaves out a default argument, which can cost something as
+// well: `slow` has a loop over the data.
+//
+// CHECK: ex::walk_default O(unknown(walk))
+// CHECK: ex::OfSlowDefault::call O(unknown(run))
+//
+// Operators and conversions. `Row` also has an implicit assignment, which copies all cells and is not declared in the
+// template. The conversion function of `Conversion<int>` has a loop, and another name than the one in the template.
+//
+// CHECK: ex::OfRow::assign O(unknown(operator=))
+// CHECK: ex::OfConversion::convert O(unknown(operator type-parameter-0-0))
+//
 // The one with the loop is a specialization: of a member template in a class template or in another class, of a member
 // of the class around the call, or of a class template inside another one.
 //
 // CHECK: ex::OfMemberTemplate::call O(unknown(run))
-// CHECK: ex::call_member_template O(unknown(run))
+// CHECK: ex::call_member_template O(unknown(ex::Plain::run))
 // CHECK: ex::Around::call O(unknown(run))
 // CHECK: ex::Outer::call O(unknown(run))
 //
@@ -36,7 +48,7 @@
 // to n. The other `walk` is constant.
 //
 // CHECK: ex::walk_pack O(n)
-// CHECK: ex::walk_default O(n)
+// CHECK: ex::walk_all_given O(n)
 // CHECK: ex::OfMemberTemplate::call_walk O(n)
 // CHECK: ex::walk_member_template O(n)
 // CHECK: ex::Around::call_walk O(n)
@@ -45,6 +57,21 @@
 // other.
 //
 // CHECK: ex::OfSquare::fill O(n^2)
+//
+// Controls: the members of a class of the standard library are known by name. Sorting a list takes n*log(n) steps for n
+// elements, the others here go through it once, and `empty` and `size` are constant.
+//
+// CHECK: ex::List::in_order O(count(this)*log(count(this)))
+// CHECK: ex::List::sort O(count(this)*log(count(this)))
+// CHECK: ex::List::turn O(count(this))
+// CHECK: ex::List::drop O(count(this))
+// CHECK: ex::sort_list O(count(list)*log(count(list)))
+// CHECK: ex::is_empty O(1)
+// CHECK: ex::size_of O(1)
+
+#include <cstddef>
+#include <list>
+#include <vector>
 
 namespace ex {
 struct Item {
@@ -104,6 +131,45 @@ void Default::walk(Item const &, int n, int = 0) {
 struct OfDefault : Default {};
 template <typename T> void call_default(OfDefault &object, T &a, int n) { object.Default::run(a, n); }
 template <typename T> void walk_default(OfDefault &object, T &a, int n) { object.Default::walk(a, n); }
+template <typename T> void walk_all_given(OfDefault &object, T &a, int n) { object.Default::walk(a, n, 0); }
+
+inline int slow(std::vector<int> const &data) {
+    int sum = 0;
+    for (int x : data) {
+        sum += x;
+    }
+    return sum;
+}
+inline std::vector<int> const numbers{1, 2, 3};
+template <typename T> struct SlowDefault {
+    void run(int /* n */ = slow(numbers)) {}
+};
+template <typename T> struct OfSlowDefault : SlowDefault<T> {
+    void call() { this->SlowDefault<T>::run(); }
+};
+
+template <typename T> struct Row {
+    std::vector<T> cells;
+    Row &operator=(T const &) { return *this; }
+};
+template <typename T> struct OfRow : Row<T> {
+    void assign(OfRow const &other) { this->Row<T>::operator=(other); }
+};
+
+template <typename T> struct Conversion {
+    int size = 0;
+    operator T() const { return T{}; }
+};
+template <> Conversion<int>::operator int() const {
+    int sum = 0;
+    for (int i = 0; i < size; ++i) {
+        sum += i;
+    }
+    return sum;
+}
+template <typename T> struct OfConversion : Conversion<T> {
+    T convert() const { return this->Conversion<T>::operator T(); }
+};
 
 struct Counted {
     void run(int) {}
@@ -210,4 +276,14 @@ template <typename T> struct Square {
 template <typename T> struct OfSquare : Square<T> {
     void fill(int n) { this->Square<T>::fill(n); }
 };
+
+template <typename T> struct List : std::list<T> {
+    void in_order() { this->std::list<T>::sort(); }
+    void sort() { this->std::list<T>::sort(); }
+    void turn() { this->std::list<T>::reverse(); }
+    void drop(T const &value) { this->std::list<T>::remove(value); }
+};
+template <typename T> void sort_list(std::list<T> &list) { list.std::template list<T>::sort(); }
+template <typename T> bool is_empty(std::list<T> const &list) { return list.std::template list<T>::empty(); }
+template <typename T> std::size_t size_of(std::vector<T> const &v) { return v.std::template vector<T>::size(); }
 } // namespace ex

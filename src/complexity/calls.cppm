@@ -273,15 +273,21 @@ bool isSameInAllInstances(CXXRecordDecl const *record, DeclarationName name) {
            });
 }
 
-// The function that the dependent call `object.Base::run(x)` runs, where `qualifier` is `Base` and `name` is `run`.
-// Null unless that is proven: all other functions with this name in a known class do not accept the number of
-// arguments, and it cannot be specialized. It may have no body.
-CXXMethodDecl const *qualifiedCallee(CallExpr const *call, NestedNameSpecifier qualifier, DeclarationName name) {
-    if (qualifier.getKind() != NestedNameSpecifier::Kind::Type ||
+// the class that `qualifier` names, if it is known
+CXXRecordDecl const *recordOf(NestedNameSpecifier qualifier) {
+    bool const isType = qualifier.getKind() == NestedNameSpecifier::Kind::Type;
+    return isType ? recordOf(QualType{qualifier.getAsType(), 0}) : nullptr;
+}
+
+// The function that the dependent call `object.Base::run(x)` runs, where `record` is `Base` and `name` is `run`. Null
+// unless that is proven: all other functions with this name in a known class do not accept the number of arguments, it
+// cannot be specialized, and the call gives all its arguments, so that no default argument is left out. A class in a
+// template does not show all its operators, and those of its instances can have other names. The function may have no
+// body.
+CXXMethodDecl const *qualifiedCallee(CallExpr const *call, CXXRecordDecl const *record, DeclarationName name) {
+    if (!name.isIdentifier() || !record->hasDefinition() ||
+        (record->isDependentContext() && !isSameInAllInstances(record, name)) ||
         std::ranges::any_of(call->arguments(), [](Expr const *arg) { return isa<PackExpansionExpr>(arg); }))
-        return nullptr;
-    auto const *record = recordOf(QualType{qualifier.getAsType(), 0});
-    if (!record || !record->hasDefinition() || (record->isDependentContext() && !isSameInAllInstances(record, name)))
         return nullptr;
     CXXMethodDecl const *picked = nullptr;
     for (NamedDecl const *candidate : record->lookup(name)) {
@@ -297,20 +303,36 @@ CXXMethodDecl const *qualifiedCallee(CallExpr const *call, NestedNameSpecifier q
         if (isCountKnown && !arityFits(fd, call->getNumArgs()))
             continue;
         auto const *method = dyn_cast<CXXMethodDecl>(candidate); // not a template, or from a `using`
-        if (!isCountKnown || !method || method->isDeleted() || picked)
+        if (!isCountKnown || !method || method->isDeleted() || picked || fd->getNumParams() != call->getNumArgs())
             return nullptr;
         picked = method;
     }
     return picked;
 }
 
+// what a dependent call to a member says about it, as in `object.Base::run(x)`
+struct DependentMember {
+    CXXRecordDecl const *object = nullptr; // its class, if that is known
+    NestedNameSpecifier qualifier;
+    DeclarationName name;
+};
+
+std::optional<DependentMember> dependentMember(Expr const *callee) {
+    auto describe = [](auto const *member, DeclarationName name) {
+        auto const *object = member->isImplicitAccess() ? nullptr : recordOf(member->getBaseType());
+        return DependentMember{.object = object, .qualifier = member->getQualifier(), .name = name};
+    };
+    if (auto const *member = dyn_cast<CXXDependentScopeMemberExpr>(callee))
+        return describe(member, member->getMember());
+    if (auto const *member = dyn_cast<UnresolvedMemberExpr>(callee))
+        return describe(member, member->getMemberName());
+    return std::nullopt;
+}
+
 // whether `callee` is a member of a dependent call that says in which class it is, as in `this->Base<T>::run()`
 bool isQualifiedDependentMember(Expr const *callee) {
-    if (auto const *m = dyn_cast<CXXDependentScopeMemberExpr>(callee))
-        return static_cast<bool>(m->getQualifier());
-    if (auto const *m = dyn_cast<UnresolvedMemberExpr>(callee))
-        return static_cast<bool>(m->getQualifier());
-    return false;
+    auto const member = dependentMember(callee);
+    return member && member->qualifier;
 }
 
 // The function being called, also when the call is dependent (inside a template): members of a dependent object
@@ -326,37 +348,39 @@ FunctionDecl const *resolveCallee(Expr const *call) {
     Expr const *callee = ce->getCallee()->IgnoreParenImpCasts();
     if (auto const *u = dyn_cast<UnresolvedLookupExpr>(callee))
         return pickOverload(u->decls(), nargs);
-    CXXRecordDecl const *record = nullptr;
-    DeclarationName member;
-    if (auto const *m = dyn_cast<CXXDependentScopeMemberExpr>(callee)) {
-        if (m->getQualifier())
-            return qualifiedCallee(ce, m->getQualifier(), m->getMember());
-        if (!m->isImplicitAccess())
-            record = recordOf(m->getBaseType());
-        member = m->getMember();
-    } else if (auto const *m = dyn_cast<UnresolvedMemberExpr>(callee)) {
-        if (m->getQualifier())
-            return qualifiedCallee(ce, m->getQualifier(), m->getMemberName());
-        if (!m->isImplicitAccess())
-            record = recordOf(m->getBaseType());
-        member = m->getMemberName();
-    }
-    if (!record || !record->hasDefinition())
+    auto const member = dependentMember(callee);
+    if (!member)
         return nullptr;
-    return pickOverload(record->lookup(member), nargs);
+    if (member->qualifier) {
+        auto const *record = recordOf(member->qualifier);
+        if (record && !isInStd(record))
+            return qualifiedCallee(ce, record, member->name);
+        // An object of the library only has bases of the library. What those do is known by name, and needs no proof.
+        if (!member->object || !isInStd(member->object))
+            return nullptr;
+    }
+    if (!member->object || !member->object->hasDefinition())
+        return nullptr;
+    return pickOverload(member->object->lookup(member->name), nargs);
 }
 
 // A resolved call to a function outside namespace std (and its nested namespaces) that merely shares the name of a
-// standard algorithm, e.g. Boost's `iterator_core_access::equal`: not a linear algorithm. Unresolved calls (in
-// code with errors or in templates) still go by name.
+// standard algorithm, e.g. Boost's `iterator_core_access::equal`: not a linear algorithm. Neither is a member of a
+// class outside it, or that is not known, as in `this->Base<T>::copy(x)` in a template. Other unresolved calls (in code
+// with errors or in templates) still go by name.
 bool isNonStandard(Expr const *call) {
-    FunctionDecl const *fd = resolveCallee(call);
-    if (!fd)
+    if (FunctionDecl const *fd = resolveCallee(call)) {
+        for (DeclContext const *dc = fd->getDeclContext(); dc; dc = dc->getParent())
+            if (dc->isStdNamespace())
+                return false;
+        return true;
+    }
+    auto const *ce = dyn_cast<CallExpr>(call);
+    auto const member = ce ? dependentMember(ce->getCallee()->IgnoreParenImpCasts()) : std::nullopt;
+    if (!member || !member->qualifier)
         return false;
-    for (DeclContext const *dc = fd->getDeclContext(); dc; dc = dc->getParent())
-        if (dc->isStdNamespace())
-            return false;
-    return true;
+    auto const *record = recordOf(member->qualifier);
+    return !(record && isInStd(record)) && !(member->object && isInStd(member->object));
 }
 
 } // namespace
@@ -456,12 +480,8 @@ export class CallAnalyzer {
         return op && op->getOperator() == OO_Pipe && op->getNumArgs() == 2 ? op : nullptr;
     }
 
-    // Whether `call` is a standard algorithm or range adaptor with a cost of its own. In a template,
-    // `this->Base<T>::copy(x)` only shares the name of one.
+    // whether `call` is a standard algorithm or range adaptor with a cost of its own
     static bool isAlgorithm(Expr const *call) {
-        if (auto const *ce = dyn_cast<CallExpr>(call);
-            ce && isQualifiedDependentMember(ce->getCallee()->IgnoreParenImpCasts()))
-            return false;
         std::string const name = calleeName(call);
         bool const isLinear = linearCalls.contains(name) || (linearFreeCalls.contains(name) && !objectOf(call)) ||
                               (linearRangeCalls.contains(name) && !objectOf(call) && takesRange(call)) ||
@@ -670,8 +690,6 @@ export class CallAnalyzer {
             return {};
         if (isa<CXXOperatorCallExpr>(ce)) // of a type that is a template parameter: it says so for all of the function
             return {};
-        if (isQualifiedDependentMember(callee)) // see qualifiedCallee
-            return unknownCall({calleeName(call)}, call);
         std::vector<FunctionDecl const *> candidates;
         auto add = [&](auto const &decls) {
             for (NamedDecl const *decl : decls)
@@ -686,7 +704,7 @@ export class CallAnalyzer {
         else if (auto const *member = dyn_cast<UnresolvedMemberExpr>(callee))
             add(member->decls());
         else if (auto const *dependent = dyn_cast<CXXDependentScopeMemberExpr>(callee);
-                 dependent && !dependent->isImplicitAccess())
+                 dependent && !dependent->isImplicitAccess() && !dependent->getQualifier())
             if (auto const *record = recordOf(dependent->getBaseType()); record && record->hasDefinition())
                 add(record->lookup(dependent->getMember()));
         if (!candidates.empty() &&
