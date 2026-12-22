@@ -152,8 +152,8 @@ int main(int argc, char const **argv) {
     } else {
         for (auto const &r : results) {
             llvm::outs() << r.file << ":" << r.line << ": " << r.name << "\n    cost  = " << toString(r.cost)
-                         << "\n    class = " << complexityClass(r.cost) << " " << bigO(r.cost)
-                         << (r.recursive ? " (recursive)" : "") << (r.isIncomplete() ? " (incomplete)" : "") << "\n";
+                         << "\n    class = " << (r.isIncomplete() ? "at least " : "") << complexityClass(r.cost) << " "
+                         << bigO(r.cost) << (r.recursive ? " (recursive)" : "") << "\n";
             if (!r.notCounted.empty())
                 llvm::outs() << "    not counted = " << shortList(r.notCounted) << "\n";
         }

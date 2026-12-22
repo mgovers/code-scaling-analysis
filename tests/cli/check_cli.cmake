@@ -129,8 +129,8 @@ execute_process(
 )
 foreach(
     expected
-    "class = linear O(n*unknown(lib::solve)) (incomplete)\n"
-    "class = constant O(1) (incomplete)\n    not counted = std::vector::vector\n"
+    "class = at least linear O(n*unknown(lib::solve))\n"
+    "class = at least constant O(1)\n    not counted = std::vector::vector\n"
     "class = linear O(n)\n"
 )
     string(FIND "${text}" "${expected}" pos)
