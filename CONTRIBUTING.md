@@ -75,7 +75,7 @@ The modules in `src/complexity/` depend on each other in one direction only. Eac
 | `csa.polynomial` | symbolic costs; does not know about Clang |
 | `csa.symbols` | names of sizes |
 | `csa.summary` | what is known about a function, without reference to the AST |
-| `csa.changes` | whether a function changes one of its parameters |
+| `csa.changes` | whether a variable can change before it is used |
 | `csa.ranges` | what an expression ranges over |
 | `csa.loops` | how often loops run, and partitions |
 | `csa.calls` | which function is called, and what a call costs |
