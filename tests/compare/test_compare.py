@@ -28,7 +28,8 @@ OTHERS = [("other", "O(1)", "constant"), ("another", "O(1)", "constant")]
 
 
 def terms_of(big_o):
-    """The terms as the tool gives them. This only understands the simple formulas of these tests."""
+    """The terms as the tool gives them. This only understands the simple formulas of these tests, in which `iter@3$b`
+    is the loop at line 3 of another file `b`."""
     kinds = {"count(": "count", "total(": "total", "max(": "max", "depth(": "depth", "iter@": "iterations"}
     kinds["unknown("] = "unknown"
     terms = []
@@ -39,7 +40,14 @@ def terms_of(big_o):
             log = symbol.startswith("log(")
             symbol = symbol[4:-1] if log else symbol
             kind = next((k for prefix, k in kinds.items() if symbol.startswith(prefix)), "plain")
-            terms[-1].append({"symbol": symbol, "kind": kind, "log": log, "exponent": int(exponent or 1)})
+            symbol, _, where = symbol.partition("$")
+            place = None
+            if kind in ("depth", "iterations") or "@" in symbol:
+                line = re.search(r"\d+$|\d+(?=\W)", symbol) if "@" in symbol else None
+                place = f"/src/{where.rstrip(')') or 'a'}.cpp:{line[0] if line else 1}:1"
+                symbol += ")" * (where.endswith(")"))
+            factor = {"symbol": symbol, "kind": kind, "log": log, "exponent": int(exponent or 1), "place": place}
+            terms[-1].append(factor)
     return terms
 
 
@@ -52,7 +60,7 @@ def entry(function, big_o, name_of_class, parameters="()", not_counted=(), recur
         "file": "/src/a.cpp",
         "line": 1,
         "cost": "7",
-        "big_o": big_o,
+        "big_o": re.sub(r"\$\w+", "", big_o),
         "class": name_of_class,
         "recursive": recursive,
         "incomplete": bool(unknown or not_counted or recursive),
@@ -140,6 +148,29 @@ class Rules(Case):
             (("O(n + iter@5 + iter@7)", "linear"), ("O(n + iter@6 + iter@9)", "linear"), None),
         )
 
+    def test_sizes_are_compared_for_each_loop(self):
+        def f(*terms):
+            return (f"O({' + '.join(terms)})", "quadratic")
+
+        self.assert_levels(
+            # the second one is repeated, but the first one more often
+            (f("n*m*iter@5", "iter@6"), f("n*m*iter@5", "n*iter@6"), "unknown"),
+            (
+                f("n*m*unknown(lambda@5)", "unknown(lambda@6)"),
+                f("n*m*unknown(lambda@5)", "n*unknown(lambda@6)"),
+                "unknown",
+            ),
+            (f("n*m", "n*depth(g)", "depth(g$b)"), f("n*m", "n*depth(g)", "log(n)*depth(g$b)"), "unknown"),
+            # they change places, and one moves to another file
+            (f("n*m*iter@5", "n*iter@6"), f("n*iter@5", "n*m*iter@6$b"), None),
+            # one is gone, and so is the other
+            (f("n*m*iter@5", "n*iter@6"), f("n*m*iter@5"), None),
+            (f("n*m*iter@5", "iter@6"), f("n*m", "n*iter@6"), None),
+            (f("n*m*k", "n*iter@5", "iter@6"), f("n*m*k", "n*m*iter@5"), "unknown"),
+            # one loop in two terms is still one
+            (f("n^2", "n*iter@5"), f("n^2", "n*iter@5", "m*iter@5"), "terms"),
+        )
+
     def test_unknown(self):
         def f(*not_counted):
             return [entry("f", "O(n)", "linear", not_counted=not_counted)]
@@ -173,6 +204,13 @@ class Rules(Case):
         self.assertEqual(change["new_unknown"], {"unknown(lambda@8), unknown(lambda@9) (2 instead of 1)": "new"})
         self.assertEqual(change["new_terms"], ["unknown(lambda@8) or unknown(lambda@9)"])
         self.assertIsNone(self.level(f("lambda@7", "lambda@9"), f("lambda@8", "lambda@12")))
+        # two of them can have the same line number, and one moves
+        self.assertEqual(self.level(f("lambda@7"), f("lambda@7", "lambda@7$b")), "unknown")
+        self.assertIsNone(self.level(f("lambda@7", "lambda@7$b"), f("lambda@7", "lambda@8$b")))
+        change = self.changes(f("call@7"), f("call@7", "call@7$b"))["f"]
+        names = "unknown(call@7) (a.cpp:7:1), unknown(call@7) (b.cpp:7:1)"
+        self.assertEqual(change["new_unknown"], {f"{names} (2 instead of 1)": "new"})
+        self.assertEqual(change["new_terms"], ["unknown(call@7)"])
         # there is no line to show for what is gone
         new = [entry("f", "O(n^2)", "quadratic")]
         self.assertEqual(self.changes(f("lambda@7"), new)["f"]["gone_unknown"], ["unknown(lambda@N)"])
@@ -219,6 +257,11 @@ class Rules(Case):
         status, printed = self.run_main(old, new, config='functions = ["g"]')
         self.assertEqual(status, 0)
         self.assertIn("Worse, but not chosen: 1\n     -  f  a.cpp:1", printed)
+
+    def test_a_size_is_not_another_name_for_a_logarithm(self):
+        old = [entry("f", "O(n^3 + log(a)*b)", "cubic")]
+        self.assertEqual(self.level(old, [entry("f", "O(n^3 + x*y)", "cubic")]), "terms")
+        self.assertIsNone(self.level(old, [entry("f", "O(n^3 + log(x)*y)", "cubic")]))
 
     def test_ignored(self):
         def f(directory, line):
@@ -308,6 +351,15 @@ class Matching(Case):
         new = [*old, entry("f<char>", *self.quadratic, not_counted=["copy", "sort"])]
         self.assertEqual(self.changes(old, new)["f"]["new_unknown"], {"sort": "new"})
         self.assertIsNone(self.level(old, [*old, entry("f<char>", *self.linear, not_counted=["copy"])]))
+        # also how many sizes each unknown cost is multiplied by
+        old = [
+            entry("f<int>", "O(n^2 + n*unknown(g) + iter@5)", "quadratic"),
+            entry("f<long>", "O(n^2 + unknown(g) + n*iter@5 + iter@6)", "quadratic"),
+        ]
+        new = entry("f<char>", "O(n^2 + n*unknown(g) + n*iter@5 + iter@6)", "quadratic")
+        self.assertIsNone(self.level(old, [*old, new]))
+        new = entry("f<char>", "O(n^2 + n*unknown(g) + n*iter@5 + n*iter@6)", "quadratic")
+        self.assertEqual(self.level(old, [*old, new]), "unknown")
 
     def test_what_is_gone_is_said(self):
         old = [entry("f<int>", *self.linear), entry("f<long>", *self.quadratic)]
@@ -326,6 +378,11 @@ class Matching(Case):
         self.assertEqual(self.level([f(5, l), f(8, q)], [f(6, q), f(9, q)]), "worse")
         self.assertEqual(self.level([f(5, l), f(8, q)], [f(3, l), f(6, q), f(9, q)]), None)
         self.assertEqual(self.level([f(5, l), f(8, q)], [f(3, self.constant), f(6, q), f(9, q)]), "worse")
+
+    def test_instance_for_a_lambda_that_moves(self):
+        old, new = ([entry(f"f<(lambda at a.cpp:{place})>", *self.linear)] for place in ("3:5", "8:12"))
+        self.assertIsNone(self.level(old, new))
+        self.assert_note(old, new)
 
     def test_template_argument_with_another_name(self):
         l, q = self.linear, self.quadratic
@@ -650,6 +707,63 @@ class WithTheTool(Case):
         self.assertEqual(status, 1)
         self.assertIn("RED     f  a.cpp:8", printed)
         self.assertEqual(self.compare_code(old, old)[0], 0)
+
+    def test_two_loops_with_one_line_number(self):
+        def header(name, start=""):
+            return f"""{start}
+                struct {name} {{ {name} *next; int x; }};
+                inline int walk({name} *a) {{ int s = 0; while (a) {{ s += a->x; a = a->next; }} return s; }}"""
+
+        def f(result, moved=""):
+            (self.directory / "a.hpp").write_text(header("A"), encoding="utf-8")
+            (self.directory / "b.hpp").write_text(header("B", moved), encoding="utf-8")
+            return self.analyze(f"""
+                #include "a.hpp"
+                #include "b.hpp"
+                int f(A *a, B *b) {{ return {result}; }}""")
+
+        def compared(old, new):
+            return self.run_main(old, new, config='functions = ["f"]')
+
+        one, two, moved = f("walk(a)"), f("walk(a) + walk(b)"), f("walk(a) + walk(b)", "// moved\n")
+        self.assertEqual(json.loads(one)[0]["big_o"], json.loads(two)[0]["big_o"])
+        status, printed = compared(one, two)
+        self.assertEqual(status, 1)
+        self.assertIn("iter@3 (a.hpp:3:", printed)
+        self.assertIn("(2 instead of 1)", printed)
+        self.assertEqual([compared(two, moved)[0], compared(moved, two)[0]], [0, 0])
+        # the same loop, along another path
+        self.assertEqual(compared(one, f("walk(a) + walk(a->next)"))[0], 0)
+
+    def test_two_lambdas_on_one_line(self):
+        code = """
+            #include <algorithm>
+            #include <vector>
+            void f(std::vector<int> &v, std::vector<int> const &w) {
+                auto a = [&](int p, int q) { for (int y : w) p += y; return p < q; }; MORE
+                std::sort(v.begin(), v.end(), a);
+            }"""
+        more = "auto b = [&](int p, int q) { for (int y : w) p -= y; return p < q; }; std::sort(v.begin(), v.end(), b);"
+        one, two = code.replace("MORE", ""), code.replace("MORE", more)
+        status, printed = self.compare_code(one, two)
+        self.assertEqual(status, 1)
+        self.assertIn("unknown(lambda@5) (a.cpp:5:", printed)
+        self.assertEqual(self.compare_code(two, two.replace("; MORE", ";\n").replace("}; auto b", "};\n auto b"))[0], 0)
+
+    def test_unknown_loop_that_is_repeated_next_to_a_deeper_one(self):
+        code = """
+            struct Node { Node *next; int x; };
+            int f(Node *a, int n, int m) {
+                int s = 0;
+                for (int i = 0; i < n; ++i) for (int j = 0; j < m; ++j)
+                    for (Node *p = a; p; p = p->next) s += p->x;
+                MORE for (Node *q = a->next; q; q = q->next) s -= q->x;
+                return s;
+            }"""
+        old, new = code.replace("MORE", ""), code.replace("MORE", "for (int i = 0; i < n; ++i)")
+        status, printed = self.compare_code(old, new)
+        self.assertEqual(status, 1)
+        self.assertIn("multiplied by more sizes, not counted or unknown: iter@6, iter@7", printed)
 
     def test_second_lambda(self):
         code = """

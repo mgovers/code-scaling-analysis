@@ -267,7 +267,8 @@ functions = ["grid::solve", "grid::report", "grid::upd*"] # without template arg
   then how many logarithms.
 - **Yellow:** a cost that is [not known or not counted](#what-is-not-known) is new. Or a call of unknown cost, a loop
   of unknown size or a recursion is multiplied by more sizes than before, for example because it moved into a loop. One
-  more loop of unknown size, or one more lambda of unknown cost, is new as well.
+  more loop of unknown size, or one more lambda of unknown cost, is new as well. The sizes are compared for each
+  loop, lambda and recursion, and for each name of a function.
 - **Only listed:** other new terms, and all changes in functions that are not chosen.
 - **Ignored:** moved lines, other names for sizes, constant factors, new and removed functions, and terms that are
   gone.
@@ -289,6 +290,9 @@ says so, and also if one is gone. The start of `compare.py` has the exact rule.
 - a lambda of unknown cost that is replaced by another one: a lambda has no name, and what it costs is not in the
   result. The same goes for a loop of unknown size, and for a call of a function without a readable name
   (`unknown(call@N)`);
+- a call of a function of unknown cost that is repeated more often, if the same function is also called elsewhere with
+  as many sizes. The new term is listed, unless an old one covers it;
+- two unknown costs that are multiplied by each other instead of added: only the new term is listed;
 - another size in the place of the old one, such as all rows instead of one row: this looks like another name;
 - a new term of the same degree, also if its size is much larger in practice;
 - an overload or instance that got worse while its name or the types of its parameters changed, if another one that is

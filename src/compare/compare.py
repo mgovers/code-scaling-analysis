@@ -28,6 +28,7 @@ import traceback
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from functools import cache
+from itertools import zip_longest
 from pathlib import Path, PurePath
 
 LEVELS = {"worse": "RED", "unknown": "YELLOW", "terms": "listed"}  # from bad to harmless
@@ -85,7 +86,7 @@ class Cost:
     known: tuple  # the growth that the class is about
     total: tuple  # also with loops of which the size is not known
     terms: Counter
-    gaps: dict  # what is not counted or not known -> (how many there are, the growth of what it is multiplied with)
+    gaps: dict  # what is not counted or not known -> for each of them the growth of what it is multiplied with, sorted
     incomplete: bool = False
 
     def key(self):
@@ -104,9 +105,18 @@ class Entry:
     length: int  # of the formula
 
 
+def names_with_places(gaps):
+    """How to print these (symbol, place): with the place only if the symbol does not tell them apart."""
+    count = Counter(symbol for symbol, _ in gaps)
+    return [f"{symbol} ({PurePath(place).name})" if count[symbol] > 1 else symbol for symbol, place in gaps]
+
+
 def read_entry(raw):
-    terms, printed, times = Counter(), defaultdict(list), {}
-    symbols_of_gaps = [*raw["not_counted"], *raw["unknown"]]
+    terms, printed = Counter(), defaultdict(list)
+    # Gap -> (symbol, place) -> growth. A place only tells two of them apart, and is not compared with the other version
+    times = defaultdict(dict)
+    for symbol in raw["not_counted"]:
+        times[normalized(symbol)] = {(symbol, None): (0, 0)}
     for factors in raw["terms"]:
         exponents = Counter()
         texts = []
@@ -114,19 +124,20 @@ def read_entry(raw):
             exponents[normalized(f["symbol"]), f["kind"], f["log"]] += f["exponent"]
             text = f"log({f['symbol']})" if f["log"] else f["symbol"]
             texts.append(text + (f"^{f['exponent']}" if f["exponent"] > 1 else ""))
-            if f["kind"] == "depth":
-                symbols_of_gaps.append(f["symbol"])
         term = tuple(sorted(Factor(*key, n) for key, n in exponents.items()))
         terms[term] += 1
-        printed[term].append("*".join(texts) or "1")
-        for factor in term:
-            if factor.kind in ("unknown", "iterations", "depth"):
-                times[factor.symbol] = max(times.get(factor.symbol, (0, 0)), growth(term, "unknown"))
-    for symbol in dict.fromkeys(symbols_of_gaps):
-        printed[normalized(symbol)].append(symbol)
-    gaps = {gap: (len(texts), times.get(gap, (0, 0))) for gap, texts in printed.items() if isinstance(gap, str)}
+        text = "*".join(texts) or "1"
+        if text not in printed[term]:
+            printed[term].append(text)
+        for f in factors:
+            place = f["place"]
+            if f["kind"] in ("unknown", "iterations", "depth"):
+                same = times[normalized(f["symbol"])]
+                same[f["symbol"], place] = max(same.get((f["symbol"], place), (0, 0)), growth(term, "unknown"))
+    printed.update((gap, names_with_places(same)) for gap, same in times.items())
+    gaps = {gap: tuple(sorted(same.values(), reverse=True)) for gap, same in times.items()}
     if raw["recursive"]:
-        gaps["(recursion)"] = 1, (0, 0)
+        gaps["(recursion)"] = ((0, 0),)
     return Entry(
         name=normalized(raw["function"]),
         parameters=normalized(raw["parameters"]),
@@ -224,9 +235,8 @@ def most_expensive(costs):
     terms, gaps = Counter(), {}
     for cost in costs:
         terms |= cost.terms
-        for gap, (count, times) in cost.gaps.items():
-            most, largest = gaps.get(gap, (0, (0, 0)))
-            gaps[gap] = max(count, most), max(times, largest)
+        for gap, times in cost.gaps.items():
+            gaps[gap] = tuple(max(pair) for pair in zip_longest(times, gaps.get(gap, ()), fillvalue=(0, 0)))
     total, incomplete = max(c.total for c in costs), any(c.incomplete for c in costs)
     return Cost(first.class_name, first.known, total, terms, gaps, incomplete)
 
@@ -318,14 +328,15 @@ def new_terms(old, new):
 def new_gaps(old, entry, config):
     """What is not known or not counted, and was not there, or fewer times. As printed -> why."""
     gaps = {}
-    for gap, (count, times) in entry.cost.gaps.items():
+    for gap, times in entry.cost.gaps.items():
         if config.is_harmless(gap):
             continue
-        printed = ", ".join(entry.printed.get(gap, [gap]))
-        old_count, old_times = old.gaps.get(gap, (0, (0, 0)))
-        if count > old_count:
-            gaps[printed + (f" ({count} instead of {old_count})" if old_count else "")] = "new"
-        elif times > old_times:
+        printed = ", ".join(shorten(entry.printed.get(gap, [gap])))
+        old_times = old.gaps.get(gap, ())
+        if len(times) > len(old_times):
+            gaps[printed + (f" ({len(times)} instead of {len(old_times)})" if old_times else "")] = "new"
+        # nobody can say which one is which, but if each has an old one that is as large, this holds for the sorted ones
+        elif any(new > old for new, old in zip(times, old_times)):
             gaps[printed] = "multiplied by more sizes"
     return gaps
 
