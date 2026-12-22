@@ -582,8 +582,22 @@ export class CallAnalyzer {
         auto const *callee = dyn_cast<MemberExpr>(cast<CallExpr>(call)->getCallee()->IgnoreParenImpCasts());
         if (callee && callee->hasQualifier()) // `Base::run()`
             return method;
-        Expr const *object = callee ? callee->getBase() : cast<CallExpr>(call)->getArg(0);
-        return method->getDevirtualizedMethod(object, false);
+        Expr const *object = objectOf(call); // also inside a template
+        if (auto const *op = dyn_cast<CXXOperatorCallExpr>(call))
+            object = op->getArg(0);
+        else if (auto const *member = dyn_cast<CXXMemberCallExpr>(call)) // `(object.*&Base::run)()` as well
+            object = member->getImplicitObjectArgument();
+        return method->getDevirtualizedMethod(object, false); // null if there is no object, unless `method` is final
+    }
+
+    // Whether `call` is `object.Base::run(x)` in a template, not resolved yet. It runs the function of `Base`, but
+    // resolveCallee looks in the class of the object.
+    static bool isQualifiedAndUnresolved(Expr const *call) {
+        Expr const *callee = cast<CallExpr>(call)->getCallee()->IgnoreParenImpCasts();
+        if (auto const *member = dyn_cast<CXXDependentScopeMemberExpr>(callee))
+            return static_cast<bool>(member->getQualifier());
+        auto const *member = dyn_cast<UnresolvedMemberExpr>(callee);
+        return member && member->getQualifier();
     }
 
     // the cost of a call that does not tell which function it calls
@@ -990,6 +1004,8 @@ export class CallAnalyzer {
         auto const *method = dyn_cast<CXXMethodDecl>(fd);
         if (!method || !method->isVirtual())
             return c + costFor(fd, cast<CallExpr>(call));
+        if (isQualifiedAndUnresolved(call))
+            return c + unknownCall({calleeName(call)}, call);
         if (auto const *function = functionThatRuns(call, method))
             return c + costFor(function, cast<CallExpr>(call));
         if (!method->isPureVirtual())
@@ -1211,16 +1227,16 @@ export class CallAnalyzer {
         auto const *record = type->getAsCXXRecordDecl();
         bool const isClosure = record && record->isLambda(); // which cannot be assigned to, if it has captures
         auto const *function = owner(var);
+        auto const *init = isa<ParmVarDecl>(var) ? nullptr : initialValue(var);
         if (isClosure && isa<ParmVarDecl>(var) && function && isWithin(evaluator_.currentFunction(), function))
             closures.passed.insert_range(makersIn(type));
-        else if (isClosure && !isa<ParmVarDecl>(var) && !var->isCXXForRangeDecl() && var->hasInit() && depth < 8)
-            findClosures(closures, var->getInit(), depth);
+        else if (isClosure && init && !var->isCXXForRangeDecl() && depth < 8)
+            findClosures(closures, init, depth);
         else
             closures.unknown.insert_range(makersIn(type));
         // what a `std::function` calls is not known, but at least what it starts with can be counted
-        if (record && record->isInStdNamespace() && record->getName() == "function" && !isa<ParmVarDecl>(var) &&
-            var->hasInit() && depth < 8)
-            findClosures(closures, var->getInit(), depth);
+        if (record && record->isInStdNamespace() && record->getName() == "function" && init && depth < 8)
+            findClosures(closures, init, depth);
     }
 
     static std::vector<FunctionDecl const *> functionsAround(Decl const *decl) {

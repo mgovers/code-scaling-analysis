@@ -40,6 +40,9 @@ namespace csa {
 // whether an object of this type has a size of its own; a reference is another name for something that has
 export bool isContainer(QualType type) {
     auto const *record = type->getAsCXXRecordDecl();
+    if (auto const *special = type->getAs<TemplateSpecializationType>(); special && !record) // `Matrix<T>`
+        if (auto const *made = dyn_cast_or_null<ClassTemplateDecl>(special->getTemplateName().getAsTemplateDecl()))
+            record = made->getTemplatedDecl();
     if (!record || !record->hasDefinition())
         return false;
     DeclarationName const begin = &record->getASTContext().Idents.get("begin");

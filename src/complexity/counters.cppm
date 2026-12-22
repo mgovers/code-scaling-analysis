@@ -604,7 +604,7 @@ std::optional<std::vector<Expr const *>> startsOf(VarDecl const *counter, LoopPa
                                                   ASTContext const &ctx) {
     if (auto const *decls = dyn_cast_or_null<DeclStmt>(loop.init))
         if (std::ranges::contains(decls->decls(), counter))
-            return counter->hasInit() ? std::optional(std::vector{counter->getInit()}) : std::nullopt;
+            return initialValue(counter) ? std::optional(std::vector{initialValue(counter)}) : std::nullopt;
     if (auto const *init = dyn_cast_or_null<Expr>(loop.init)) {
         Moves moves{counter, ctx};
         moves.add(init);
@@ -616,8 +616,12 @@ std::optional<std::vector<Expr const *>> startsOf(VarDecl const *counter, LoopPa
             if (auto const value = constantValue(step.size->IgnoreParenImpCasts(), ctx); value && *value < 0)
                 return std::nullopt;
     auto starts = all.assigned();
-    if (counter->hasInit() && !isa<ParmVarDecl>(counter))
-        starts.push_back(counter->getInit());
+    if (counter->hasInit() && !isa<ParmVarDecl>(counter)) {
+        auto const *init = initialValue(counter);
+        if (!init)
+            return std::nullopt;
+        starts.push_back(init);
+    }
     return starts;
 }
 
