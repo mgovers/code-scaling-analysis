@@ -38,7 +38,9 @@ Put temporary files in `tmp/`, which git ignores.
 - **Too low is the worst error.** Except for recursive functions, a result is meant as an upper bound on how the cost
   grows. A result that is too high is imprecise; one that is too low is misleading.
 - **Do not guess.** If the analysis cannot derive something, the result has to show that. It must not silently count as
-  constant. The code does not do this everywhere yet; do not add new places where it fails to.
+  constant: show it as `unknown(...)`, or mark the result as incomplete.
+- **Only list what is constant.** `csa.library` has the functions that are known to be constant, with a rule per group. Do
+  not add a function because it usually is, and never turn the list around: what is forgotten has to show up as unknown.
 - **Derive first, hint second.** Prefer an analysis that derives a cost from the code. Hints such as `--bound` are for facts
   that are not in the code, for example what is known about the input.
 - **No special cases for one project.** Code in `src/` must not depend on the names or habits of a particular code base that
@@ -78,6 +80,7 @@ The modules in `src/complexity/` depend on each other in one direction only. Eac
 | `csa.changes` | whether a variable can change before it is used |
 | `csa.ranges` | what an expression ranges over |
 | `csa.loops` | how often loops run, and partitions |
+| `csa.library` | which functions without analyzed code are constant |
 | `csa.calls` | which function is called, and what a call costs |
 | `csa.cost` | the recursion over statements and functions |
 | `csa.flags` | which compiler flags are passed on; stands on its own |

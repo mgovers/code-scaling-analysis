@@ -81,7 +81,7 @@ treated as walking a partition. See `tests/cases/partitioned`, `hinted` and `unh
 
 Symbols are printed from the code: `count(X)` is the length of a range `X`, `total(X)` and `max(X)` the sum and maximum
 of the parts of a partition (see above), `iter@N` the unknown iteration count of the loop on line `N`, `log(...)` a
-logarithm. `depth(f)` is how deep the recursion of `f` goes, which the analysis does not derive; `(recursive)` after the
+logarithm. `unknown(f)` is what a call of `f` costs, see [below](#what-is-not-known). `depth(f)` is how deep the recursion of `f` goes, which the analysis does not derive; `(recursive)` after the
 class (`"recursive": true` in JSON) marks the recursive function itself, and not always its callers. Take these results as a
 lower bound: the cost of one call is added to `depth(f)`, not multiplied by it, and a function that calls itself more than
 once per level, which can be exponential in its depth, gets the same `depth(f)`.
@@ -94,6 +94,36 @@ Library iterator types are named after what they iterate (`csr_out_edge_iterator
 
 `O(...)` keeps every term that no other term dominates: `n^2 + n` is `O(n^2)`, but `n_tree + n_cycle^2` stays as it
 is, because which of the two is larger depends on the input.
+
+### What is not known
+
+A result shows what the analysis could not work out, instead of counting it as constant:
+
+- **`unknown(f)`** is the cost of one call of `f`, if its body is not visible and it is not known to be constant: a function
+  that is only declared, a function pointer or `std::function` (named after the variable, `unknown(apply::callback)`), a
+  virtual function without a visible overrider, or a callable that an algorithm or the library calls. Constructors,
+  destructors and operators count as well. It stands for the most expensive of all calls to functions of that name, so
+  `O(n*unknown(f))` is a bound, however much the calls differ. If the body of a constructor or of a named callable is
+  visible, but its cost depends on a size, it is unknown too: what that size is for the caller is not worked out yet.
+- **`iter@N`** is a loop without a size that can be derived.
+- **Library functions that are left out.** The bodies of functions in system headers, such as the standard library, are not
+  analyzed. Some algorithms are modelled, and a list in `src/complexity/library.cppm` has the functions that are known to be
+  constant. Any other one, such as copying a vector, is left out of the cost, and listed separately. So are operations that
+  depend on the parameters of a template that is not instantiated, and expressions with compile errors.
+
+Fill in an unknown with a [hint](#bounds-in-graph-terms), spelled as the result prints it: `--bound 'unknown(lib::solve)=n^2'`.
+
+A result with any of these is marked `(incomplete)`, and so is one with a recursion. The text output names the first few
+library functions under `not counted`. In JSON, `"incomplete"` is true or false, `"unknown"` lists the symbols that stand for
+something unknown, and `"not_counted"` everything that is left out.
+
+- **The class of an incomplete result is that of the known part:** `O(n*unknown(f))` is `linear`, as if `f` were constant, and
+  `O(iter@5)` is `constant`. The function itself can be in a higher class. Do not use the class without `incomplete`.
+- **A result that is not incomplete is meant as an upper bound** on how the cost grows, given the hints and with these limits:
+  allocating memory, taking a lock and adding to the end of a vector count as constant; an overrider in another source file
+  is not seen if there is one in this file; code that the compiler rejected can be missing altogether; and hints are not
+  checked. The size of a loop also has known gaps that do not show: a loop that counts down to a constant counts as constant,
+  and one that is written the other way around (`n > i`) gets the size `i`. See the `XFAIL` lines in `tests/cases`.
 
 ### Bounds in graph terms
 
@@ -168,7 +198,7 @@ A known gap is written down as `// XFAIL: <function> O(...)`: the correct answer
 The test fails as soon as it does, so that the fix turns the line into a `CHECK`. `absent` instead of `O(...)` expects
 that the function is not reported; in every other case a function that is not reported is a failure. An expectation must
 hold for every overload and template instantiation of the function; when instantiations differ, name one as the results
-do (`f<int>`). `CHECK:` or `XFAIL:` anywhere else in the files of a case is an error, so that no expectation is skipped
+do (`f<int>`). `complete` or `incomplete` after `O(...)` expects that the result is marked as such. `CHECK:` or `XFAIL:` anywhere else in the files of a case is an error, so that no expectation is skipped
 silently. A new directory in `tests/cases` is picked up by itself. A case that needs several source files names the
 others with `// OPTION: source=<file>`.
 
