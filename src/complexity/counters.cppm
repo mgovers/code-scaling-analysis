@@ -598,10 +598,24 @@ bool isOne(Moves::Step const &step, ASTContext const &ctx) {
     return !step.size || constantValue(step.size->IgnoreParenImpCasts(), ctx) == 1;
 }
 
-// Where the counter can be when the loop starts, or nothing if that is not known. It can have counted up before. `all`:
-// what the whole function does with it.
-std::optional<std::vector<Expr const *>> startsOf(VarDecl const *counter, LoopParts const &loop, Moves const &all,
-                                                  ASTContext const &ctx) {
+// The number that a counter gets from `e`: `x` for `{x}`, which has no type of its own in a template. Null if it is not
+// known to be one number, so that it does not count as zero. `{}` is zero, and stays as it is.
+Expr const *startValue(Expr const *e) {
+    while (auto const *list = dyn_cast<InitListExpr>(e->IgnoreParenImpCasts())) {
+        if (list->getNumInits() == 0)
+            return list;
+        if (list->getNumInits() != 1 || isa<PackExpansionExpr>(list->getInit(0)))
+            return nullptr;
+        e = list->getInit(0);
+    }
+    QualType const type = e->IgnoreParenImpCasts()->getType();
+    return type->isDependentType() || type->isArithmeticType() || type->isEnumeralType() ? e : nullptr;
+}
+
+// What can be assigned to the counter before the loop starts, or nothing if that is not known. It can have counted up
+// before. `all`: what the whole function does with it.
+std::optional<std::vector<Expr const *>> assignedBefore(VarDecl const *counter, LoopParts const &loop, Moves const &all,
+                                                        ASTContext const &ctx) {
     if (auto const *decls = dyn_cast_or_null<DeclStmt>(loop.init))
         if (std::ranges::contains(decls->decls(), counter))
             return initialValue(counter) ? std::optional(std::vector{initialValue(counter)}) : std::nullopt;
@@ -623,6 +637,15 @@ std::optional<std::vector<Expr const *>> startsOf(VarDecl const *counter, LoopPa
         starts.push_back(init);
     }
     return starts;
+}
+
+// where the counter can be when the loop starts, or nothing if that is not known; see assignedBefore
+std::optional<std::vector<Expr const *>> startsOf(VarDecl const *counter, LoopParts const &loop, Moves const &all,
+                                                  ASTContext const &ctx) {
+    auto starts = assignedBefore(counter, loop, all, ctx);
+    if (starts)
+        std::ranges::transform(*starts, starts->begin(), startValue);
+    return starts && !std::ranges::contains(*starts, nullptr) ? starts : std::nullopt;
 }
 
 } // namespace
