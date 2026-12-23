@@ -825,12 +825,14 @@ export class CallAnalyzer {
             called.push_back(fd);
             result += passingCost(fd) + hiddenCallCost(fd);
         };
-        for (auto const *member : record->lookup(ctx_.DeclarationNames.getCXXOperatorName(OO_Call)))
-            if (auto const *pattern = dyn_cast<FunctionTemplateDecl>(member))
+        for (auto const *member : record->lookup(ctx_.DeclarationNames.getCXXOperatorName(OO_Call))) {
+            auto const *function = member->getUnderlyingDecl(); // also those from a `using`
+            if (auto const *pattern = dyn_cast<FunctionTemplateDecl>(function))
                 for (auto const *instance : pattern->specializations())
                     addFunction(instance);
-            else if (auto const *fd = dyn_cast<FunctionDecl>(member))
+            else if (auto const *fd = dyn_cast<FunctionDecl>(function))
                 addFunction(fd);
+        }
         // it is inherited, or a template that is not instantiated here
         return found ? result : unknownCall(symbols_.nameOfCallee(record), at);
     }
@@ -1002,6 +1004,8 @@ export class CallAnalyzer {
             return cost + Poly::constant(1); // also `count()` of a duration, which is not an algorithm
         if (auto const ofString = stringCost(call))
             return cost + Poly::constant(1) + *ofString;
+        if (auto const ofContainer = associativeCost(call))
+            return cost + Poly::constant(1) + *ofContainer;
         return cost + (isAlgorithm(call) ? algorithmCost(call, piped) : functionCallCost(call));
     }
 
@@ -1110,6 +1114,81 @@ export class CallAnalyzer {
         Poly const each = isSearch && !given.terms.empty() ? given : Poly::constant(1);
         Loop const loop = loops_.describeAlgorithm(call, describeRange(object), each, nullptr);
         return evaluator_.repeated(loop, {}) + (isSearch ? Poly{} : given);
+    }
+
+    // The cost of a member function of an associative container that finds, adds or removes one element or one key: the
+    // logarithm of the size for a tree, and a constant on average for a hash table. Nothing unless it is proven that
+    // the call is one of those, see Library::associativeCall: the function that it runs has to be resolved.
+    std::optional<Poly> associativeCost(Expr const *call) {
+        auto const *ce = dyn_cast<CallExpr>(call);
+        auto const *callee = ce ? ce->getDirectCallee() : nullptr;
+        auto const does = callee ? library_.associativeCall(callee) : std::nullopt;
+        Expr const *object = nullptr;
+        if (auto const *member = dyn_cast<CXXMemberCallExpr>(call))
+            object = member->getImplicitObjectArgument();
+        else if (auto const *op = dyn_cast<CXXOperatorCallExpr>(call))
+            object = op->getArg(0);
+        if (!does || !object)
+            return std::nullopt;
+
+        bool isCovered = does->areElementsCheap;
+        Poly each = Poly::constant(1); // what finding the place costs per element that it looks at
+        for (auto const &policy : does->policies)
+            each += policyCost(policy, does->keys, callee, call, isCovered);
+        // not describeRange: a pointer or iterator is at this container, and not a way through another one
+        object = withoutCopies(object);
+        Poly cost = each;
+        if (does->isTree && does->searches)
+            cost = logarithm(loops_.sizeOf({SizeKind::count, object}, LoopNest::PartRule::element).value) * each;
+        if (does->visitsEqual) {
+            // there is no name for how many elements are equal, except for the function that finds those
+            auto const *member = dyn_cast<MemberExpr>(ce->getCallee()->IgnoreParens());
+            Name const range{.text = member && member->isArrow() ? "c->equal_range(...)" : "c.equal_range(...)",
+                             .length = 1};
+            // a table compares all of them; a tree has found where they end, and an iterator is one of them
+            cost += Poly::symbol(Symbol{SizeKind::count, range.withRoot(symbols_.name(object))}) *
+                    (does->isTree || !does->searches ? Poly::constant(1) : each);
+        }
+        if (does->made)
+            cost += defaultCost(*does->made, isCovered);
+        // the rest is shown in the same way as for a function of which nothing is known
+        return isCovered ? cost : cost + opaqueCallCost(callee, arguments(call));
+    }
+
+    // What one call of a function costs, besides a constant, that a container compares or hashes its keys with.
+    // `isCovered` becomes false if that leaves something out.
+    Poly policyCost(AssociativeCall::Policy const &policy, std::vector<QualType> const &keys,
+                    FunctionDecl const *callee, Expr const *call, bool &isCovered) {
+        auto const *record = policy.type.getCanonicalType()->getAsCXXRecordDecl();
+        bool const arePlain = std::ranges::all_of(keys, Library::isPlainValue);
+        if (library_.isPlainPolicy(record)) { // for other keys it calls operators, which can cost anything
+            isCovered = isCovered && arePlain;
+            return {};
+        }
+        if (!record || !record->hasDefinition() || Library::isTypeErased(record)) // a pointer to any function
+            return unknownCall(
+                {std::format("{}::{}", qualifiedName(cast<CXXMethodDecl>(callee)->getParent(), ctx_), policy.name)},
+                call);
+        std::vector<FunctionDecl const *> called;
+        Poly result = objectCost(record, called, call);
+        // a key of another type can be converted, unless both are numbers
+        isCovered = isCovered && (keys.size() == 1 || arePlain) && takesAsIs(called, keys) &&
+                    std::ranges::all_of(
+                        called, [](FunctionDecl const *fd) { return Library::isPlainValue(fd->getReturnType()); });
+        return result;
+    }
+
+    // What making a `type` from nothing costs, besides a constant. `isCovered` becomes false if that is not known.
+    Poly defaultCost(QualType type, bool &isCovered) {
+        if (Library::isPlainValue(type))
+            return {};
+        if (auto const *record = type->getAsCXXRecordDecl(); record && record->hasDefinition())
+            for (auto const *constructor : record->getDefinition()->ctors())
+                if (constructor->isDefaultConstructor() && constructor->getNumParams() == 0 &&
+                    !constructor->isDeleted())
+                    return hiddenCallCost(constructor);
+        isCovered = false;
+        return {};
     }
 
     // an algorithm is a loop over its range, with the bodies of the lambdas that are passed to it inside

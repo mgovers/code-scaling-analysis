@@ -2,8 +2,9 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// What is known about functions whose code is not analyzed: which ones are constant. This is a list of what is known,
-// with a rule for each group. Whatever it does not mention is not constant, as far as the analysis can tell.
+// What is known about functions whose code is not analyzed: which ones are constant, and which ones find an element of
+// an associative container. This is a list of what is known, with a rule for each group. Whatever it does not mention
+// is not constant, as far as the analysis can tell.
 module;
 
 #include "clang/AST/ASTContext.h"
@@ -18,6 +19,7 @@ module;
 
 #include <algorithm>
 #include <cctype>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <string>
@@ -65,6 +67,9 @@ Names const containers{"vector",
                        "unordered_multiset",
                        "initializer_list",
                        "bitset"};
+// containers that find their elements by key: by comparing in a balanced tree, or in a table by a hash
+Names const trees{"map", "multimap", "set", "multiset"};
+Names const hashTables{"unordered_map", "unordered_multimap", "unordered_set", "unordered_multiset"};
 // one block of memory: elements are found by index, and freeing it takes one step if the elements need none
 Names const contiguous{"vector", "array", "basic_string", "basic_string_view", "span", "initializer_list", "bitset"};
 Names const views{"basic_string_view", "span"};
@@ -371,6 +376,22 @@ export QualType elementType(QualType type, ASTContext const &ctx) {
     return {};
 }
 
+// What one call of a member function of an associative container does, see Library::associativeCall.
+export struct AssociativeCall {
+    // a function that the container is told to compare or to hash keys with
+    struct Policy {
+        QualType type;
+        std::string_view name; // what the container calls that type
+    };
+    bool isTree = false;           // or else a hash table
+    bool searches = false;         // by key; or else it is given an iterator
+    bool visitsEqual = false;      // it also goes through all elements that are equal to the key
+    std::vector<Policy> policies;  // all that it calls to find the place
+    std::vector<QualType> keys;    // what it calls those with
+    std::optional<QualType> made;  // what it makes from nothing, for a new key: `m[key]`
+    bool areElementsCheap = false; // whether copying and destroying what it adds or removes is constant
+};
+
 export class Library {
   public:
     explicit Library(ASTContext const &ctx) : ctx_(ctx) {}
@@ -407,6 +428,123 @@ export class Library {
         if (isa<CXXConstructorDecl, CXXDestructorDecl>(method))
             return isConstantLifetime(method, record, arguments);
         return isConstantMember(method, record);
+    }
+
+    // What `fd` does, if it is proven that it finds, adds or removes by one key, or adds or removes one element: it is
+    // a member of an associative container of the standard library, and one of the overloads below. All types that tell
+    // these apart are compared with those that the container itself declares. Nothing is known of any other function,
+    // such as those that are given a range, a list or a node.
+    std::optional<AssociativeCall> associativeCall(FunctionDecl const *fd) const {
+        auto const *method = dyn_cast<CXXMethodDecl>(fd);
+        auto const *record = method ? dyn_cast<ClassTemplateSpecializationDecl>(method->getParent()) : nullptr;
+        if (!record || !isSystem(fd) || !record->isInStdNamespace() || !isUnspecialized(record))
+            return std::nullopt;
+        // in the debug mode of libstdc++, what a change costs also depends on all iterators that are in use
+        if (cast<NamespaceDecl>(record->getDeclContext())->getName() == "__debug")
+            return std::nullopt;
+        bool const isTree = isOneOf(record, trees);
+        if (!isTree && !isOneOf(record, hashTables))
+            return std::nullopt;
+        QualType const key = memberType(record, "key_type");
+        QualType const value = memberType(record, "value_type");
+        if (key.isNull() || value.isNull())
+            return std::nullopt;
+        QualType const mapped = memberType(record, "mapped_type"); // null for a set
+
+        std::string const name = nameOf(fd);
+        std::vector<QualType> given;
+        for (auto const *parameter : fd->parameters())
+            given.push_back(parameter->getType());
+        auto isIteratorOf = [&](QualType type) {
+            return !isSame(type, key) &&
+                   (isSame(type, memberType(record, "iterator")) || isSame(type, memberType(record, "const_iterator")));
+        };
+        bool const isMulti = record->getName().contains("multi");
+        bool const isGeneric = fd->isTemplateInstantiation() && fd->getPrimaryTemplate(); // takes other types
+        AssociativeCall call;
+        call.isTree = isTree;
+        call.searches = true;
+        call.keys = {key};
+        bool changes = true;
+
+        if (Names{"find", "contains", "count", "equal_range"}.contains(name) ||
+            (isTree && Names{"lower_bound", "upper_bound"}.contains(name))) {
+            if (given.size() != 1 || !(isGeneric || isSame(given[0], key)))
+                return std::nullopt;
+            changes = false;
+            call.areElementsCheap = true; // it does nothing with them
+            if (isGeneric)
+                call.keys.push_back(given[0]);
+            // a key of another type can be equal to several elements, also if those are not equal to each other
+            call.visitsEqual = (isMulti || isGeneric) && (name == "count" || (name == "equal_range" && !isTree));
+        } else if (name == "at") {
+            if (given.size() != 1 || !isSame(given[0], key))
+                return std::nullopt;
+            changes = false;
+            call.areElementsCheap = true;
+        } else if (name == "operator[]") {
+            if (given.size() != 1 || !isSame(given[0], key) || mapped.isNull())
+                return std::nullopt;
+            call.made = mapped;
+            call.areElementsCheap = isCheapToMakeFrom(key, given);
+        } else if (name == "erase") {
+            if (given.size() != 1 || !(isSame(given[0], key) || isIteratorOf(given[0])))
+                return std::nullopt;
+            call.searches = isSame(given[0], key);
+            // the table is only linked in one direction, so it looks for the element before this one
+            call.visitsEqual = isMulti && (call.searches || !isTree);
+            call.areElementsCheap = value.isDestructedType() == QualType::DK_none;
+        } else if (Names{"insert", "emplace", "emplace_hint", "try_emplace", "insert_or_assign"}.contains(name)) {
+            bool const canHaveHint = name != "emplace";
+            if (canHaveHint && !given.empty() && isIteratorOf(given[0])) // which can be wrong: then it searches
+                given.erase(given.begin());
+            else if (name == "emplace_hint")
+                return std::nullopt;
+            if (name == "insert") {
+                // A range or a list is not one element. The iterators of a range are given by value.
+                if (given.size() != 1 || !given[0]->isReferenceType() || fd->getReturnType()->isVoidType() ||
+                    !(isSame(given[0], value) || (!mapped.isNull() && isOneOf(standardClass(given[0]), {"pair"}))))
+                    return std::nullopt;
+                call.areElementsCheap = isCheapToStore(value, given);
+            } else if (name == "emplace" || name == "emplace_hint") {
+                call.areElementsCheap = isCheapToStore(value, given);
+            } else {
+                if (given.empty() || !isSame(given[0], key) || mapped.isNull())
+                    return std::nullopt;
+                call.areElementsCheap = isCheapToMakeFrom(key, {given[0]});
+                given.erase(given.begin());
+                if (given.empty())
+                    call.made = mapped;
+                else
+                    call.areElementsCheap = call.areElementsCheap && isCheapToMakeFrom(mapped, given);
+            }
+        } else {
+            return std::nullopt;
+        }
+
+        if (isTree) {
+            if (call.searches)
+                call.policies.push_back({memberType(record, "key_compare"), "key_compare"});
+        } else { // a table can compute the hash of an element again, also to remove it
+            call.policies.push_back({memberType(record, "hasher"), "hasher"});
+            if (call.searches)
+                call.policies.push_back({memberType(record, "key_equal"), "key_equal"});
+        }
+        if (std::ranges::any_of(call.policies, [](auto const &policy) { return policy.type.isNull(); }))
+            return std::nullopt;
+        // reading does not allocate, but the allocator decides what a pointer is
+        auto const *allocator = standardClass(memberType(record, "allocator_type"));
+        call.areElementsCheap =
+            call.areElementsCheap && allocator && isUnspecialized(allocator) &&
+            (isOneOf(allocator, {"allocator"}) || (!changes && isOneOf(allocator, {"polymorphic_allocator"})));
+        return call;
+    }
+
+    // Whether calling an object of this class to compare or hash keys is constant if the keys are plain: `std::less<>`,
+    // `std::hash<int>`. A specialization that the user wrote can do anything.
+    bool isPlainPolicy(CXXRecordDecl const *record) const {
+        return record && isInStd(record) && ctx_.getSourceManager().isInSystemHeader(record->getLocation()) &&
+               (isOneOf(record, operatorObjects) || isOneOf(record, {"hash"}));
     }
 
     // Whether `fd` makes or reads a view, or asks a range for its begin, end or size: a member of a view or of its
@@ -526,7 +664,49 @@ export class Library {
                });
     }
 
-    static bool isSame(QualType a, QualType b) { return withoutReference(a) == withoutReference(b); }
+    static bool isSame(QualType a, QualType b) {
+        return !a.isNull() && !b.isNull() && withoutReference(a) == withoutReference(b);
+    }
+
+    // whether the class is made from the template itself, and not from a specialization, which can be the user's
+    bool isUnspecialized(CXXRecordDecl const *record) const {
+        auto const *instance = dyn_cast<ClassTemplateSpecializationDecl>(record);
+        return instance && !instance->isExplicitSpecialization() &&
+               isa_and_nonnull<ClassTemplateDecl>(
+                   instance->getSpecializedTemplateOrPartial().dyn_cast<ClassTemplateDecl *>()) &&
+               ctx_.getSourceManager().isInSystemHeader(record->getLocation());
+    }
+
+    // the type that `record` itself declares as `name`, or null
+    QualType memberType(CXXRecordDecl const *record, llvm::StringRef name) const {
+        for (auto const *member : record->lookup(DeclarationName(&ctx_.Idents.get(name))))
+            if (auto const *alias = dyn_cast<TypedefNameDecl>(member))
+                return alias->getUnderlyingType();
+        return {};
+    }
+
+    // whether making a `type` from values of the types `given`, and destroying it, is constant: from numbers, or as a
+    // copy
+    bool isCheapToMakeFrom(QualType type, std::vector<QualType> const &given) const {
+        if (isPlain(type))
+            return std::ranges::all_of(given, isPlain);
+        return given.size() == 1 && isSame(given[0], type) && !type->isArrayType() &&
+               (withoutReference(type).isTriviallyCopyableType(ctx_) || isCheapValue(standardClass(type)));
+    }
+
+    // the same for an element of a container, which can be a pair that is made from its two parts, or from another pair
+    bool isCheapToStore(QualType element, std::vector<QualType> given) const {
+        if (isCheapToMakeFrom(element, given))
+            return true;
+        if (auto const *pair = given.size() == 1 ? standardClass(given[0]) : nullptr; isOneOf(pair, {"pair"}))
+            given = typeArguments(pair);
+        auto const *record = standardClass(element);
+        auto const parts = typeArguments(record);
+        return isOneOf(record, {"pair"}) && parts.size() == given.size() &&
+               std::ranges::all_of(std::views::zip(parts, given), [&](auto const &both) {
+                   return isCheapToMakeFrom(std::get<0>(both), {std::get<1>(both)});
+               });
+    }
 
     // Whether making a `type` from the parameters of `fd` is constant. A number can say how large it has to be, unless
     // it is a number itself; a copy of another one is as large as its type says.
