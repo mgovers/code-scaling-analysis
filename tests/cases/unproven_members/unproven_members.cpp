@@ -224,17 +224,17 @@ template <typename T> void call_member_template(OfPlain &object, T *a, int n) { 
 template <typename T> void walk_member_template(OfPlain &object, T *a, int n) { object.Plain::walk(a, n); }
 
 template <typename T> struct Around {
-    void run(T &) {}
-    void run(T &, int) {}
-    void walk(T &) {}
-    void walk(T &, int n) {
+    void run(T const &) {}
+    void run(T const &, int) {}
+    void walk(T const &) {}
+    void walk(T const &, int n) {
         for (int i = 0; i < n; ++i) {
         }
     }
     void call(T &a, int n) { this->Around::run(a, n); }
     void call_walk(T &a, int n) { this->Around::walk(a, n); }
 };
-template <> void Around<int>::run(int &, int n) {
+template <> void Around<int>::run(int const &, int n) {
     for (int i = 0; i < n; ++i) {
     }
 }

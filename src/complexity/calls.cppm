@@ -319,12 +319,15 @@ bool isReachedAsIs(DependentMember const &member) {
     return variable && (member.isArrow ? variable->getType()->isPointerType() : variable->getType()->isReferenceType());
 }
 
-// Whether giving `arg` to a parameter of type `parameter` runs no code: a dependent call does not show conversions and
-// copies. That is so for numbers and pointers, and for a reference to an object of the same type. `isSameTemplate`:
-// whether the template parameters in both types are the same ones.
+// Whether giving `arg` to a parameter of type `parameter` runs no code, and does not let the function change a variable
+// that is given: a dependent call shows neither. That is so for numbers and pointers by value or by `const &`, and for
+// an object by `const &` to the same type. What a pointer points to can still change. `isSameTemplate`: whether the
+// template parameters in both types are the same ones.
 bool isPassedAsIs(Expr const *arg, QualType parameter, bool isSameTemplate, ASTContext const &ctx) {
     QualType const given = arg->getType();
     QualType const target = parameter.getNonReferenceType();
+    if (parameter->isReferenceType() && !(parameter->isLValueReferenceType() && target.isConstQualified()))
+        return false;
     if (given->isScalarType() && target->isScalarType())
         return true;
     return parameter->isReferenceType() && (isSameTemplate || !target->isDependentType()) &&
@@ -346,6 +349,7 @@ bool hasOwnParameters(CXXRecordDecl const *record, QualType type, ASTContext con
 // - the function is the same in all instances of a template. That is not known of operators and conversions: a class in
 //   a template does not show all of them, and those of its instances can have other names;
 // - it takes no code to reach the object or to pass the arguments, and no default argument is left out;
+// - it cannot change the arguments, but it can change the object and what a pointer points to, as in any other call;
 // - it returns void, so that there is no result to convert, copy or destroy.
 // The function may have no body.
 CXXMethodDecl const *qualifiedCallee(CallExpr const *call, DependentMember const &member, CXXRecordDecl const *record) {

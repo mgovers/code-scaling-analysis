@@ -21,6 +21,16 @@
 // CHECK: ex::Flipped::call O(unknown(run))
 // CHECK: ex::Straight::call O(n)
 //
+// A variable of the caller is changed through a reference: `restart` sets the counter back to 0 for `budget` times, and
+// `square` makes the number larger before a loop up to it.
+//
+// CHECK: ex::Of::change_counter O(n*unknown(restart))
+// CHECK: ex::Of::change_number O(n + unknown(square))
+//
+// Control: `look` is constant and cannot change the counter, so that the loop has n iterations.
+//
+// CHECK: ex::Of::read_counter O(n)
+//
 // Controls: a reference to an object of the same type, a number for another type of number, and pointers. Each function
 // has one loop: over the numbers in v, or up to n.
 //
@@ -93,6 +103,14 @@ template <typename T> struct Sink {
         for (int i = 0; i < n; ++i) {
         }
     }
+    void restart(int &i, int &budget) {
+        if (budget > 0) {
+            --budget;
+            i = 0;
+        }
+    }
+    void square(int &n) { n = n * n; }
+    void look(int const &i) { last = i; }
     int last = 0;
 };
 template <typename T> struct Of : Sink<T> {
@@ -101,6 +119,21 @@ template <typename T> struct Of : Sink<T> {
     void convert_to_larger(std::vector<int> const &v) { this->Sink<T>::show(v); }
     void copy_vector(std::vector<int> const &v) { this->Sink<T>::keep(v); }
     void copy_value(T const &value) { this->Sink<T>::store(value); }
+    void change_counter(int n, int budget) {
+        for (int i = 0; i < n; ++i) {
+            this->Sink<T>::restart(i, budget);
+        }
+    }
+    void change_number(int n) {
+        this->Sink<T>::square(n);
+        for (int i = 0; i < n; ++i) {
+        }
+    }
+    void read_counter(int n) {
+        for (int i = 0; i < n; ++i) {
+            this->Sink<T>::look(i);
+        }
+    }
     void same_type(std::vector<int> &v) { this->Sink<T>::view(v); }
     void same_value(T &value, int n) { this->Sink<T>::fill_with(value, n); }
     void other_number(int n) { this->Sink<T>::count_to(n); }

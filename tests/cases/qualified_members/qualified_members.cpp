@@ -83,8 +83,8 @@ template <typename T> struct Endless : Sink<T> {
 };
 
 template <typename T> struct Overloaded {
-    virtual void fill(T &) {}
-    virtual void fill(T &, int n) {
+    virtual void fill(T const &) {}
+    virtual void fill(T const &, int n) {
         for (int i = 0; i < n; ++i) {
         }
     }
