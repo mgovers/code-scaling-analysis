@@ -14,9 +14,10 @@
 // CHECK: ex::Buffer::clear O(1)
 //
 // The qualifier can also name the class itself. Its `fill` with two parameters has one loop, and an overrider in a
-// derived class does not run.
+// derived class does not run. Without `this->`, that is not resolved, but it is no `std::fill` over the value either.
+//
 // CHECK: ex::Overloaded::explicit_object O(n)
-// CHECK: ex::Overloaded::implicit_object O(n)
+// CHECK: ex::Overloaded::implicit_object O(unknown(fill))
 //
 // It is not known which function these run: the class is a template parameter, the member is somewhere in a base of the
 // class, the class or only the member is specialized for some arguments, or the member is only declared.

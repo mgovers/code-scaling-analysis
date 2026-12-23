@@ -20,7 +20,8 @@
 //
 // `sink.Sink<T>::reserve` runs that function, whatever the object is: m steps, also if the class of the object
 // overrides it without `virtual`. In the same way, `leaf.Node::merge` is not the constant function of `Leaf`. But
-// there, `m` is a `T`, and converting that to an `int` can cost anything.
+// there, `m` is a `T`, and converting that to an `int` can cost anything. (A local object is not resolved either, see
+// qualified_objects.)
 //
 // CHECK: ex::qualified_in_base O(m) incomplete
 // CHECK: ex::qualified O(unknown(merge)) incomplete

@@ -15,7 +15,7 @@
 // CHECK: ex::call_object_parameter O(unknown(run))
 // CHECK: ex::call_default O(unknown(run))
 //
-// The number of arguments is not known.
+// The number of arguments is not known. With one, `run` is constant, and with two, it has a loop.
 //
 // CHECK: ex::call_expanded O(unknown(run))
 //
@@ -25,8 +25,9 @@
 // CHECK: ex::walk_default O(unknown(walk))
 // CHECK: ex::OfSlowDefault::call O(unknown(run))
 //
-// Operators and conversions. `Row` also has an implicit assignment, which copies all cells and is not declared in the
-// template. The conversion function of `Conversion<int>` has a loop, and another name than the one in the template.
+// Operators and conversions. The assignment in `Row` does not accept a number. The one that runs is implicit and not
+// declared in the template: it takes a `Row`, which is made of the number by a constructor with a loop. The conversion
+// function of `Conversion<int>` has a loop, and another name than the one in the template.
 //
 // CHECK: ex::OfRow::assign O(unknown(operator=))
 // CHECK: ex::OfConversion::convert O(unknown(operator type-parameter-0-0))
@@ -151,11 +152,17 @@ template <typename T> struct OfSlowDefault : SlowDefault<T> {
 };
 
 template <typename T> struct Row {
-    std::vector<T> cells;
-    Row &operator=(T const &) { return *this; }
+    int size = 0;
+    Row() = default;
+    Row(int n) {
+        for (int i = 0; i < n; ++i) {
+            ++size;
+        }
+    }
+    void operator=(T *) {}
 };
 template <typename T> struct OfRow : Row<T> {
-    void assign(OfRow const &other) { this->Row<T>::operator=(other); }
+    void assign(int n) { this->Row<T>::operator=(n); }
 };
 
 template <typename T> struct Conversion {
@@ -174,14 +181,14 @@ template <typename T> struct OfConversion : Conversion<T> {
 };
 
 struct Counted {
-    void run(int) {}
-    void run(int, int n) {
-        for (int i = 0; i < n; ++i) {
+    void run(void const *) {}
+    void run(void const *, Item const *item) {
+        for (int i = 0; i < item->size; ++i) {
         }
     }
 };
 struct OfCounted : Counted {};
-template <typename... Args> void call_expanded(OfCounted &object, Args... args) { object.Counted::run(args...); }
+template <typename... Args> void call_expanded(OfCounted &object, Args *...args) { object.Counted::run(args...); }
 
 template <typename T> struct MemberTemplate {
     template <typename U> void run(U) {}
