@@ -2,25 +2,50 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap: find, insert and erase on a `std::map` / `std::set` cost the logarithm of the size of the container, not
-// something linear in (and named after) the key (power-grid-model: DegreeLookup in sparse_ordering.hpp).
+// find, insert and erase on a `std::map` / `std::set` cost the logarithm of the size of the container, not something
+// linear in (and named after) the key (power-grid-model: DegreeLookup in sparse_ordering.hpp).
 //
-// XFAIL: ex::set_find O(log(count(vertices)))
-// XFAIL: ex::map_find O(log(count(degrees)))
-// XFAIL: ex::set_insert O(log(count(vertices)))
-// XFAIL: ex::set_erase O(log(count(vertices)))
-// XFAIL: ex::map_erase O(log(count(degrees)))
+// CHECK: ex::set_find O(log(count(vertices))) complete
+// CHECK: ex::map_find O(log(count(degrees))) complete
+// CHECK: ex::set_insert O(log(count(vertices))) complete
+// CHECK: ex::set_erase O(log(count(vertices))) complete
+// CHECK: ex::map_erase O(log(count(degrees))) complete
+//
 // once per key
-// XFAIL: ex::erase_all O(count(keys)*log(count(degrees)))
+//
+// CHECK: ex::erase_all O(count(keys)*log(count(degrees))) complete
+//
 // the lookup of DegreeLookup::erase, also through a call in a loop; erasing by iterator is constant (amortized)
-// XFAIL: ex::DegreeLookup::erase O(log(count(vertex_to_degree)))
-// XFAIL: ex::remove_all O(count(keys)*log(count(vertex_to_degree)))
+//
+// CHECK: ex::DegreeLookup::erase O(log(count(vertex_to_degree))) complete
+// CHECK: ex::remove_all O(count(keys)*log(count(vertex_to_degree))) complete
+//
+// Several elements of a multiset can be equal: count and erase go through all of those. equal_range only finds where
+// they begin and end.
+//
+// CHECK: ex::multi_count O(log(count(s)) + count(s.equal_range(...))) complete
+// CHECK: ex::multi_erase O(log(count(m)) + count(m.equal_range(...))) complete
+// CHECK: ex::multi_bounds O(log(count(s))) complete
+//
+// a key of another type can be equal to several elements, also if those are not equal to each other
+//
+// CHECK: ex::other_type_count O(log(count(s)) + count(s.equal_range(...))) complete
+//
+// in each of several sets: the logarithm of the largest, for each of them
+//
+// CHECK: ex::in_each O(count(sets)*log(max(sets))) complete
+//
+// an iterator that points at a set in a vector: the size is that of the set
+//
+// CHECK: ex::at_iterator O(log(count(place))) complete
 //
 // controls: a search in a vector is linear, appending to it constant
+//
 // CHECK: ex::vector_find O(count(values))
 // CHECK: ex::vector_append O(count(keys))
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <vector>
@@ -55,6 +80,24 @@ void remove_all(DegreeLookup &lookup, std::vector<int> const &keys) {
     for (int u : keys) {
         lookup.erase(u);
     }
+}
+
+int multi_count(std::multiset<int> const &s, int x) { return static_cast<int>(s.count(x)); }
+void multi_erase(std::multimap<int, int> &m, int x) { m.erase(x); }
+int multi_bounds(std::multiset<int> const &s, int x) {
+    return *s.equal_range(x).first + *s.lower_bound(x) + *s.upper_bound(x);
+}
+int other_type_count(std::set<long, std::less<>> const &s, int x) { return static_cast<int>(s.count(x)); }
+int in_each(std::vector<std::set<int>> const &sets, int x) {
+    int n = 0;
+    for (auto const &s : sets) {
+        n += s.contains(x) ? 1 : 0;
+    }
+    return n;
+}
+bool at_iterator(std::vector<std::set<int>> const &sets, int x) {
+    auto place = sets.begin();
+    return place->contains(x);
 }
 
 bool vector_find(std::vector<int> const &values, int u) {
