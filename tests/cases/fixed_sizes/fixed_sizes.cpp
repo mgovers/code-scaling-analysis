@@ -56,6 +56,10 @@
 // CHECK: ex::clears_table_by_row_type O(count(first)) complete
 // CHECK: ex::sums_rows O(count(table[...])) complete
 // CHECK: ex::rotates_table O(count(table[...])) complete
+// each call of `next` goes to another row
+// CHECK: ex::clears_between_calls O(count(rows.next(...))) complete
+// the `end` that is called is not the one of the library
+// CHECK: ex::clears_to_own_end O(count(row)) incomplete
 //
 // Control: the braces of an object are not a list of its elements.
 //
@@ -279,6 +283,18 @@ void rotates_table(std::array<int, 3> *table, int n) {
 }
 void clear_from(std::array<int, 3> &first, int n) { std::fill(first.data(), first.data() + 3 * n, 0); }
 void clears_table_by_row_type(std::array<int, 3> &first, int n) { clear_from(first, n); }
+struct Rows {
+    std::array<int, 3> *at;
+    int step;
+    std::array<int, 3> &next() { return *(at += step); }
+};
+void clears_between_calls(Rows &rows) { std::fill(rows.next().begin(), rows.next().end(), 0); }
+struct Cell {
+    int rows_below;
+};
+Cell *begin(std::array<Cell, 3> &row) { return row.data(); }
+Cell *end(std::array<Cell, 3> &row) { return row.data() + 3 * row[0].rows_below; }
+void clears_to_own_end(std::array<Cell, 3> &row) { std::fill(begin(row), end(row), Cell{}); }
 
 struct Steps {
     int from;
