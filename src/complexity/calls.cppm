@@ -21,6 +21,7 @@ module;
 #include <functional>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <string>
 #include <utility>
@@ -279,12 +280,34 @@ CXXRecordDecl const *recordOf(NestedNameSpecifier qualifier) {
     return isType ? recordOf(QualType{qualifier.getAsType(), 0}) : nullptr;
 }
 
-// The function that the dependent call `object.Base::run(x)` runs, where `record` is `Base` and `name` is `run`. Null
-// unless that is proven: all other functions with this name in a known class do not accept the number of arguments, it
-// cannot be specialized, and the call gives all its arguments, so that no default argument is left out. A class in a
-// template does not show all its operators, and those of its instances can have other names. The function may have no
-// body.
-CXXMethodDecl const *qualifiedCallee(CallExpr const *call, CXXRecordDecl const *record, DeclarationName name) {
+// Whether giving `arg` to a parameter of type `parameter` runs no code: a dependent call does not show conversions and
+// copies. That is so for numbers and pointers, and for a reference to an object of the same type. `isSameTemplate`:
+// whether the template parameters in both types are the same ones.
+bool isPassedAsIs(Expr const *arg, QualType parameter, bool isSameTemplate, ASTContext const &ctx) {
+    QualType const given = arg->getType();
+    QualType const target = parameter.getNonReferenceType();
+    if (given->isScalarType() && target->isScalarType())
+        return true;
+    return parameter->isReferenceType() && (isSameTemplate || !target->isDependentType()) &&
+           ctx.hasSameUnqualifiedType(target, given);
+}
+
+// Whether the template parameters of `record` stand for those with the same number around a use of it as `type`: as in
+// `Base<T, U>` for a `template <typename T, typename U> struct Base`, but not in `Base<U, T>`. They are only told apart
+// by their number.
+bool hasOwnParameters(CXXRecordDecl const *record, QualType type, ASTContext const &ctx) {
+    auto const *pattern = record->getDescribedClassTemplate();
+    return pattern && (ctx.hasSameType(type, ctx.getCanonicalTagType(record)) ||
+                       ctx.hasSameType(type, pattern->getCanonicalInjectedSpecializationType(ctx)));
+}
+
+// The function that the dependent call `object.Base::run(x)` runs, where `type` is `Base`, `record` its class and
+// `name` is `run`. Null unless that is proven, and that the call costs nothing else: all other functions with this name
+// in a known class do not accept the number of arguments, it cannot be specialized, and the call gives all its
+// arguments as they are, without default arguments, conversions or copies. A class in a template does not show all its
+// operators, and those of its instances can have other names. The function may have no body.
+CXXMethodDecl const *qualifiedCallee(CallExpr const *call, QualType type, CXXRecordDecl const *record,
+                                     DeclarationName name) {
     if (!name.isIdentifier() || !record->hasDefinition() ||
         (record->isDependentContext() && !isSameInAllInstances(record, name)) ||
         std::ranges::any_of(call->arguments(), [](Expr const *arg) { return isa<PackExpansionExpr>(arg); }))
@@ -307,19 +330,31 @@ CXXMethodDecl const *qualifiedCallee(CallExpr const *call, CXXRecordDecl const *
             return nullptr;
         picked = method;
     }
-    return picked;
+    if (!picked)
+        return nullptr;
+    ASTContext const &ctx = record->getASTContext();
+    bool const isSameTemplate = hasOwnParameters(record, type, ctx);
+    bool const areAsIs =
+        std::ranges::all_of(std::views::zip(call->arguments(), picked->parameters()), [&](auto const &pair) {
+            auto const &[arg, parameter] = pair;
+            return isPassedAsIs(arg, parameter->getType(), isSameTemplate, ctx);
+        });
+    return areAsIs ? picked : nullptr;
 }
 
 // what a dependent call to a member says about it, as in `object.Base::run(x)`
 struct DependentMember {
-    CXXRecordDecl const *object = nullptr; // its class, if that is known
+    CXXRecordDecl const *object = nullptr; // its class, if that is known (without a qualifier: or of what points to it)
     NestedNameSpecifier qualifier;
     DeclarationName name;
 };
 
 std::optional<DependentMember> dependentMember(Expr const *callee) {
     auto describe = [](auto const *member, DeclarationName name) {
-        auto const *object = member->isImplicitAccess() ? nullptr : recordOf(member->getBaseType());
+        // `pointer->Base::run(x)` does not call a function of a smart pointer
+        bool const isKnown = !member->isImplicitAccess() &&
+                             !(member->getQualifier() && member->isArrow() && !member->getBaseType()->isPointerType());
+        auto const *object = isKnown ? recordOf(member->getBaseType()) : nullptr;
         return DependentMember{.object = object, .qualifier = member->getQualifier(), .name = name};
     };
     if (auto const *member = dyn_cast<CXXDependentScopeMemberExpr>(callee))
@@ -354,7 +389,7 @@ FunctionDecl const *resolveCallee(Expr const *call) {
     if (member->qualifier) {
         auto const *record = recordOf(member->qualifier);
         if (record && !isInStd(record))
-            return qualifiedCallee(ce, record, member->name);
+            return qualifiedCallee(ce, QualType{member->qualifier.getAsType(), 0}, record, member->name);
         // An object of the library only has bases of the library. What those do is known by name, and needs no proof.
         if (!member->object || !isInStd(member->object))
             return nullptr;

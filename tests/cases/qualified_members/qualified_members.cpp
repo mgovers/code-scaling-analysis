@@ -29,8 +29,8 @@
 // CHECK: ex::OfMember::resize O(unknown(resize))
 // CHECK: ex::OfDeclared::reserve O(unknown(ex::Declared::reserve))
 //
-// Two functions accept these arguments. The one with `T &` or `Item &` is linear, the other one is constant. The first
-// is brought in with `using`, or only declared. Without a qualifier, that is not noticed yet.
+// Two functions accept these arguments. The one with `T *` or `Item *` is linear, the one with `void *` is constant.
+// The first is brought in with `using`, or only declared. Without a qualifier, that is not noticed yet.
 //
 // CHECK: ex::with_using O(unknown(merge))
 // CHECK: ex::with_dependent_using O(unknown(merge))
@@ -153,41 +153,41 @@ template <typename T> struct OfDeclared : Declared<T> {
 };
 
 struct Item {
-    void merge(Item &, int n) {
+    void merge(Item const *, int n) {
         for (int i = 0; i < n; ++i) {
         }
     }
 };
 struct Items : Item {
     using Item::merge;
-    void merge(int, int) {}
-    void merge(int n) {
+    void merge(void const *, int) {}
+    void merge(void const *, int, int n) {
         for (int i = 0; i < n; ++i) {
         }
     }
 };
-template <typename T> void with_using(Items &items, T &item, int n) { items.Items::merge(item, n); }
-template <typename T> void unqualified_with_using(Items &items, T &item, int n) { items.merge(item, n); }
-template <typename T> void using_does_not_fit(Items &items, T n) { items.Items::merge(n); }
+template <typename T> void with_using(Items &items, T *item, int n) { items.Items::merge(item, n); }
+template <typename T> void unqualified_with_using(Items &items, T *item, int n) { items.merge(item, n); }
+template <typename T> void using_does_not_fit(Items &items, T *item, int n) { items.Items::merge(item, 0, n); }
 
 template <typename T> struct Part {
-    void merge(T &, int n) {
+    void merge(T const *, int n) {
         for (int i = 0; i < n; ++i) {
         }
     }
 };
 template <typename T> struct Parts : Part<T> {
     using Part<T>::merge;
-    void merge(int, int) {}
+    void merge(void const *, int) {}
 };
-template <typename T> void with_dependent_using(Parts<T> &parts, T &part, int n) {
+template <typename T> void with_dependent_using(Parts<T> &parts, T *part, int n) {
     parts.template Parts<T>::merge(part, n);
 }
 
 struct Remote {
-    void merge(Item &, int n);
-    void merge(int, int) {}
+    void merge(Item const *, int n);
+    void merge(void const *, int) {}
 };
-template <typename T> void with_declared(Remote &remote, T &item, int n) { remote.Remote::merge(item, n); }
-template <typename T> void unqualified_with_declared(Remote &remote, T &item, int n) { remote.merge(item, n); }
+template <typename T> void with_declared(Remote &remote, T *item, int n) { remote.Remote::merge(item, n); }
+template <typename T> void unqualified_with_declared(Remote &remote, T *item, int n) { remote.merge(item, n); }
 } // namespace ex

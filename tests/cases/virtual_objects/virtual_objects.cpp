@@ -18,10 +18,12 @@
 // A member pointer to a virtual function calls the overrider too, and there is none here.
 // CHECK: ex::by_member_pointer O(unknown(ex::Shape::name)) incomplete
 //
-// `object.Node::merge` runs that function, whatever the object is: m steps, and not the constant function of `Leaf`. In
-// the same way, `Sink<T>::reserve` takes m steps, also if the class of the object overrides it without `virtual`.
-// CHECK: ex::qualified O(m) incomplete
+// `sink.Sink<T>::reserve` runs that function, whatever the object is: m steps, also if the class of the object
+// overrides it without `virtual`. In the same way, `leaf.Node::merge` is not the constant function of `Leaf`. But
+// there, `m` is a `T`, and converting that to an `int` can cost anything.
+//
 // CHECK: ex::qualified_in_base O(m) incomplete
+// CHECK: ex::qualified O(unknown(merge)) incomplete
 //
 // Controls: the class of the object is known, and its function is constant. The other one that the call could run is
 // linear.

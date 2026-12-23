@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // In a template, a call with a qualifier (`object.Base::run(x)`) is only resolved if it is proven which function runs.
-// In each class here, one `run` is constant and another one has a loop, so that a wrong choice is too low.
+// In each class here, one `run` is constant and another one has a loop, so that a wrong choice is too low. The
+// arguments are pointers and numbers where possible, because passing those never costs anything (see
+// qualified_arguments).
 //
 // Both functions can accept the arguments. The one with the loop has a parameter pack, C variadic arguments, an object
 // parameter, or a default argument that is only written outside the class.
@@ -79,59 +81,59 @@ struct Item {
 };
 
 struct Pack {
-    void run(int, int) {}
-    template <typename... Args> void run(Args const &...args) {
-        for (int i = 0; i < (args.size + ...); ++i) {
+    void run(void const *, void const *) {}
+    template <typename... Args> void run(Args const *...args) {
+        for (int i = 0; i < (args->size + ...); ++i) {
         }
     }
     template <typename Arg> void walk(Arg) {}
-    void walk(Item const &, int n) {
+    void walk(void const *, int n) {
         for (int i = 0; i < n; ++i) {
         }
     }
 };
 struct OfPack : Pack {};
-template <typename T> void call_pack(OfPack &object, T &a, T &b) { object.Pack::run(a, b); }
-template <typename T> void walk_pack(OfPack &object, T &a, int n) { object.Pack::walk(a, n); }
+template <typename T> void call_pack(OfPack &object, T *a, T *b) { object.Pack::run(a, b); }
+template <typename T> void walk_pack(OfPack &object, T *a, int n) { object.Pack::walk(a, n); }
 
 struct Variadic {
-    void run(int, int) {}
-    void run(Item const &item, ...) {
-        for (int i = 0; i < item.size; ++i) {
+    void run(void const *, void const *) {}
+    void run(Item const *item, ...) {
+        for (int i = 0; i < item->size; ++i) {
         }
     }
 };
 struct OfVariadic : Variadic {};
-template <typename T> void call_variadic(OfVariadic &object, T &a, int n) { object.Variadic::run(a, n); }
+template <typename T> void call_variadic(OfVariadic &object, T *a, int n) { object.Variadic::run(a, n); }
 
 struct ObjectParameter {
-    void run(int) {}
-    void run(this ObjectParameter &, Item const &item) {
-        for (int i = 0; i < item.size; ++i) {
+    void run(void const *) {}
+    void run(this ObjectParameter &, Item const *item) {
+        for (int i = 0; i < item->size; ++i) {
         }
     }
 };
 struct OfObjectParameter : ObjectParameter {};
-template <typename T> void call_object_parameter(OfObjectParameter &object, T &a) { object.ObjectParameter::run(a); }
+template <typename T> void call_object_parameter(OfObjectParameter &object, T *a) { object.ObjectParameter::run(a); }
 
 struct Default {
-    void run(int, int) {}
-    void run(Item const &, int n, int);
-    void walk(Item const &) {}
-    void walk(Item const &, int n, int);
+    void run(void const *, int) {}
+    void run(Item const *, int n, int);
+    void walk(void const *) {}
+    void walk(void const *, int n, int);
 };
-void Default::run(Item const &, int n, int = 0) {
+void Default::run(Item const *, int n, int = 0) {
     for (int i = 0; i < n; ++i) {
     }
 }
-void Default::walk(Item const &, int n, int = 0) {
+void Default::walk(void const *, int n, int = 0) {
     for (int i = 0; i < n; ++i) {
     }
 }
 struct OfDefault : Default {};
-template <typename T> void call_default(OfDefault &object, T &a, int n) { object.Default::run(a, n); }
-template <typename T> void walk_default(OfDefault &object, T &a, int n) { object.Default::walk(a, n); }
-template <typename T> void walk_all_given(OfDefault &object, T &a, int n) { object.Default::walk(a, n, 0); }
+template <typename T> void call_default(OfDefault &object, T *a, int n) { object.Default::run(a, n); }
+template <typename T> void walk_default(OfDefault &object, T *a, int n) { object.Default::walk(a, n); }
+template <typename T> void walk_all_given(OfDefault &object, T *a, int n) { object.Default::walk(a, n, 0); }
 
 inline int slow(std::vector<int> const &data) {
     int sum = 0;
@@ -199,20 +201,20 @@ template <typename T> struct OfMemberTemplate : MemberTemplate<T> {
 };
 
 struct Plain {
-    template <typename U> void run(U) {}
-    void walk(Item const &) {}
-    void walk(Item const &, int n) {
+    template <typename U> void run(U const *, int) {}
+    void walk(void const *) {}
+    void walk(void const *, int n) {
         for (int i = 0; i < n; ++i) {
         }
     }
 };
-template <> void Plain::run<int>(int n) {
+template <> void Plain::run<Item>(Item const *, int n) {
     for (int i = 0; i < n; ++i) {
     }
 }
 struct OfPlain : Plain {};
-template <typename T> void call_member_template(OfPlain &object, T n) { object.Plain::run(n); }
-template <typename T> void walk_member_template(OfPlain &object, T &a, int n) { object.Plain::walk(a, n); }
+template <typename T> void call_member_template(OfPlain &object, T *a, int n) { object.Plain::run(a, n); }
+template <typename T> void walk_member_template(OfPlain &object, T *a, int n) { object.Plain::walk(a, n); }
 
 template <typename T> struct Around {
     void run(T &) {}
@@ -232,13 +234,13 @@ template <> void Around<int>::run(int &, int n) {
 
 template <typename T> struct Outer {
     template <typename U> struct Inner {
-        void run(U &, int) {}
+        void run(U *, int) {}
     };
     template <typename U> struct OfInner : Inner<U> {};
-    template <typename U> void call(OfInner<U> &object, U &a, int n) { object.template Inner<U>::run(a, n); }
+    template <typename U> void call(OfInner<U> &object, U *a, int n) { object.template Inner<U>::run(a, n); }
 };
 template <> template <> struct Outer<int>::Inner<int> {
-    void run(int &, int n) {
+    void run(int *, int n) {
         for (int i = 0; i < n; ++i) {
         }
     }
