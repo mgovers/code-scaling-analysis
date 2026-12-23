@@ -50,6 +50,19 @@ export bool isContainer(QualType type) {
     return hasBegin(record) || !record->forallBases([&](CXXRecordDecl const *base) { return !hasBegin(base); });
 }
 
+// The class of an object of this type, or of what a pointer to one points to; for `Matrix<T>` that of the template.
+// Null if it is not known.
+export CXXRecordDecl const *recordOf(QualType type) {
+    type = type.getCanonicalType();
+    if (type->isPointerType())
+        type = type->getPointeeType().getCanonicalType();
+    if (auto const *tst = type->getAs<TemplateSpecializationType>())
+        if (auto const *td = tst->getTemplateName().getAsTemplateDecl())
+            if (auto const *ctd = dyn_cast<ClassTemplateDecl>(td))
+                return ctd->getTemplatedDecl();
+    return type->getAsCXXRecordDecl();
+}
+
 // `x` in `std::move(x)`, `std::forward<T>(x)` and `std::as_const(x)`, which are `x` itself, or null
 export Expr const *movedFrom(Expr const *e) {
     auto const *call = dyn_cast<CallExpr>(e);
