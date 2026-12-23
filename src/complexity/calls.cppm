@@ -812,6 +812,12 @@ export class CallAnalyzer {
             }
         if (!record || Library::isTypeErased(record))
             return unknownCall(describeCallee(e), e);
+        return objectCost(record, called, e);
+    }
+
+    // What one call of an object of the class `record` costs, besides a constant: all its call operators, because it is
+    // not known which of them is called. `called` gets those. `at` is where it is used.
+    Poly objectCost(CXXRecordDecl const *record, std::vector<FunctionDecl const *> &called, Stmt const *at) {
         Poly result;
         bool found = false;
         auto addFunction = [&](FunctionDecl const *fd) {
@@ -826,7 +832,7 @@ export class CallAnalyzer {
             else if (auto const *fd = dyn_cast<FunctionDecl>(member))
                 addFunction(fd);
         // it is inherited, or a template that is not instantiated here
-        return found ? result : unknownCall(symbols_.nameOfCallee(record), e);
+        return found ? result : unknownCall(symbols_.nameOfCallee(record), at);
     }
 
     // What a call of `fd` by the library costs besides its body: making the parameters that are not references, and
