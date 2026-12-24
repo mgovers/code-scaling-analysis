@@ -35,3 +35,10 @@ repos:
         language: system
         pass_filenames: true
         types_or: [ python, pyi ]
+      - id: zizmor
+        name: zizmor
+        # without --offline, it uses the network if there is a token for GitHub
+        entry: uv run --frozen zizmor --offline --strict-collection --no-progress .github
+        language: system
+        pass_filenames: false
+        files: ^\.github/

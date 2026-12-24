@@ -12,7 +12,7 @@ runs:
       env:
         LLVM_VERSION: "23"
         DEBIAN_FRONTEND: noninteractive
-      run: |
+      run: | # zizmor: ignore[github-env] the path only has the version above in it
         apt-get update
         apt-get install -y --no-install-recommends ca-certificates curl git g++-15
         curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/llvm.asc
