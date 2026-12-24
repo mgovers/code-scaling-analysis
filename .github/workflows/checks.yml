@@ -35,22 +35,10 @@ jobs:
     # for a libstdc++ and packages of LLVM that are recent enough
     container: ubuntu:26.04
     timeout-minutes: 45
-    env:
-      LLVM_VERSION: "23"
-      DEBIAN_FRONTEND: noninteractive
     steps:
+      # before the checkout, which needs the git that this installs. `$/` is this repository, at the commit that runs
       - name: Install LLVM and the C++ standard library
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git g++-15
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/llvm.asc
-          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/resolute/ llvm-toolchain-resolute-$LLVM_VERSION main" \
-              > /etc/apt/sources.list.d/llvm.list
-          apt-get update
-          apt-get install -y --no-install-recommends "clang-$LLVM_VERSION" "clang-tidy-$LLVM_VERSION" \
-              "clang-tools-$LLVM_VERSION" "llvm-$LLVM_VERSION-dev" "libclang-$LLVM_VERSION-dev" \
-              "libclang-cpp$LLVM_VERSION-dev"
-          echo "/usr/lib/llvm-$LLVM_VERSION/bin" >> "$GITHUB_PATH"
+        uses: $/.github/actions/install-llvm
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
