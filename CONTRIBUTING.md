@@ -34,6 +34,9 @@ LLVM, add `-DLLVM_DIR=$(llvm-config --cmakedir) -DClang_DIR=$(llvm-config --libd
 builds a faster tool, for large inputs. Linking and analyzing take a lot of memory: limit the build with `--parallel 2` if
 yours is short.
 
+With the presets, a warning in the code of this project is an error. If another version of the compiler warns about more, add
+`-DCMAKE_COMPILE_WARNING_AS_ERROR=OFF` each time that you run `cmake --preset`.
+
 Put temporary files in `tmp/`, which git ignores.
 
 ## What a correct result is
