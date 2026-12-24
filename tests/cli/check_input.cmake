@@ -144,9 +144,15 @@ foreach(
         execute_process(
             COMMAND "${CSA}" --trust-compile-flags target/a.cpp
             WORKING_DIRECTORY "${WORK_DIR}"
+            TIMEOUT ${RUN_TIMEOUT}
+            RESULT_VARIABLE rc
             OUTPUT_QUIET
             ERROR_QUIET
         )
+        # Clang does not know every such target, so the status can be 0 or 1. A crash or time-out is a text.
+        if(NOT rc MATCHES "^[01]$")
+            message(FATAL_ERROR "${flag}: exit status ${rc}")
+        endif()
         if(NOT EXISTS "${MARKER}")
             message(FATAL_ERROR "${flag}: not read, so this proves nothing")
         endif()
@@ -367,6 +373,7 @@ if(EXISTS /dev/full)
         execute_process(
             COMMAND "${CSA}" ${arguments} --
             WORKING_DIRECTORY "${WORK_DIR}"
+            TIMEOUT ${RUN_TIMEOUT}
             RESULT_VARIABLE rc
             OUTPUT_FILE /dev/full
             ERROR_VARIABLE err

@@ -3,17 +3,17 @@
 # SPDX-License-Identifier: MPL-2.0
 
 include(FetchContent)
+# at least 2.5: older ones include <ciso646>, which gives a warning since C++20
 FetchContent_Declare(
     doctest
-    URL https://github.com/doctest/doctest/archive/refs/tags/v2.4.11.tar.gz
+    URL https://github.com/doctest/doctest/archive/refs/tags/v2.5.3.tar.gz
     URL_HASH
-        SHA256=632ed2c05a7f53fa961381497bf8069093f0d6628c5f26286161fbd32a560186
-    FIND_PACKAGE_ARGS CONFIG
+        SHA256=174ebc4e769928959614789c5b4e9c3d0a0f81a62bb608756b127bfebfb21331
+    EXCLUDE_FROM_ALL
+    SYSTEM
+    FIND_PACKAGE_ARGS 2.5 CONFIG
 )
-# doctest 2.4.11 still declares a CMake minimum version that CMake 4 no longer accepts
-set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 FetchContent_MakeAvailable(doctest)
-unset(CMAKE_POLICY_VERSION_MINIMUM)
 
 add_executable(
     csa_tests
@@ -23,6 +23,7 @@ add_executable(
     test_cases.cpp
 )
 target_link_libraries(csa_tests PRIVATE csa_analysis doctest::doctest)
+target_compile_options(csa_tests PRIVATE -Wall -Wextra)
 target_compile_definitions(
     csa_tests
     PRIVATE CSA_TEST_CASES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/cases"
@@ -37,6 +38,15 @@ add_test(
         ${CMAKE_COMMAND} -DCSA=$<TARGET_FILE:csa-complexity>
         -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cli -P
         ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake
+)
+
+# no crash on the headers of the standard library
+add_test(
+    NAME csa_complexity_headers
+    COMMAND
+        ${CMAKE_COMMAND} -DCSA=$<TARGET_FILE:csa-complexity>
+        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cli -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_headers.cmake
 )
 
 # untrusted input: compiler flags that run a program or write a file, and the exit status
@@ -58,4 +68,10 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_compare.py
 )
 
+# In seconds, for each test above. The slowest takes about 45 s in CI. The scripts also limit each run of the tool.
+get_directory_property(tests TESTS)
+set_tests_properties(${tests} PROPERTIES TIMEOUT 300)
+
+# the cases are code to analyze, in which a warning is no mistake
+set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)
 add_subdirectory(cases)

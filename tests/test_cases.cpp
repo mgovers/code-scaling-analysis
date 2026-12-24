@@ -221,7 +221,11 @@ TEST_CASE("Expectation lines") {
 
 TEST_CASE("Verification of expectations") {
     auto const result = [](std::string const &name, std::string const &symbol) {
-        return csa::Result{.name = name, .file = "", .line = 1, .cost = csa::Poly::symbol(symbol)};
+        csa::Result made;
+        made.name = name;
+        made.line = 1;
+        made.cost = csa::Poly::symbol(symbol);
+        return made;
     };
     std::vector<csa::Result> const results{result("ex::f<int>", "n"),        result("ex::overloaded", "n"),
                                            result("ex::overloaded", "m"),    result("ex::differs<int>", "n"),

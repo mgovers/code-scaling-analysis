@@ -17,7 +17,9 @@ You need:
 - LLVM and Clang 23 with development files, with `clang++` and `clang-scan-deps` on your `PATH`. On Debian and Ubuntu, these
   are the packages `clang-23 clang-tidy-23 clang-tools-23 llvm-23-dev libclang-23-dev libclang-cpp23-dev`, in
   `/usr/lib/llvm-23/bin`;
-- a recent C++ standard library. The tool is developed with libstdc++ 15; older ones are not tested.
+- a recent C++ standard library. The tool is developed with libstdc++ 15; older ones are not tested;
+- for the tests, [doctest](https://github.com/doctest/doctest). CMake uses an installed one from version 2.5 on, and
+  otherwise downloads it and checks its hash. `-DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER` always downloads it.
 
 ```bash
 uv sync
@@ -31,6 +33,9 @@ The presets build with `clang++`, also when the default compiler of your system 
 LLVM, add `-DLLVM_DIR=$(llvm-config --cmakedir) -DClang_DIR=$(llvm-config --libdir)/cmake/clang`. The `release` preset
 builds a faster tool, for large inputs. Linking and analyzing take a lot of memory: limit the build with `--parallel 2` if
 yours is short.
+
+With the presets, a warning in the code of this project is an error. If another version of the compiler warns about more, add
+`-DCMAKE_COMPILE_WARNING_AS_ERROR=OFF` each time that you run `cmake --preset`.
 
 Put temporary files in `tmp/`, which git ignores.
 
@@ -52,7 +57,10 @@ Put temporary files in `tmp/`, which git ignores.
 Every change in behavior needs a test. Changes to the analysis get a case in `tests/cases/<name>/<name>.cpp`; the
 start of `tests/test_cases.cpp` describes the format. The command line is tested in `tests/cli/`, the flag filter in
 `tests/test_flags.cpp`, and the arithmetic in `tests/test_polynomial.cpp`. The comparison of two results is tested in
-`tests/compare/`, with one made-up example per rule.
+`tests/compare/`, with one made-up example per rule. `tests/cli/check_headers.cmake` runs the tool on the
+standard library, and only checks that it does not crash and gives results.
+
+Each test has a time limit, and so has each time that one runs the tool: 300 and 60 seconds, many times what they need.
 
 - **Work out the expected answer by hand,** from the code in the case, and explain it in a comment if it is not obvious.
   Never copy what the tool prints: that only tests that the tool does what it does.
