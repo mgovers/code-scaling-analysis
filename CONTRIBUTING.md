@@ -70,6 +70,18 @@ Compare the results before and after your change, on the test cases and on at le
 pull request every *kind* of difference. Look first at results that became lower, and check those against the source. A
 difference that you cannot explain is a bug.
 
+For every pull request, the "Compare with main" check does this for the test cases and the standard library, with the tool
+of the base and that of the merge. The report is in the summary of the check, and all of it is in the log. A result that
+changed does not make the check fail: you and the reviewer decide whether it is right. The check fails if nothing could be
+compared, if the release build or its tests fail, or if only the new tool crashes, fails or exceeds the time limit on an
+input. To compare on other code, or before you push, build both versions and run:
+
+```bash
+uv run src/compare/compare_tools.py <tool of main> <new tool> <files or directories> -- -std=c++23
+```
+
+`--help` lists the options, such as `-p` for a directory with `compile_commands.json`.
+
 ## Structure of the code
 
 The modules in `src/complexity/` depend on each other in one direction only. Each one imports only modules above it:
@@ -89,7 +101,9 @@ The modules in `src/complexity/` depend on each other in one direction only. Eac
 | `csa.flags` | which compiler flags are passed on; stands on its own |
 | `csa.analysis` | running Clang and collecting the results |
 
-`src/compare/compare.py` compares two results. It only knows the JSON output, not the modules above.
+`src/compare/compare.py` compares the results of one tool for two versions of a code base, and
+`src/compare/compare_tools.py` those of two versions of the tool for the same code. They only know the JSON output, not the
+modules above.
 
 Keep the exported interfaces small, and put a decision in one place: if two modules need the same answer, they should ask
 the same function.
