@@ -129,11 +129,17 @@ fills the container, it is the size that it gets.
 - **Equal elements.** Counting or removing a key in a `multi` container goes through all elements with that key, and so
   does `count` with a key of another type. How many those are is printed as `count(m.equal_range(...))`, after the function
   that finds them, also if the code does not call it. In an unordered one, that also goes for removing by iterator.
-- **What a key costs.** A comparator, hash or equality of your own is part of the cost of each lookup, like a function that
-  is given to an algorithm: `log(count(m))*unknown(ByName::operator())` if it depends on a size. Keys with a size of their
-  own, such as a `std::string`, and classes with their own `operator<`, are compared or hashed at a cost that is not counted.
-  The result is then incomplete, and names the function under `not counted`. The same goes for elements that are not cheap
-  to copy or destroy.
+- **What a key costs.** The comparator, hash and equality of the standard library take one step for numbers and pointers,
+  for a `std::pair` or `std::tuple` of numbers, and for an enum if no comparison operator is declared for it. One that is
+  for another type, such as `std::less<std::string_view>` for keys of type `char const *`, converts the key first. For
+  that, and for all other keys, such as a `std::string` or a class with its own `operator<`, the cost is not counted: the
+  result is then incomplete, and names the function under `not counted`.
+- **A comparator, hash or equality of your own** is part of the cost of each lookup, like a function that is given to an
+  algorithm: `log(count(m))*unknown(ByName::operator())` if it depends on a size. The result is only complete if it has one
+  `operator()`, with exactly the keys as its parameters. With more of those, a conversion or a default argument, it is not
+  known what else runs.
+- **The element itself.** The result is also incomplete if the element is not cheap to copy or destroy, or if it is not
+  certain which constructor or assignment makes it, for example because one of those is a template.
 - **Several elements at once** are not worked out, and also under `not counted`: inserting a range or a list, erasing a
   range, `clear`, `merge` and copying. So are `extract` and inserting a node.
 

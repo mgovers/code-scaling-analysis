@@ -1160,33 +1160,47 @@ export class CallAnalyzer {
     Poly policyCost(AssociativeCall::Policy const &policy, std::vector<QualType> const &keys,
                     FunctionDecl const *callee, Expr const *call, bool &isCovered) {
         auto const *record = policy.type.getCanonicalType()->getAsCXXRecordDecl();
-        bool const arePlain = std::ranges::all_of(keys, Library::isPlainValue);
-        if (library_.isPlainPolicy(record)) { // for other keys it calls operators, which can cost anything
-            isCovered = isCovered && arePlain;
+        if (library_.isPlainPolicy(record, keys))
             return {};
-        }
         if (!record || !record->hasDefinition() || Library::isTypeErased(record)) // a pointer to any function
             return unknownCall(
                 {std::format("{}::{}", qualifiedName(cast<CXXMethodDecl>(callee)->getParent(), ctx_), policy.name)},
                 call);
+        if (isInStd(record) && library_.isSystem(record)) { // it calls operators, which can cost anything
+            isCovered = false;
+            return {};
+        }
         std::vector<FunctionDecl const *> called;
         Poly result = objectCost(record, called, call);
-        // a key of another type can be converted, unless both are numbers
-        isCovered = isCovered && (keys.size() == 1 || arePlain) && takesAsIs(called, keys) &&
-                    std::ranges::all_of(
-                        called, [](FunctionDecl const *fd) { return Library::isPlainValue(fd->getReturnType()); });
+        // If there is one function, and its parameters are the keys, then nothing else runs: another function, a
+        // conversion, a copy or a default argument.
+        auto const isKey = [&](ParmVarDecl const *parameter) {
+            QualType const type = parameter->getType();
+            return ctx_.hasSameUnqualifiedType(type.getNonReferenceType(), keys.front().getNonReferenceType()) &&
+                   (type->isReferenceType() || Library::isPlainValue(type));
+        };
+        isCovered = isCovered && keys.size() == 1 && called.size() == 1 && !library_.isSystem(called.front()) &&
+                    called.front()->getNumParams() == (policy.name == "hasher" ? 1 : 2) &&
+                    std::ranges::all_of(called.front()->parameters(), isKey) &&
+                    Library::isPlainValue(called.front()->getReturnType());
         return result;
     }
 
-    // What making a `type` from nothing costs, besides a constant. `isCovered` becomes false if that is not known.
+    // What making a `type` from nothing costs, besides a constant. `isCovered` becomes false if that is not known: it
+    // is if only one constructor can be called without arguments, and that has no parameters.
     Poly defaultCost(QualType type, bool &isCovered) {
         if (Library::isPlainValue(type))
             return {};
+        std::vector<NamedDecl const *> candidates;
         if (auto const *record = type->getAsCXXRecordDecl(); record && record->hasDefinition())
-            for (auto const *constructor : record->getDefinition()->ctors())
-                if (constructor->isDefaultConstructor() && constructor->getNumParams() == 0 &&
-                    !constructor->isDeleted())
-                    return hiddenCallCost(constructor);
+            for (auto const *member :
+                 record->lookup(ctx_.DeclarationNames.getCXXConstructorName(ctx_.getCanonicalType(type))))
+                if (auto const *fd = member->getUnderlyingDecl()->getAsFunction();
+                    fd && fd->getMinRequiredArguments() == 0)
+                    candidates.push_back(member);
+        auto const *constructor = candidates.size() == 1 ? dyn_cast<CXXConstructorDecl>(candidates.front()) : nullptr;
+        if (constructor && constructor->getNumParams() == 0)
+            return hiddenCallCost(constructor);
         isCovered = false;
         return {};
     }

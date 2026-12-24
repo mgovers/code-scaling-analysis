@@ -396,8 +396,8 @@ export class Library {
   public:
     explicit Library(ASTContext const &ctx) : ctx_(ctx) {}
 
-    // whether the body of `fd` belongs to the standard library or another system header
-    bool isSystem(FunctionDecl const *fd) const { return ctx_.getSourceManager().isInSystemHeader(fd->getLocation()); }
+    // whether `decl` belongs to the standard library or another system header
+    bool isSystem(Decl const *decl) const { return ctx_.getSourceManager().isInSystemHeader(decl->getLocation()); }
 
     // Whether a call to `fd` is known to take a constant time, whatever its arguments are. `arguments`: if they are
     // known.
@@ -540,11 +540,13 @@ export class Library {
         return call;
     }
 
-    // Whether calling an object of this class to compare or hash keys is constant if the keys are plain: `std::less<>`,
-    // `std::hash<int>`. A specialization that the user wrote can do anything.
-    bool isPlainPolicy(CXXRecordDecl const *record) const {
-        return record && isInStd(record) && ctx_.getSourceManager().isInSystemHeader(record->getLocation()) &&
-               (isOneOf(record, operatorObjects) || isOneOf(record, {"hash"}));
+    // Whether calling an object of this class to compare or hash `keys` is constant: `std::less<>`, `std::hash<int>`.
+    // With another type of its own, such as `std::less<std::string_view>`, it converts the keys to that first.
+    bool isPlainPolicy(CXXRecordDecl const *record, std::vector<QualType> const &keys) const {
+        auto const isNumberHere = [&](QualType type) { return isNumber(type); };
+        return record && isInStd(record) && (isOneOf(record, operatorObjects) || isOneOf(record, {"hash"})) &&
+               isFromLibrary(record) && std::ranges::all_of(typeArguments(record), isNumberHere) &&
+               std::ranges::all_of(keys, isNumberHere);
     }
 
     // Whether `fd` makes or reads a view, or asks a range for its begin, end or size: a member of a view or of its
@@ -677,6 +679,60 @@ export class Library {
                ctx_.getSourceManager().isInSystemHeader(record->getLocation());
     }
 
+    // Whether this class of namespace std is the library's own, and not a specialization by someone else, which can be
+    // in a system header too: it is written in the same file as the template.
+    bool isFromLibrary(CXXRecordDecl const *record) const {
+        if (!isSystem(record))
+            return false;
+        auto const *instance = dyn_cast<ClassTemplateSpecializationDecl>(record);
+        if (!instance)
+            return true;
+        auto const *pattern = instance->getTemplateInstantiationPattern(); // null for a full specialization
+        // any header can declare them again
+        auto const *written = (pattern ? pattern : record)->getDefinition();
+        auto const *primary = instance->getSpecializedTemplate()->getTemplatedDecl()->getDefinition();
+        auto const &sources = ctx_.getSourceManager();
+        auto const fileOf = [&](Decl const *decl) {
+            return sources.getFileID(sources.getExpansionLoc(decl->getLocation()));
+        };
+        return written && primary && fileOf(written) == fileOf(primary);
+    }
+
+    // Whether the operators that compare such values are those of the language or the standard library: for numbers,
+    // pointers, a fixed number of numbers, and enums that have no operators of their own. For a pair of anything else,
+    // operators can be found next to the types that it is made of.
+    bool isNumber(QualType type) const {
+        auto const isBuiltIn = [](this auto &&self, QualType part) -> bool {
+            part = withoutReference(part);
+            auto const *record = standardClass(part);
+            return part->isFundamentalType() ||
+                   (isOneOf(record, values) && std::ranges::all_of(typeArguments(record), self));
+        };
+        type = withoutReference(type);
+        if (auto const *enumeration = type->getAs<EnumType>())
+            return !canHaveOperators(enumeration->getDecl());
+        return type->isScalarType() || isBuiltIn(type);
+    }
+
+    // Whether a function that compares can apply to this enum: one that has it as a parameter, or any template. Only
+    // functions in the namespace of the enum can be found; those around it are included to stay on the safe side.
+    bool canHaveOperators(EnumDecl const *enumeration) const {
+        auto const applies = [&](NamedDecl const *decl) {
+            auto const *fd = dyn_cast<FunctionDecl>(decl->getUnderlyingDecl());
+            return !fd || !allParameters(fd, [&](QualType type) {
+                return !ctx_.hasSameType(withoutReference(type), ctx_.getCanonicalTagType(enumeration));
+            });
+        };
+        for (DeclContext const *dc = enumeration->getDeclContext(); dc; dc = dc->getParent()) {
+            dc = dc->getEnclosingNamespaceContext();
+            for (auto const op :
+                 {OO_Less, OO_Greater, OO_LessEqual, OO_GreaterEqual, OO_EqualEqual, OO_ExclaimEqual, OO_Spaceship})
+                if (std::ranges::any_of(dc->lookup(ctx_.DeclarationNames.getCXXOperatorName(op)), applies))
+                    return true;
+        }
+        return false;
+    }
+
     // the type that `record` itself declares as `name`, or null
     QualType memberType(CXXRecordDecl const *record, llvm::StringRef name) const {
         for (auto const *member : record->lookup(DeclarationName(&ctx_.Idents.get(name))))
@@ -685,13 +741,31 @@ export class Library {
         return {};
     }
 
+    // Whether copying, moving, assigning and destroying a `type` only copies its bytes. A constructor or assignment
+    // that is a template can be a better match than the one for a copy, so it is not known then which one runs.
+    bool isCheapToCopy(QualType type) const {
+        if (isPlain(type))
+            return true;
+        if (auto const *record = standardClass(type); isOneOf(record, values)) // passes on what its parts are made from
+            return std::ranges::all_of(typeArguments(record), [&](QualType part) { return isCheapToCopy(part); });
+        type = withoutReference(type);
+        auto const *record = type->getAsCXXRecordDecl();
+        auto const isTemplate = [](NamedDecl const *decl) {
+            return isa<FunctionTemplateDecl>(decl->getUnderlyingDecl());
+        };
+        return record && type.isTriviallyCopyableType(ctx_) &&
+               std::ranges::none_of(
+                   record->lookup(ctx_.DeclarationNames.getCXXConstructorName(ctx_.getCanonicalType(type))),
+                   isTemplate) &&
+               std::ranges::none_of(record->lookup(ctx_.DeclarationNames.getCXXOperatorName(OO_Equal)), isTemplate);
+    }
+
     // whether making a `type` from values of the types `given`, and destroying it, is constant: from numbers, or as a
     // copy
     bool isCheapToMakeFrom(QualType type, std::vector<QualType> const &given) const {
         if (isPlain(type))
             return std::ranges::all_of(given, isPlain);
-        return given.size() == 1 && isSame(given[0], type) && !type->isArrayType() &&
-               (withoutReference(type).isTriviallyCopyableType(ctx_) || isCheapValue(standardClass(type)));
+        return given.size() == 1 && isSame(given[0], type) && isCheapToCopy(type);
     }
 
     // the same for an element of a container, which can be a pair that is made from its two parts, or from another pair
