@@ -517,10 +517,13 @@ class Output(Case):
         self.assertIsNone(changes["alike"]["same_change_in"])
         self.assertEqual(changes["caller"]["new_terms"], ["count(callee::v)*m*n"])  # only what makes it worse
         # not one that only looks worse, because it is a new instance
-        old[1], new[1:2] = entry("callee<int>", "O(n)", "linear"), [
+        old[1], new[1:2] = (
             entry("callee<int>", "O(n)", "linear"),
-            entry("callee<long>", "O(count(v)*n)", "quadratic"),
-        ]
+            [
+                entry("callee<int>", "O(n)", "linear"),
+                entry("callee<long>", "O(count(v)*n)", "quadratic"),
+            ],
+        )
         changes = self.changes(old, new)
         self.assertEqual(changes["callee"]["change"], "worse")
         self.assertIsNone(changes["caller"]["same_change_in"])

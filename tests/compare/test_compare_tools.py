@@ -114,7 +114,7 @@ class ToolsTest(unittest.TestCase):
         """How many changes each section has, without the empty ones. The same in the log and in the summary."""
         found = [re.findall(r"^(\w+[^:\n]*): (\d+)$", printed, re.MULTILINE)]
         found.append(re.findall(r"^\| (\w+[^|]*) \| (\d+) \|$", self.summary.read_text(encoding="utf-8"), re.MULTILINE))
-        log, summary = ({SECTIONS[k] : int(n) for t, n in f for k in SECTIONS if t.startswith(k)} for f in found)
+        log, summary = ({SECTIONS[k]: int(n) for t, n in f for k in SECTIONS if t.startswith(k)} for f in found)
         self.assertEqual(list(log), list(SECTIONS.values()))  # in this order
         self.assertEqual(log, summary)
         return {name: count for name, count in log.items() if count}
