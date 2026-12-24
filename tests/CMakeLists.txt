@@ -3,17 +3,16 @@
 # SPDX-License-Identifier: MPL-2.0
 
 include(FetchContent)
+# at least 2.5: older ones include <ciso646>, which gives a warning since C++20
 FetchContent_Declare(
     doctest
-    URL https://github.com/doctest/doctest/archive/refs/tags/v2.4.11.tar.gz
+    URL https://github.com/doctest/doctest/archive/refs/tags/v2.5.3.tar.gz
     URL_HASH
-        SHA256=632ed2c05a7f53fa961381497bf8069093f0d6628c5f26286161fbd32a560186
-    FIND_PACKAGE_ARGS CONFIG
+        SHA256=174ebc4e769928959614789c5b4e9c3d0a0f81a62bb608756b127bfebfb21331
+    EXCLUDE_FROM_ALL
+    FIND_PACKAGE_ARGS 2.5 CONFIG
 )
-# doctest 2.4.11 still declares a CMake minimum version that CMake 4 no longer accepts
-set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 FetchContent_MakeAvailable(doctest)
-unset(CMAKE_POLICY_VERSION_MINIMUM)
 
 add_executable(
     csa_tests

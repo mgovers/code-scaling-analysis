@@ -17,7 +17,9 @@ You need:
 - LLVM and Clang 23 with development files, with `clang++` and `clang-scan-deps` on your `PATH`. On Debian and Ubuntu, these
   are the packages `clang-23 clang-tidy-23 clang-tools-23 llvm-23-dev libclang-23-dev libclang-cpp23-dev`, in
   `/usr/lib/llvm-23/bin`;
-- a recent C++ standard library. The tool is developed with libstdc++ 15; older ones are not tested.
+- a recent C++ standard library. The tool is developed with libstdc++ 15; older ones are not tested;
+- for the tests, [doctest](https://github.com/doctest/doctest). CMake uses an installed one from version 2.5 on, and
+  otherwise downloads it and checks its hash. `-DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER` always downloads it.
 
 ```bash
 uv sync
