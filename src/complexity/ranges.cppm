@@ -14,8 +14,11 @@ module;
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/APSInt.h"
+#include "llvm/Support/CheckedArithmetic.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <initializer_list>
 #include <map>
 #include <optional>
@@ -38,8 +41,9 @@ namespace csa {
 
 // something with a size: the elements of a container (count), or a number (plain)
 export struct Range {
-    SizeKind kind;
-    Expr const *what;
+    SizeKind kind{};
+    Expr const *what{};
+    std::optional<long> fixedCount = {}; // see csa::fixedCount
 };
 
 // what `e` is a copy or implicit conversion of; an object that is constructed explicitly (`IdxRange{3}`) is itself
@@ -358,6 +362,70 @@ export std::optional<long> constantSize(Expr const *e, ASTContext const &ctx) {
     return isCompileTimeConstant(e) ? std::optional<long>(1) : std::nullopt;
 }
 
+// The value of `e`, if that is proven to be the same positive number each time: a constant, or what a function returns
+// that does nothing else than return such a value. Another function than the one that is called can run if it is
+// virtual or weak, or if it is in a template that is not instantiated: a specialization can replace it.
+export std::optional<std::int64_t> fixedNumber(Expr const *e, ASTContext const &ctx, int depth = 0) {
+    e = e->IgnoreParens();
+    if (depth > 32 || e->isTypeDependent() || e->isValueDependent() || !e->getType()->isIntegerType())
+        return std::nullopt;
+    std::optional<std::int64_t> value;
+    // not as a constant expression: `std::is_constant_evaluated()` is false when the code runs
+    if (Expr::EvalResult result; e->EvaluateAsInt(result, ctx)) {
+        auto const &number = result.Val.getInt();
+        value = number.isRepresentableByInt64() ? std::optional(number.getExtValue()) : std::nullopt;
+    } else if (auto const *full = dyn_cast<FullExpr>(e)) {
+        value = fixedNumber(full->getSubExpr(), ctx, depth + 1);
+    } else if (auto const *cast = dyn_cast<CastExpr>(e)) {
+        value = fixedNumber(cast->getSubExpr(), ctx, depth + 1);
+    } else if (auto const *bin = dyn_cast<BinaryOperator>(e); bin && bin->getOpcode() == BO_Mul) {
+        if (auto const lhs = fixedNumber(bin->getLHS(), ctx, depth + 1))
+            if (auto const rhs = fixedNumber(bin->getRHS(), ctx, depth + 1))
+                value = llvm::checkedMul(*lhs, *rhs);
+    } else if (auto const *conditional = dyn_cast<ConditionalOperator>(e)) {
+        if (bool isTrue = false; conditional->getCond()->EvaluateAsBooleanCondition(isTrue, ctx))
+            value = fixedNumber(isTrue ? conditional->getTrueExpr() : conditional->getFalseExpr(), ctx, depth + 1);
+    } else if (auto const *call = dyn_cast<CallExpr>(e)) {
+        auto const *callee = call->getDirectCallee();
+        auto const *method = dyn_cast_or_null<CXXMethodDecl>(callee);
+        FunctionDecl const *def = nullptr;
+        if (!callee || (method && method->isVirtual()) || callee->isWeak() || !callee->hasBody(def) ||
+            def->isDependentContext())
+            return std::nullopt;
+        auto const *body = dyn_cast<CompoundStmt>(def->getBody());
+        auto const *only = body && body->size() == 1 ? dyn_cast<ReturnStmt>(body->body_front()) : nullptr;
+        if (only && only->getRetValue())
+            value = fixedNumber(only->getRetValue(), ctx, depth + 1);
+    }
+    bool const isKept = value && *value > 0 &&
+                        llvm::APSInt::get(*value).getSignificantBits() <=
+                            ctx.getIntWidth(e->getType()) + e->getType()->isUnsignedIntegerType();
+    return isKept ? value : std::nullopt;
+}
+
+// The number of elements of a list that is written out, as in `for (int x : {from, to})`, as a number of iterations
+export std::optional<long> writtenCount(Expr const *e, ASTContext const &ctx) {
+    auto const *list = dyn_cast<CXXStdInitializerListExpr>(e->IgnoreImplicit()->IgnoreParenImpCasts());
+    auto const *array = list ? ctx.getAsConstantArrayType(list->getSubExpr()->getType()) : nullptr;
+    return array ? std::optional(std::max<long>(array->getSExtSize(), 1)) : std::nullopt;
+}
+
+// The same for the range `e`, also if the number is a part of its type. `e` has to be all that is walked: an iterator
+// can go on into the next row of an array of arrays.
+export std::optional<long> fixedCount(Expr const *e, ASTContext const &ctx) {
+    QualType const type = e->getType().getNonReferenceType();
+    if (auto const *array = ctx.getAsConstantArrayType(type))
+        return std::max<long>(array->getSExtSize(), 1);
+    auto const *record = dyn_cast_or_null<ClassTemplateSpecializationDecl>(type->getAsCXXRecordDecl());
+    if (!record || !record->isInStdNamespace() || (record->getName() != "array" && record->getName() != "span"))
+        return writtenCount(e, ctx);
+    auto const &extent = record->getTemplateArgs()[1];
+    // `std::dynamic_extent` is too large
+    bool const isFixed =
+        extent.getKind() == TemplateArgument::Integral && extent.getAsIntegral().isRepresentableByInt64();
+    return isFixed ? std::optional(std::max<long>(extent.getAsIntegral().getExtValue(), 1)) : std::nullopt;
+}
+
 // The size of a bound or an argument, up to a constant offset: an arithmetic expression becomes a polynomial, in which
 // `sizeOf` gives the size of everything that is not arithmetic. What is subtracted makes a value smaller, so a
 // difference is at most what is subtracted from, unless the code shows that it subtracts something negative.
@@ -415,7 +483,7 @@ template <class SizeOf> class ValueSize {
     mutable std::map<VarDecl const *, std::optional<Poly>> initial_;      // for -v, by the initializer of v
 
     Poly computeSize(Expr const *e) const {
-        if (auto const constant = constantSize(e, ctx_))
+        if (auto const constant = constantOf(e))
             return Poly::constant(*constant);
         if (auto const *value = sameValue(e))
             return size(value);
@@ -468,7 +536,12 @@ template <class SizeOf> class ValueSize {
         return sizeOf_(Range{SizeKind::plain, e});
     }
 
-    bool isConstant(Expr const *e) const { return constantSize(e->IgnoreParenImpCasts(), ctx_).has_value(); }
+    std::optional<long> constantOf(Expr const *e) const {
+        auto const constant = constantSize(e, ctx_);
+        return constant ? constant : fixedNumber(e, ctx_);
+    }
+
+    bool isConstant(Expr const *e) const { return constantOf(e->IgnoreParenImpCasts()).has_value(); }
 
     bool isNegativeConstant(Expr const *e) const {
         if (e->isValueDependent())

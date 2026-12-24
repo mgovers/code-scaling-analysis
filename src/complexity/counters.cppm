@@ -74,7 +74,9 @@ std::optional<std::int64_t> constantValue(Expr const *e, ASTContext const &ctx) 
     if (e->isValueDependent())
         return std::nullopt;
     auto const value = e->getIntegerConstantExpr(ctx);
-    return value && value->isRepresentableByInt64() ? std::optional(value->getExtValue()) : std::nullopt;
+    if (!value)
+        return fixedNumber(e, ctx);
+    return value->isRepresentableByInt64() ? std::optional(value->getExtValue()) : std::nullopt;
 }
 
 bool mentions(Stmt const *s, ValueDecl const *variable) {
@@ -682,8 +684,8 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
             auto starts = startsOf(counter, loop, all, ctx);
             if (!starts)
                 continue;
-            if (!rhs->isValueDependent() && rhs->getIntegerConstantExpr(ctx)) {
-                auto const bound = constantValue(rhs, ctx);
+            auto const bound = constantValue(rhs, ctx);
+            if (bound || (!rhs->isValueDependent() && rhs->getIntegerConstantExpr(ctx))) {
                 bool const isBeyond =
                     bound && op == BO_NE && std::ranges::any_of(*starts, [&](Expr const *start) {
                         return constantValue(start, ctx).value_or(1) > *bound; // what is not known is not zero or below
