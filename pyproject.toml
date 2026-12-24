@@ -19,6 +19,7 @@ lint = [
     "gersemi",                           # CMake linter
     "clang-format==23.*",                 # C/C++ formatter
     "reuse[charset-normalizer,chardet]", # license check
+    "ruff",                              # Python linter and formatter
 ]
 build = ["cmake>=4", "ninja"]
 dev = [{ include-group = "lint" }, { include-group = "build" }]
@@ -26,3 +27,23 @@ dev = [{ include-group = "lint" }, { include-group = "build" }]
 [tool.uv]
 package = false
 default-groups = ["dev"]
+
+[tool.ruff]
+line-length = 120
+
+# `requires-python` decides what is outdated, except here: the tests run these with any Python from 3.11 on
+[tool.ruff.per-file-target-version]
+"src/compare/*.py" = "py311"
+"tests/compare/*.py" = "py311"
+
+[tool.ruff.lint]
+# rules that find mistakes and outdated Python. The formatter decides on the layout, and the rest of the style is free
+select = [
+    "B",    # bugbear: likely mistakes
+    "E722", # `except:` without a type
+    "F",    # pyflakes: names that are unused or do not exist
+    "PLE",  # pylint, errors
+    "PLW",  # pylint, warnings
+    "UP",   # outdated Python
+]
+ignore = ["PLW2901"] # a loop may give its variable a new value

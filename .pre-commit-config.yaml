@@ -23,3 +23,15 @@ repos:
         language: system
         pass_filenames: true
         types: [ cmake ]
+      - id: ruff-check
+        name: ruff-check
+        entry: uv run --frozen ruff check --no-cache
+        language: system
+        pass_filenames: true
+        types_or: [ python, pyi ]
+      - id: ruff-format
+        name: ruff-format
+        entry: uv run --frozen ruff format --no-cache
+        language: system
+        pass_filenames: true
+        types_or: [ python, pyi ]

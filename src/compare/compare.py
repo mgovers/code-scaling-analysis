@@ -257,7 +257,7 @@ class Matching:
         if len(old) == len(new):
             old.sort(key=lambda e: e.cost.key())
             new.sort(key=lambda e: e.cost.key())
-            self.pairs += [(a.cost, b, True) for a, b in zip(old, new)]
+            self.pairs += [(a.cost, b, True) for a, b in zip(old, new, strict=True)]
         else:
             self.added += len(new)
             self.lost += len(old)
@@ -336,7 +336,7 @@ def new_gaps(old, entry, config):
         if len(times) > len(old_times):
             gaps[printed + (f" ({len(times)} instead of {len(old_times)})" if old_times else "")] = "new"
         # nobody can say which one is which, but if each has an old one that is as large, this holds for the sorted ones
-        elif any(new > old for new, old in zip(times, old_times)):
+        elif any(new > old for new, old in zip(times, old_times, strict=False)):
             gaps[printed] = "multiplied by more sizes"
     return gaps
 

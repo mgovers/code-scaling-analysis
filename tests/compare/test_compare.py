@@ -646,7 +646,7 @@ class WithTheTool(Case):
             source.write_text(arguments[0], encoding="utf-8")
             arguments = (source,)
         command = [os.environ["CSA"], "--json", "--hide-diagnostics", *arguments, "--", "-std=c++23"]
-        done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        done = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(done.returncode, status, done.stderr)
         return done.stdout
 

@@ -110,7 +110,8 @@ the same function.
 
 ## Code style
 
-The formatters in pre-commit decide on the layout. In addition, prefer the patterns of C++23 over older ones:
+The formatters in pre-commit decide on the layout. For Python, [ruff](pyproject.toml) also looks for mistakes and outdated
+code. For C++, prefer in addition the patterns of C++23 over older ones:
 
 - **Ranges and views** instead of loops with an index or iterators, where that is easier to read.
 - **Concepts** instead of `std::enable_if` or templates without constraints.
