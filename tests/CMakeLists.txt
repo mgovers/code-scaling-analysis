@@ -40,6 +40,15 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake
 )
 
+# no crash on the headers of the standard library
+add_test(
+    NAME csa_complexity_headers
+    COMMAND
+        ${CMAKE_COMMAND} -DCSA=$<TARGET_FILE:csa-complexity>
+        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cli -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_headers.cmake
+)
+
 # untrusted input: compiler flags that run a program or write a file, and the exit status
 add_test(
     NAME csa_complexity_input

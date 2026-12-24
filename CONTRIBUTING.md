@@ -57,7 +57,8 @@ Put temporary files in `tmp/`, which git ignores.
 Every change in behavior needs a test. Changes to the analysis get a case in `tests/cases/<name>/<name>.cpp`; the
 start of `tests/test_cases.cpp` describes the format. The command line is tested in `tests/cli/`, the flag filter in
 `tests/test_flags.cpp`, and the arithmetic in `tests/test_polynomial.cpp`. The comparison of two results is tested in
-`tests/compare/`, with one made-up example per rule.
+`tests/compare/`, with one made-up example per rule. `tests/cli/check_headers.cmake` runs the tool on the
+standard library, and only checks that it does not crash and gives results.
 
 Each test has a time limit, and so has each time that one runs the tool: 300 and 60 seconds, many times what they need.
 
