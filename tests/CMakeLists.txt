@@ -57,5 +57,13 @@ add_test(
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_compare.py
 )
+# comparing two versions of the tool
+add_test(
+    NAME csa_compare_tools
+    COMMAND
+        ${CMAKE_COMMAND} -E env CSA=$<TARGET_FILE:csa-complexity>
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_compare_tools.py
+)
 
 add_subdirectory(cases)
