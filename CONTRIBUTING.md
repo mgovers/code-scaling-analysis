@@ -59,6 +59,8 @@ start of `tests/test_cases.cpp` describes the format. The command line is tested
 `tests/test_flags.cpp`, and the arithmetic in `tests/test_polynomial.cpp`. The comparison of two results is tested in
 `tests/compare/`, with one made-up example per rule.
 
+Each test has a time limit, and so has each time that one runs the tool: 300 and 60 seconds, many times what they need.
+
 - **Work out the expected answer by hand,** from the code in the case, and explain it in a comment if it is not obvious.
   Never copy what the tool prints: that only tests that the tool does what it does.
 - **Write down known gaps** as `// XFAIL:` with the correct answer. A test fails as soon as the tool gives that answer, and

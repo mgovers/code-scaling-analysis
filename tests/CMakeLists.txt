@@ -59,6 +59,10 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_compare.py
 )
 
+# In seconds, for each test above. The slowest takes about 45 s in CI. The scripts also limit each run of the tool.
+get_directory_property(tests TESTS)
+set_tests_properties(${tests} PROPERTIES TIMEOUT 300)
+
 # the cases are code to analyze, in which a warning is no mistake
 set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)
 add_subdirectory(cases)
