@@ -10,6 +10,7 @@ FetchContent_Declare(
     URL_HASH
         SHA256=174ebc4e769928959614789c5b4e9c3d0a0f81a62bb608756b127bfebfb21331
     EXCLUDE_FROM_ALL
+    SYSTEM
     FIND_PACKAGE_ARGS 2.5 CONFIG
 )
 FetchContent_MakeAvailable(doctest)
@@ -22,6 +23,7 @@ add_executable(
     test_cases.cpp
 )
 target_link_libraries(csa_tests PRIVATE csa_analysis doctest::doctest)
+target_compile_options(csa_tests PRIVATE -Wall -Wextra)
 target_compile_definitions(
     csa_tests
     PRIVATE CSA_TEST_CASES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/cases"
@@ -57,4 +59,6 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_compare.py
 )
 
+# the cases are code to analyze, in which a warning is no mistake
+set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)
 add_subdirectory(cases)
