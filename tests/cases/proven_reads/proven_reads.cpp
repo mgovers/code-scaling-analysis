@@ -62,8 +62,7 @@
 //
 // CHECK: ex::changed_element O(count(values)*n)
 // CHECK: ex::call_changed_element O(changed_element::n*count(values))
-// here each row is copied first, with its old size: total(rows) together
-// CHECK: ex::resized_element O(count(row)*count(rows) + total(rows))
+// CHECK: ex::resized_element O(count(row)*count(rows))
 //
 // controls: reads of all kinds, after which the size is still that of the argument
 //

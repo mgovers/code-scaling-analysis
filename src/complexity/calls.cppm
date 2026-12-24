@@ -60,6 +60,8 @@ export class CostEvaluator {
     // The cost of the current function leaves out something that is not constant, as far as is known: the function
     // `what` of a library, or a description in parentheses.
     virtual void leaveOut(std::string what) = 0;
+    // the cost of the current function has the size of a container that `function` of the library copies
+    virtual void addCopy(std::string function) = 0;
 
   protected:
     ~CostEvaluator() = default;
@@ -466,8 +468,7 @@ export class CallAnalyzer {
         if (auto const *construct = dyn_cast<CXXConstructExpr>(s)) {
             std::vector<Expr const *> const args{construct->arg_begin(), construct->arg_end()};
             // a compiler may leave out this copy: then it is not known what is copied
-            bool const isOptional = construct->getConstructor()->isCopyConstructor() &&
-                                    (construct->isElidable() || construct == returnedVariable_);
+            bool const isOptional = construct->getConstructor()->isCopyConstructor() && construct == returnedVariable_;
             return costOf(args) +
                    hiddenCallCost(construct->getConstructor(), isOptional ? std::vector<Expr const *>{} : args);
         }
@@ -653,8 +654,10 @@ export class CallAnalyzer {
     Poly opaqueCallCost(FunctionDecl const *fd, std::vector<Expr const *> const &args, Name name = {}) {
         if (library_.isConstant(fd, args) || isThinConstant(fd, args))
             return {};
-        if (auto copy = containerCopyCost(fd, args))
+        if (auto copy = containerCopyCost(fd, args)) {
+            evaluator_.addCopy(symbols_.nameOfCallee(fd).text);
             return *std::move(copy);
+        }
         if (name.text.empty())
             name = symbols_.nameOfCallee(fd);
         if (!definition(fd) || !library_.isSystem(fd))
@@ -686,7 +689,7 @@ export class CallAnalyzer {
     // else, or if there is no name for the size of what is copied.
     std::optional<Poly> containerCopyCost(FunctionDecl const *fd, std::vector<Expr const *> const &args) {
         auto const *method = dyn_cast<CXXMethodDecl>(fd);
-        if (!method || !library_.isSystem(fd) || args.empty())
+        if (!method || args.empty())
             return std::nullopt;
         QualType const type = ctx_.getCanonicalTagType(method->getParent());
         int const levels = library_.copiedLevels(type);
@@ -695,16 +698,16 @@ export class CallAnalyzer {
         if (auto const *constructor = dyn_cast<CXXConstructorDecl>(method))
             return constructor->isCopyConstructor() ? copiedSize(args.front(), type, levels) : std::nullopt;
         if (method->isCopyAssignmentOperator()) // it also destroys what was there
-            return levels == 1 && isDestroyedInOneStep(type) ? copiedSize(args.back(), type, levels) : std::nullopt;
-        bool const isAdded = method->getIdentifier() && Library::isGrowing(type) && levels == 2 && args.size() == 1 &&
-                             (method->getName() == "push_back" || method->getName() == "push_front" ||
-                              method->getName() == "emplace_back" || method->getName() == "emplace_front");
-        if (!isAdded)
-            return std::nullopt;
+            return isDestroyedInOneStep(type) ? copiedSize(args.back(), type, levels) : std::nullopt;
         // If the outer container has to grow, it moves the others. That is one step for each of these.
         QualType const element = elementType(type, ctx_);
+        bool const isAdded =
+            method->getIdentifier() && (method->getName() == "push_back" || method->getName() == "push_front" ||
+                                        method->getName() == "emplace_back" || method->getName() == "emplace_front");
+        if (!isAdded || !isDestroyedInOneStep(element))
+            return std::nullopt;
         QualType const given = method->getParamDecl(0)->getType();
-        if (!ctx_.hasSameUnqualifiedType(given.getNonReferenceType(), element) || !isDestroyedInOneStep(element))
+        if (!ctx_.hasSameUnqualifiedType(given.getNonReferenceType(), element)) // it is made from something else
             return std::nullopt;
         bool const isMoved = given->isRValueReferenceType() && !given.getNonReferenceType().isConstQualified();
         return isMoved ? Poly{} : copiedSize(args.front(), element, 1);
@@ -729,17 +732,26 @@ export class CallAnalyzer {
         if (isConverted)
             return std::nullopt;
         auto const *root = rootVariable(source);
-        if (root && root->isImplicit() && root->getIdentifier()) // the iterator in `for (auto row : rows)`
-            return levels == 1 ? loops_.sizeOfElement() : std::nullopt;
         Name name = symbols_.name(source);
-        if ((root && !root->getIdentifier()) || name.text.empty() || name.text.contains(' '))
+        // the iterator in `for (auto row : rows)` is implicit
+        if ((root && (root->isImplicit() || !root->getIdentifier())) || name.text.contains(' '))
             return std::nullopt;
         auto size = loops_.sizeOf(Range{SizeKind::count, source}, LoopNest::PartRule::element);
-        if (size.partitionOf && !source->getType().isConstQualified()) // it can be swapped with the same large one
-            return std::nullopt;                                       // each time: then the parts are not a total
+        if (size.partitionOf) // what the copies of all elements add up to is not known, see hasPart
+            return std::nullopt;
         if (levels == 2)
-            size.value += Poly::symbol(Symbol{SizeKind::total, std::move(name), size.partitionOf});
+            size.value += Poly::symbol(Symbol{SizeKind::total, std::move(name)});
         return std::move(size.value);
+    }
+
+    // Whether `cost` depends on the size of an element of an enclosing loop. The elements add up to all that is in the
+    // range, but a copy of each does not have to: the loop can swap each in turn with the same large one.
+    static bool hasPart(Poly const &cost) {
+        return std::ranges::any_of(cost.terms, [](auto const &term) {
+            return std::ranges::any_of(term.first, [](auto const &factor) {
+                return factor.first.openOver() || factor.first.withoutLogarithm().kind() == SizeKind::max;
+            });
+        });
     }
 
     // The cost of a function that is called without a call in the code that says what the sizes in its cost are, such
@@ -1213,6 +1225,9 @@ export class CallAnalyzer {
         bool callsCode = false;
         std::vector<std::vector<FunctionDecl const *>> called;
         for (auto const *a : arguments(call)) {
+            // the algorithm may pass it on by value, any number of times
+            if (isCallable(a->getType()) && !a->getType().getNonReferenceType().isTriviallyCopyableType(ctx_))
+                evaluator_.leaveOut("(copies of a function object)");
             std::vector<FunctionDecl const *> functions;
             auto const *lambda = dyn_cast<LambdaExpr>(a->IgnoreParenImpCasts());
             if (!lambda) {
@@ -1304,7 +1319,11 @@ export class CallAnalyzer {
         Bindings bindings;
         bindArguments(bindings.arguments, summary, def, call);
         bindClosures(bindings, call);
-        return inCallerTerms(summary.cost, def, bindings);
+        Poly cost = inCallerTerms(summary.cost, def, bindings);
+        if (!summary.copies.empty() && hasPart(cost))
+            for (auto const &function : summary.copies)
+                evaluator_.leaveOut(function);
+        return cost;
     }
 
     // By parameter. There can be more than one for the parameters of a function that made several closures.

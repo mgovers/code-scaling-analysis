@@ -57,6 +57,7 @@ export class CostAnalyzer final : private CostEvaluator {
         FunctionDecl const *function;
         bool recursive = false; // whether a call to a recursive function was found so far
         std::set<std::string> notCounted = {};
+        std::set<std::string> copies = {}; // see FunctionSummary
         // how often its code is repeated by jumping back; these loops can be anywhere, so they count for all of it
         Poly jumps = Poly::constant(1);
     };
@@ -64,6 +65,7 @@ export class CostAnalyzer final : private CostEvaluator {
 
     FunctionDecl const *currentFunction() const override { return visits_.back().function; }
     void leaveOut(std::string what) override { visits_.back().notCounted.insert(std::move(what)); }
+    void addCopy(std::string function) override { visits_.back().copies.insert(std::move(function)); }
 
     FunctionSummary const &summary(FunctionDecl const *fd) override {
         auto const [it, isNew] = summaries_.try_emplace(fd->getCanonicalDecl());
@@ -90,11 +92,13 @@ export class CostAnalyzer final : private CostEvaluator {
             result.cost = cost * visits_.back().jumps;
             result.recursive = visits_.back().recursive;
             result.notCounted = std::move(visits_.back().notCounted);
+            result.copies = std::move(visits_.back().copies);
             visits_.pop_back();
         }
         if (!visits_.empty()) {
             visits_.back().recursive = visits_.back().recursive || result.recursive;
             visits_.back().notCounted.insert_range(result.notCounted);
+            visits_.back().copies.insert_range(result.copies);
         }
         return result;
     }

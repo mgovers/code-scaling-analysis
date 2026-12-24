@@ -39,10 +39,10 @@
 //
 // Copies are not constant either, but their size is known.
 // CHECK: ex::copies O(count(v)) complete
-// CHECK: ex::copies_strings O(count(v) + total(v)) complete
 // CHECK: ex::calls_copies O(count(v)) complete
 //
 // These look alike, but are not constant: for each there is a size that the result does not show.
+// CHECK: ex::copies_strings O(count(v)) incomplete
 // CHECK: ex::resizes O(1) incomplete
 // CHECK: ex::compares O(1) incomplete
 // CHECK: ex::steps_list O(1) incomplete

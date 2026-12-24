@@ -5,9 +5,7 @@
 // What an algorithm calls with an element makes its own copy of it if the parameter is not a reference. There is no
 // expression for that in the code, but it costs the same as in a call that is written out.
 //
-// that copies each text once, which has a size; for the others the copy is only listed
-// CHECK: ex::written_out O(count(v) + total(v)) complete
-//
+// CHECK: ex::written_out O(count(v)) incomplete
 // CHECK: ex::by_lambda O(count(v)) incomplete
 // CHECK: ex::by_generic_lambda O(count(v)) incomplete
 // CHECK: ex::by_variable O(count(v)) incomplete

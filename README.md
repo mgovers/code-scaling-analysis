@@ -99,11 +99,12 @@ checked. These are choices:
 
 - Allocating memory, taking a lock and adding to the end of a vector count as constant.
 - Copying a vector, string, deque, list, map or set costs its number of elements, and one in another one also the
-  elements in those, like a loop over them. That is only so if all code that runs is from the library, and copying an
-  element is constant. Any other copy is left out and listed: of elements of an unknown class, with an own allocator, of a
-  class that has a container as a member, of the element of a loop if it is not constant and can be swapped with another
-  one, or of a container with a hash, of which the table can be much larger than what is in it. So is destroying a
-  container, unless that is constant. A copy that the compiler leaves out, and a move, cost nothing.
+  elements in those. That is only so if all code that runs is from the library, and copying an element is constant. Any
+  other copy is left out and listed: of elements of an unknown class, with an own allocator, of a class that has a
+  container as a member, or of a container with a hash, of which the table can be much larger than what is in it. So is a
+  copy of the element that a loop is at, because the loop can swap each in turn with a large one. A copy that the compiler
+  leaves out, and a move, cost nothing. Destroying a container is listed too, unless that is constant.
+- The size of a container that is copied has its name, also if the function makes it larger before.
 - Destroying a parameter that is passed by value belongs to the caller, and is not in the cost of the function itself.
 - The start of a loop is taken as not negative, unless the function shows that it can be.
 - The size of a loop is what it is at the start. If the loop itself visibly makes it larger, the loop is `iter@N`. So is

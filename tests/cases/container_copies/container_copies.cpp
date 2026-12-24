@@ -19,20 +19,38 @@
 // CHECK: ex::gets_in_loop O(count(values)*n) complete
 // CHECK: ex::pushes_in_loop O(count(row)*n) complete
 // CHECK: ex::emplaces_in_loop O(count(row)*n) complete
+// CHECK: ex::pushes_to_front O(count(row)*n) complete
+// CHECK: ex::emplaces_to_front O(count(row)*n) complete
 //
-// each row once
+// Each row in a loop, which is not counted: the loop can swap each row in turn with the same large one, and then the
+// copies have more in them than all rows together. That also goes for a copy in a function that is called, although its
+// size is filled in there.
 //
-// CHECK: ex::copies_rows O(count(rows) + total(rows)) complete
-// CHECK: ex::takes_rows_by_value O(count(rows) + total(rows)) complete
+// CHECK: ex::copies_rows O(count(rows)) incomplete
+// CHECK: ex::takes_rows_by_value O(count(rows)) incomplete
+// CHECK: ex::copies_tables O(count(tables)) incomplete
+// CHECK: ex::copies_swapped_rows O(count(rows)) incomplete
+// CHECK: ex::copies_swapped_row_in_call O(count(rows) + total(rows)) incomplete
+// CHECK: ex::copies_swapped_row_two_calls_down O(count(rows) + total(rows)) incomplete
+// CHECK: ex::copies_swapped_row_in_row O(max(rows)*total(rows) + count(rows) + total(rows)) incomplete
+// a gap: nothing is swapped here
+//
+// XFAIL: ex::copies_rows O(count(rows) + total(rows)) complete
+//
+// Another row than that of the loop has a size of its own, and is copied each time.
+//
+// CHECK: ex::copies_first_row O(count(rows)*count(rows[...])) complete
+//
+// An algorithm can copy the function that it is given, with all that is in it: `sort` does that for each part.
+//
+// CHECK: ex::sorts_by_captured O(count(keys) + count(v)*log(count(v))) incomplete
+// CHECK: ex::sorts_by_moved O(count(v)*log(count(v))) incomplete
+// CHECK: ex::sorts_by_reference O(count(v)*log(count(v))) complete
 //
 // all rows at once, which costs the same. Destroying the copy is not counted: it takes a step for each row.
 //
 // CHECK: ex::copies_nested O(count(rows) + total(rows)) incomplete
 // CHECK: ex::copies_texts O(count(texts) + total(texts)) incomplete
-//
-// the same for each table: all tables, all of their rows, and all that is in those
-//
-// CHECK: ex::copies_tables O(count(tables) + total(table) + total(tables)) incomplete
 //
 // a constant cannot be moved from: this copies it, also if the function takes a `const &&`
 //
@@ -58,11 +76,6 @@
 //
 // CHECK: ex::returns_one_of_two O(count(a) + count(b)) complete
 //
-// each row in turn is swapped with `large` when it is copied: that is not total(rows). An element that is not constant
-// is only listed.
-//
-// CHECK: ex::copies_swapped_rows O(count(rows)) incomplete
-//
 // Not proven, so only listed: code of the user can run for each element or allocation, or there is more to do than to
 // go through the elements. A table of hashes can be much larger than what is in it, and assigning to a list or to rows
 // destroys what was in it.
@@ -76,15 +89,27 @@
 // CHECK: ex::copies_hashes O(1) incomplete
 // CHECK: ex::assigns_list O(1) incomplete
 // CHECK: ex::assigns_rows O(1) incomplete
+// CHECK: ex::pushes_list O(1) incomplete
+// CHECK: ex::emplaces_number O(1) incomplete
+// CHECK: ex::copies_table O(1) incomplete
+// CHECK: ex::copies_by_template O(1) incomplete
+// CHECK: ex::copies_specialized_vectors O(1) incomplete
 // CHECK: ex::specialized_vector O(unknown(std::vector::vector)) incomplete
 //
-// an object that is converted to a container has another size than the container
+// an object that is converted to a container has another size than the container, and so can one of a derived class; a
+// temporary has no name
 //
 // CHECK: ex::converts O(1) incomplete
+// CHECK: ex::copies_base O(1) incomplete
+// CHECK: ex::copies_temporary O(1) incomplete
 //
 // known gaps, which are only listed too: a class with a container in it, one of two containers, a container in a map,
 // and a parameter by value of a function that an algorithm calls
 //
+// CHECK: ex::copies_class O(1) incomplete
+// CHECK: ex::copies_closure O(count(v)) incomplete
+// CHECK: ex::copies_either O(1) incomplete
+// CHECK: ex::copies_map O(1) incomplete
 // XFAIL: ex::copies_class O(count(results.values))
 // XFAIL: ex::copies_either O(count(a) + count(b))
 // XFAIL: ex::copies_map O(count(m) + total(m))
@@ -97,6 +122,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <deque>
 #include <list>
 #include <map>
 #include <memory>
@@ -117,6 +143,11 @@ struct Counted {
     int value;
 };
 struct Special {
+    int value;
+};
+struct ByTemplate {
+    ByTemplate(ByTemplate &) = default;
+    template <class T> ByTemplate(T const &other);
     int value;
 };
 template <class T> struct Allocator {
@@ -180,6 +211,16 @@ void emplaces_in_loop(Rows &rows, Row const &row, int n) {
         rows.emplace_back(row);
     }
 }
+void pushes_to_front(std::deque<Row> &rows, Row const &row, int n) {
+    for (int i = 0; i < n; ++i) {
+        rows.push_front(row);
+    }
+}
+void emplaces_to_front(std::list<Row> &rows, Row const &row, int n) {
+    for (int i = 0; i < n; ++i) {
+        rows.emplace_front(row);
+    }
+}
 
 void copies_rows(Rows const &rows) {
     for (auto const &row : rows) {
@@ -192,6 +233,44 @@ void copies_swapped_rows(Rows &rows, Row &large) {
         Row copy = row;
         row.swap(large);
     }
+}
+void copies_swapped_row_in_call(Rows &rows, Row &large) {
+    for (auto &row : rows) {
+        row.swap(large);
+        constructs(row);
+        row.swap(large);
+    }
+}
+void constructs_there(Row const &v) { constructs(v); }
+void copies_swapped_row_two_calls_down(Rows &rows, Row &large) {
+    for (auto &row : rows) {
+        row.swap(large);
+        constructs_there(row);
+        row.swap(large);
+    }
+}
+void copies_swapped_row_in_row(Rows &rows, Row &large) {
+    for (auto &row : rows) {
+        for (int x : row) {
+            row.swap(large);
+            constructs(row);
+            row.swap(large);
+        }
+    }
+}
+void copies_first_row(Rows const &rows) {
+    for (auto const &row : rows) {
+        Row copy = rows[0];
+    }
+}
+void sorts_by_captured(Row &v, Row const &keys) {
+    std::sort(v.begin(), v.end(), [keys](int a, int b) { return keys[a] < keys[b]; });
+}
+void sorts_by_moved(Row &v, Row keys) {
+    std::sort(v.begin(), v.end(), [keys = std::move(keys)](int a, int b) { return keys[a] < keys[b]; });
+}
+void sorts_by_reference(Row &v, Row const &keys) {
+    std::sort(v.begin(), v.end(), [&keys](int a, int b) { return keys[a] < keys[b]; });
 }
 void takes_rows_by_value(Rows const &rows) {
     for (auto row : rows) {
@@ -248,14 +327,26 @@ void specialized_order(std::set<Counted *> const &v) { auto copy = v; }
 void copies_hashes(std::unordered_set<int> const &v) { auto copy = v; }
 void assigns_list(std::list<int> &v, std::list<int> const &w) { v = w; }
 void assigns_rows(Rows &v, Rows const &w) { v = w; }
+void pushes_list(std::vector<std::list<int>> &v, std::list<int> const &row) { v.push_back(row); }
+void emplaces_number(Rows &v, int n) { v.emplace_back(n + 1); }
+void copies_table(std::vector<Rows> const &tables) { auto copy = tables; }
+void copies_by_template(std::vector<ByTemplate> const &v) { auto copy = v; }
+void copies_specialized_vectors(std::vector<std::vector<Special>> const &v) { auto copy = v; }
 void specialized_vector(std::vector<Special> const &v) { auto copy = v; }
 struct Key {
     Row const &table;
     operator Row const &() const { return table; }
 };
 void converts(Key const &key) { Row copy = key; }
+struct Derived : Row {};
+void copies_base(Derived const &v) { Row copy = v; }
+void copies_temporary(int n) { Row copy = static_cast<Row const &>(Row(n)); }
 
 void copies_class(Results const &results) { Results copy = results; }
+void copies_closure(Row const &v) {
+    auto size = [v] { return v.size(); };
+    auto copy = size;
+}
 void copies_either(Row const &a, Row const &b, bool first) { Row copy = first ? a : b; }
 void copies_map(std::map<int, Row> const &m) { auto copy = m; }
 auto counts_by_value(Rows const &rows) {

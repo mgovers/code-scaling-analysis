@@ -467,7 +467,6 @@ export class Library {
         if (!isOneOf(record, copiedByElement) || !isFromLibrary(record))
             return 0;
         bool const isMap = record->getName().contains("map");
-        bool const isTree = isMap || record->getName().contains("set"); // which may compare the keys
         bool const arePoliciesKnown =
             std::ranges::all_of(typeArguments(record) | std::views::drop(isMap ? 2 : 1), [&](QualType argument) {
                 auto const *policy = standardClass(argument);
@@ -478,9 +477,13 @@ export class Library {
         QualType const element = elementType(type, ctx_);
         if (!arePoliciesKnown || element.isNull())
             return 0;
-        if (isCheapElement(element, isTree))
+        // A trivial copy may not be the one for a constant: `S(S &) = default` next to a template for the others
+        auto const *copied = element->getAsCXXRecordDecl();
+        bool const isTrivial = !copied || (copied->hasDefinition() && copied->hasCopyConstructorWithConstParam() &&
+                                           copied->hasCopyAssignmentWithConstParam());
+        if (isPlain(element) || (isTrivial && isCheapElement(element, false)))
             return 1;
-        int const levels = isTree ? 0 : copiedLevels(element);
+        int const levels = copiedLevels(element);
         return levels == 0 ? 0 : levels + 1;
     }
 
