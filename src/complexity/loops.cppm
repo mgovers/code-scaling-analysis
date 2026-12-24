@@ -105,7 +105,8 @@ export class LoopNest {
         // an object is itself, also if it looks like an iterator because its type is not known yet
         auto const *ref = dyn_cast<DeclRefExpr>(looped);
         bool const isObject = ref && !ref->getDecl()->getType()->isReferenceType();
-        Range const range = isObject ? Range{SizeKind::count, looped} : describeRange(looped);
+        Range range = isObject ? Range{SizeKind::count, looped} : describeRange(looped);
+        range.fixedCount = fixedCount(f->getRangeInit(), ctx_);
         Size size =
             addsTo(range.what, f->getBody(), symbols_) ? Size{placeholder(f)} : sizeOf(range, PartRule::mentioned);
         Name name = symbols_.name(range.what);
@@ -214,6 +215,8 @@ export class LoopNest {
                 root && (via ? root == via : root == enclosing_[*outer].variable) &&
                 mayChange(Symbol{range.kind, name}, root, enclosing_[*outer].body))
                 outer.reset();
+        if (range.fixedCount) // it is still a part: what is in its elements adds up to the total
+            return {Poly::constant(*range.fixedCount), outer ? std::optional(enclosing_[*outer].id) : std::nullopt};
         if (outer)
             return {Poly::symbol(part(*outer, partName(range.what, *outer, via))), enclosing_[*outer].id};
         if (rule == PartRule::mentioned)

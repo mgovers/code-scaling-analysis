@@ -1106,6 +1106,33 @@ export class CallAnalyzer {
         return evaluator_.repeated(loop, {}) + (isSearch ? Poly{} : given);
     }
 
+    // `v` in `f(v.begin(), v.end())`, if both are known to be about the same object and no other argument can be where
+    // the algorithm ends, as in `rotate(v.begin(), v.end(), last)`. Otherwise `walked`.
+    Expr const *wholeRange(Expr const *call, Expr const *walked) const {
+        auto const args = arguments(call);
+        if (args.size() < 2 || walked != args.front())
+            return walked;
+        Expr const *first = withoutCopies(args[0]);
+        Expr const *last = withoutCopies(args[1]);
+        auto const *begin = subjectOf(first, {"begin", "cbegin"});
+        auto const *end = subjectOf(last, {"end", "cend"});
+        auto const isStandard = [](Expr const *e) {
+            auto const *fd = resolveCallee(e);
+            return fd && isInStd(fd);
+        };
+        if (!begin || !end || !isStandard(first) || !isStandard(last) || begin->HasSideEffects(ctx_) ||
+            std::ranges::any_of(args | std::views::drop(2), [&](Expr const *arg) {
+                return ctx_.hasSameUnqualifiedType(arg->getType(), args[0]->getType());
+            }))
+            return walked;
+        auto const profile = [&](Expr const *e) {
+            llvm::FoldingSetNodeID id;
+            e->IgnoreParenImpCasts()->Profile(id, ctx_, true);
+            return id;
+        };
+        return profile(begin) == profile(end) ? begin->IgnoreParenImpCasts() : walked;
+    }
+
     // an algorithm is a loop over its range, with the bodies of the lambdas that are passed to it inside
     Poly algorithmCost(Expr const *call, Expr const *piped) {
         // or else the object of a member function (`text.find(c)`), or the first argument that is not a lambda
@@ -1149,7 +1176,9 @@ export class CallAnalyzer {
         };
         if (!walked) // no argument tells which range it is
             return repeated(loops_.describeAlgorithm(call));
-        Range const range = describeRange(walked);
+        Range range = describeRange(walked);
+        if (resolveCallee(call)) // or else it may do something else with the range
+            range.fixedCount = fixedCount(piped ? piped : wholeRange(call, walked), ctx_);
         if (!nlognCalls.contains(calleeName(call)))
             return repeated(loops_.describeAlgorithm(call, range, Poly::constant(1), element));
         Poly const comparisons = logarithm(loops_.sizeOf(range, LoopNest::PartRule::element).value);
@@ -1485,7 +1514,8 @@ export class CallAnalyzer {
                 arg, ctx_, [&](Range const &range) { return sizeOf(range).value; }, loops_.signs(),
                 loops_.signs().isNegated(symbols_.declaration(*size.variable())));
 
-        if (isParameter && size.kind() == SizeKind::count && isa<StringLiteral>(withoutConversions(arg)))
+        if (isParameter && size.kind() == SizeKind::count &&
+            (isa<StringLiteral>(withoutConversions(arg)) || writtenCount(arg, ctx_)))
             return Poly::constant(1); // written in the code
         Range const range = describeRange(arg);
         Name const argument = symbols_.name(range.what);

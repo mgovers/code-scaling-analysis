@@ -5,8 +5,11 @@
 // A member function that is named after an algorithm walks its object, and not its argument.
 //
 // CHECK: ex::find_char O(count(text))
-// CHECK: ex::fill_all O(count(a))
 // CHECK: ex::remove_value O(count(values))
+//
+// an array of 1000 elements, which is in its type
+//
+// CHECK: ex::fill_all O(1)
 //
 // once for every element of another container: a product, also when the argument is that element
 //
