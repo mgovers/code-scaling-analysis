@@ -77,7 +77,7 @@ the end of this section.
   down, multiply or divide their variable, follow a list, or repeat a search have no size yet.
 - **Library functions that are left out.** The bodies of functions in system headers, such as the standard library, are
   not analyzed. Some algorithms are modelled, and a list in `src/complexity/library.cppm` has the functions that are
-  known to be constant. Any other one, such as copying a vector, is left out of the cost, and listed separately. So are
+  known to be constant. Any other one, such as resizing a vector, is left out of the cost, and listed separately. So are
   operations that depend on the parameters of a template that is not instantiated, and expressions with compile errors.
   The exception are views, `std::ranges::empty` and the like: what these cost depends on the range and on the function
   that they are given, so their bodies are followed. If all in there is constant, so is the call. If not, it is left out.
@@ -98,6 +98,12 @@ A result that is not incomplete is meant as an upper bound on how the cost grows
 checked. These are choices:
 
 - Allocating memory, taking a lock and adding to the end of a vector count as constant.
+- Copying a vector, string, deque, list, map or set costs its number of elements, and one in another one also the
+  elements in those, like a loop over them. That is only so if all code that runs is from the library, and copying an
+  element is constant. Any other copy is left out and listed: of elements of an unknown class, with an own allocator, of a
+  class that has a container as a member, of the element of a loop if it is not constant and can be swapped with another
+  one, or of a container with a hash, of which the table can be much larger than what is in it. So is destroying a
+  container, unless that is constant. A copy that the compiler leaves out, and a move, cost nothing.
 - Destroying a parameter that is passed by value belongs to the caller, and is not in the cost of the function itself.
 - The start of a loop is taken as not negative, unless the function shows that it can be.
 - The size of a loop is what it is at the start. If the loop itself visibly makes it larger, the loop is `iter@N`. So is
@@ -267,7 +273,7 @@ says so, and also if one is gone. The start of `compare.py` has the exact rule.
 
 "Nothing worse" does not mean "not slower". These changes do not raise an alarm:
 
-- more of a cost that was not counted before, such as a second copy of a vector, also if it is in a loop;
+- more of a cost that was not counted before, such as resizing a second vector, also if it is in a loop;
 - a lambda of unknown cost that is replaced by another one: a lambda has no name, and what it costs is not in the
   result. The same goes for a loop of unknown size, and for a call of a function without a readable name
   (`unknown(call@N)`);

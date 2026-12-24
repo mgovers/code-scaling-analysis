@@ -228,6 +228,14 @@ export class LoopNest {
         return {Poly::symbol(Symbol{range.kind, std::move(name)})};
     }
 
+    // the size of the element that the innermost loop is at, if that is a range-for
+    std::optional<Poly> sizeOfElement() const {
+        auto const *variable = enclosing_.empty() ? nullptr : dyn_cast_or_null<VarDecl>(enclosing_.back().variable);
+        if (!variable || !variable->isCXXForRangeDecl() || !enclosing_.back().range)
+            return std::nullopt;
+        return Poly::symbol(part(enclosing_.size() - 1, *enclosing_.back().range));
+    }
+
     // A size in the cost of a function that is called here. A part that is open over whatever loop the function is
     // called in, is open over the innermost loop here. If that comes back to its elements, as a sort does, the parts do
     // not add up to the total: each time it is at most the largest part.
