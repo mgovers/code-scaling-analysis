@@ -14,6 +14,14 @@ enum class Id { first, second };
 inline int size = 10;
 } // namespace other
 
+namespace std {
+extern "C++" {
+template <class T> struct in_a_block {
+    T get() const { return T{}; }
+};
+}
+} // namespace std
+
 template <> struct std::hash<other::Id> {
     std::size_t operator()(other::Id id) const noexcept {
         std::size_t result = static_cast<std::size_t>(id);

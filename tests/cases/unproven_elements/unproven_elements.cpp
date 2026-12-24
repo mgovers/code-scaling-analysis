@@ -16,6 +16,18 @@
 //
 // CHECK: ex::assigns_greedy O(log(count(m))) incomplete
 //
+// This one is assigned with a function of its base, which takes it when it is not constant.
+//
+// CHECK: ex::assigns_from_base O(log(count(m))) incomplete
+//
+// A copy that goes through a table: of a value, of a part of a pair, and of a key
+//
+// CHECK: ex::adds_costly O(log(count(m))) incomplete
+// CHECK: ex::adds_costly_pair O(log(count(m))) incomplete
+// CHECK: ex::inserts_costly O(log(count(m))) incomplete
+// CHECK: ex::costly_key O(log(count(m))) incomplete
+// CHECK: ex::tries_costly_key O(log(count(m))) incomplete
+//
 // controls: without templates, it is a copy
 //
 // CHECK: ex::adds_plain O(log(count(m))) complete
@@ -38,11 +50,18 @@
 // An allocator of the user can do anything when an element is added or removed.
 //
 // CHECK: ex::own_allocator O(log(count(m))) incomplete
+// CHECK: ex::any_resource O(log(count(s))) incomplete
+//
+// control: only reading does not use it
+//
+// CHECK: ex::reads_any_resource O(log(count(s))) complete
 
 #include <cstddef>
 #include <functional>
 #include <map>
 #include <memory>
+#include <memory_resource>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -71,6 +90,26 @@ struct GreedyAssignment {
         value = total();
         return *this;
     }
+};
+struct Derived;
+struct Base {
+    int value = 0;
+    Base() = default;
+    Base(Base const &) = default;
+    Base &operator=(Base const &) = default;
+    void operator=(Derived &);
+};
+struct Derived : Base {
+    using Base::operator=;
+};
+void Base::operator=(Derived &) { value = total(); }
+struct Costly {
+    Costly() = default;
+    Costly(Costly const &other) : value{other.value + total()} {}
+    int value = 0;
+};
+struct ByValue {
+    bool operator()(Costly const &a, Costly const &b) const { return a.value < b.value; }
 };
 struct Plain {
     int value;
@@ -112,6 +151,14 @@ void adds_greedy_pair(std::map<int, Greedy> &m, std::pair<int, Greedy> &both) { 
 void assigns_greedy(std::map<int, GreedyAssignment> &m, int key, GreedyAssignment &value) {
     m.insert_or_assign(key, value);
 }
+void assigns_from_base(std::map<int, Derived> &m, int key, Derived &value) { m.insert_or_assign(key, value); }
+void adds_costly(std::map<int, Costly> &m, int key, Costly const &value) { m.emplace(key, value); }
+void adds_costly_pair(std::map<int, std::pair<int, Costly>> &m, int key, std::pair<int, Costly> const &both) {
+    m.emplace(key, both);
+}
+void inserts_costly(std::map<int, Costly> &m, std::pair<int const, Costly> const &both) { m.insert(both); }
+int costly_key(std::map<Costly, int, ByValue> &m, Costly const &key) { return m[key]; }
+void tries_costly_key(std::map<Costly, int, ByValue> &m, Costly const &key) { m.try_emplace(key, 1); }
 void adds_plain(std::map<int, Plain> &m, int key, Plain &value) { m.emplace(key, value); }
 void adds_plain_pair(std::map<int, Plain> &m, std::pair<int, Plain> &both) { m.emplace(both); }
 void assigns_plain(std::map<int, Plain> &m, int key, Plain &value) { m.insert_or_assign(key, value); }
@@ -121,5 +168,7 @@ int makes_with_default(std::map<int, WithDefault> &m, int key) { return m[key].v
 int makes_plain(std::map<int, WithConstructors> &m, int key) { return m[key].value; }
 
 using OwnMap = std::map<int, int, std::less<>, Allocator<std::pair<int const, int>>>;
+void any_resource(std::pmr::set<int> &s, int key) { s.insert(key); }
+bool reads_any_resource(std::pmr::set<int> const &s, int key) { return s.contains(key); }
 void own_allocator(OwnMap &m, int key) { m.emplace(key, 1); }
 } // namespace ex

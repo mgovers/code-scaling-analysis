@@ -31,6 +31,12 @@
 // CHECK: ex::enum_template O(log(count(s))) incomplete
 // CHECK: ex::enum_friend O(log(count(s))) incomplete
 //
+// each of the other operators by itself
+//
+// CHECK: ex::enum_only_equal O(1) incomplete
+// CHECK: ex::enum_only_greater O(log(count(s))) incomplete
+// CHECK: ex::enum_only_three_way O(log(count(s))) incomplete
+//
 // a comparator that inherits its function from `std::less`, which calls the operator
 //
 // CHECK: ex::enum_inherited O(log(count(s))) incomplete
@@ -44,6 +50,10 @@
 //
 // CHECK: ex::system_hash O(1) incomplete
 //
+// A class that a header adds to namespace std, in an `extern "C++"` block: not a container, and not known.
+//
+// CHECK: ex::in_a_block O(1) incomplete
+//
 // The container passes two keys, so the third argument is the default one, which calls `total()`.
 //
 // CHECK: ex::default_argument O(log(count(s))) incomplete
@@ -53,7 +63,28 @@
 //
 // CHECK: ex::other_overload O(log(count(s))) incomplete
 //
-// control: one function that takes the keys as they are
+// Some functions of a map get the comparator as a copy, in every call. This one has a table, which is copied too.
+//
+// CHECK: ex::copied_comparator O(log(count(m))) incomplete
+// CHECK: ex::copied_each_time O(count(keys)*log(count(m))) incomplete
+//
+// For a constant comparator, a conversion to a function pointer is called, because `operator()` is not constant.
+//
+// CHECK: ex::converted_comparator O(log(count(s))) incomplete
+//
+// The tree uses `!less(a, b)`, and the result has an operator for that.
+//
+// CHECK: ex::enum_result O(log(count(s))) incomplete
+//
+// a key of another type, which is converted to the key for each comparison
+//
+// CHECK: ex::other_key O(log(count(s))) incomplete
+//
+// controls: a comparator that has only a reference to a table, and
+//
+// CHECK: ex::by_reference O(log(count(s))) complete
+//
+// one function that takes the keys as they are
 //
 // CHECK: ex::exact O(log(count(s))) complete
 //
@@ -93,6 +124,13 @@ enum class Level { low, high };
 bool operator<(Level a, Level b) { return static_cast<int>(a) + total() < static_cast<int>(b); }
 bool operator==(Level a, Level b) { return static_cast<int>(a) + total() == static_cast<int>(b); }
 
+enum class OnlyEqual { one, two };
+bool operator==(OnlyEqual a, OnlyEqual b) { return static_cast<int>(a) + total() == static_cast<int>(b); }
+enum class OnlyGreater { one, two };
+bool operator>(OnlyGreater a, OnlyGreater b) { return static_cast<int>(a) > static_cast<int>(b) + total(); }
+enum class OnlyThreeWay { one, two };
+auto operator<=>(OnlyThreeWay a, OnlyThreeWay b) { return static_cast<int>(a) + total() <=> static_cast<int>(b); }
+
 struct Outer {
     enum class Kind { one, two };
     friend bool operator<(Kind a, Kind b) { return static_cast<int>(a) + total() < static_cast<int>(b); }
@@ -110,6 +148,29 @@ struct DefaultArgumentHash {
 };
 struct OtherOverload {
     bool operator()(int &a, int &b) const { return a < b; }
+    bool operator()(Rank const &a, Rank const &b) const { return a.value < b.value; }
+};
+struct ByRank {
+    std::vector<int> rank;
+    bool operator()(int a, int b) const { return rank[a] < rank[b]; }
+};
+struct ByReference {
+    std::vector<int> const &rank;
+    bool operator()(int a, int b) const { return rank[a] < rank[b]; }
+};
+bool slow(int a, int b) { return a + total() < b; }
+struct Converted {
+    bool operator()(int a, int b) { return a < b; }
+    using Function = bool (*)(int, int);
+    operator Function() const { return slow; }
+};
+enum Answer { no, yes };
+bool operator!(Answer a) { return total() + a == 0; }
+struct EnumResult {
+    Answer operator()(int a, int b) const { return a < b ? yes : no; }
+};
+struct Transparent {
+    using is_transparent = void;
     bool operator()(Rank const &a, Rank const &b) const { return a.value < b.value; }
 };
 struct Exact {
@@ -137,15 +198,30 @@ bool enum_in_pair(std::set<std::pair<int, Level>> const &s, std::pair<int, Level
 bool enum_equal(std::unordered_set<Level> const &s, Level key) { return s.contains(key); }
 bool enum_template(std::set<generic::Unit> const &s, generic::Unit key) { return s.contains(key); }
 bool enum_friend(std::set<Outer::Kind> const &s, Outer::Kind key) { return s.contains(key); }
+bool enum_only_equal(std::unordered_set<OnlyEqual> const &s, OnlyEqual key) { return s.contains(key); }
+bool enum_only_greater(std::set<OnlyGreater, std::greater<>> const &s, OnlyGreater key) { return s.contains(key); }
+bool enum_only_three_way(std::set<OnlyThreeWay> const &s, OnlyThreeWay key) { return s.contains(key); }
 bool enum_inherited(std::set<Level, Inherited> const &s, Level key) { return s.contains(key); }
 bool plain_enum(std::set<Color> const &s, Color key) { return s.contains(key); }
 bool plain_enum_hash(std::unordered_set<Color> const &s, Color key) { return s.contains(key); }
 
 bool system_hash(std::unordered_set<other::Id> const &s, other::Id key) { return s.contains(key); }
 
+int in_a_block(std::in_a_block<int> const &x) { return x.get(); }
+
 bool default_argument(std::set<int, DefaultArgument> const &s, int key) { return s.contains(key); }
 bool default_argument_hash(std::unordered_set<int, DefaultArgumentHash> const &s, int key) { return s.contains(key); }
 bool other_overload(std::set<int, OtherOverload> const &s, int key) { return s.contains(key); }
+int copied_comparator(std::map<int, int, ByRank> &m, int key) { return m[key]; }
+void copied_each_time(std::map<int, int, ByRank> &m, std::vector<int> const &keys) {
+    for (int const key : keys) {
+        ++m[key];
+    }
+}
+bool converted_comparator(std::set<int, Converted> const &s, int key) { return s.contains(key); }
+bool enum_result(std::set<int, EnumResult> const &s, int key) { return s.contains(key); }
+bool other_key(std::set<Rank, Transparent> const &s, int key) { return s.contains(key); }
+bool by_reference(std::set<int, ByReference> const &s, int key) { return s.contains(key); }
 bool exact(std::set<int, Exact> const &s, int key) { return s.contains(key); }
 bool erased(std::set<int, std::function<bool(int, int)>> const &s, int key) { return s.contains(key); }
 } // namespace ex

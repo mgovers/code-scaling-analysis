@@ -439,11 +439,12 @@ export class Library {
         auto const *record = method ? dyn_cast<ClassTemplateSpecializationDecl>(method->getParent()) : nullptr;
         if (!record || !isSystem(fd) || !record->isInStdNamespace() || !isUnspecialized(record))
             return std::nullopt;
-        // in the debug mode of libstdc++, what a change costs also depends on all iterators that are in use
-        if (cast<NamespaceDecl>(record->getDeclContext())->getName() == "__debug")
-            return std::nullopt;
         bool const isTree = isOneOf(record, trees);
         if (!isTree && !isOneOf(record, hashTables))
+            return std::nullopt;
+        // in the debug mode of libstdc++, what a change costs also depends on all iterators that are in use
+        if (auto const *space = dyn_cast<NamespaceDecl>(record->getDeclContext()->getEnclosingNamespaceContext());
+            !space || space->getDeclName().getAsString() == "__debug")
             return std::nullopt;
         QualType const key = memberType(record, "key_type");
         QualType const value = memberType(record, "value_type");
@@ -547,6 +548,27 @@ export class Library {
         return record && isInStd(record) && (isOneOf(record, operatorObjects) || isOneOf(record, {"hash"})) &&
                isFromLibrary(record) && std::ranges::all_of(typeArguments(record), isNumberHere) &&
                std::ranges::all_of(keys, isNumberHere);
+    }
+
+    // Whether copying, moving, assigning and destroying a `type` only copies its bytes. A constructor that is a
+    // template, or that comes from a base, can be a better match than the one for a copy, and so can any other
+    // assignment. It is not known then which one runs.
+    bool isCheapToCopy(QualType type) const {
+        if (isPlain(type))
+            return true;
+        if (auto const *record = standardClass(type); isOneOf(record, values)) // passes on what its parts are made from
+            return std::ranges::all_of(typeArguments(record), [&](QualType part) { return isCheapToCopy(part); });
+        type = withoutReference(type);
+        auto const *record = type->getAsCXXRecordDecl();
+        if (!record || !type.isTriviallyCopyableType(ctx_))
+            return false;
+        auto &names = ctx_.DeclarationNames;
+        return std::ranges::all_of(record->lookup(names.getCXXConstructorName(ctx_.getCanonicalType(type))),
+                                   [](NamedDecl const *decl) { return isa<CXXConstructorDecl>(decl); }) &&
+               std::ranges::all_of(record->lookup(names.getCXXOperatorName(OO_Equal)), [](NamedDecl const *decl) {
+                   auto const *method = dyn_cast<CXXMethodDecl>(decl);
+                   return method && method->isDefaulted();
+               });
     }
 
     // Whether `fd` makes or reads a view, or asks a range for its begin, end or size: a member of a view or of its
@@ -692,8 +714,9 @@ export class Library {
         auto const *written = (pattern ? pattern : record)->getDefinition();
         auto const *primary = instance->getSpecializedTemplate()->getTemplatedDecl()->getDefinition();
         auto const &sources = ctx_.getSourceManager();
-        auto const fileOf = [&](Decl const *decl) {
-            return sources.getFileID(sources.getExpansionLoc(decl->getLocation()));
+        auto const fileOf = [&](Decl const *decl) { // also if the input is preprocessed already
+            auto const place = sources.getPresumedLoc(decl->getLocation());
+            return place.isValid() ? std::string{place.getFilename()} : std::string{};
         };
         return written && primary && fileOf(written) == fileOf(primary);
     }
@@ -739,25 +762,6 @@ export class Library {
             if (auto const *alias = dyn_cast<TypedefNameDecl>(member))
                 return alias->getUnderlyingType();
         return {};
-    }
-
-    // Whether copying, moving, assigning and destroying a `type` only copies its bytes. A constructor or assignment
-    // that is a template can be a better match than the one for a copy, so it is not known then which one runs.
-    bool isCheapToCopy(QualType type) const {
-        if (isPlain(type))
-            return true;
-        if (auto const *record = standardClass(type); isOneOf(record, values)) // passes on what its parts are made from
-            return std::ranges::all_of(typeArguments(record), [&](QualType part) { return isCheapToCopy(part); });
-        type = withoutReference(type);
-        auto const *record = type->getAsCXXRecordDecl();
-        auto const isTemplate = [](NamedDecl const *decl) {
-            return isa<FunctionTemplateDecl>(decl->getUnderlyingDecl());
-        };
-        return record && type.isTriviallyCopyableType(ctx_) &&
-               std::ranges::none_of(
-                   record->lookup(ctx_.DeclarationNames.getCXXConstructorName(ctx_.getCanonicalType(type))),
-                   isTemplate) &&
-               std::ranges::none_of(record->lookup(ctx_.DeclarationNames.getCXXOperatorName(OO_Equal)), isTemplate);
     }
 
     // whether making a `type` from values of the types `given`, and destroying it, is constant: from numbers, or as a

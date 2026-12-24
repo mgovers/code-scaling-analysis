@@ -35,9 +35,20 @@
 //
 // CHECK: ex::in_each O(count(sets)*log(max(sets))) complete
 //
-// an iterator that points at a set in a vector: the size is that of the set
+// An iterator that points at a set in a vector: the size is that of the set `*place`, and not that of the vector. The
+// same goes for a pointer, also if it comes from a caller.
 //
-// CHECK: ex::at_iterator O(log(count(place))) complete
+// CHECK: ex::at_iterator O(log(count(*place))) complete
+// CHECK: ex::at_begin O(log(count(*sets))) complete
+// CHECK: ex::at_pointer O(log(count(*s))) complete
+// CHECK: ex::calls_at_pointer O(log(count(s))) complete
+// CHECK: ex::at_first O(log(count(*first))) complete
+// CHECK: ex::calls_at_first O(log(count(*sets))) complete
+//
+// in a loop: the logarithm of the largest, for each of them
+//
+// CHECK: ex::at_begin_of_each O(count(groups)*log(max(*group))) complete
+// CHECK: ex::at_each O(count(sets)*log(max(sets))) complete
 //
 // controls: a search in a vector is linear, appending to it constant
 //
@@ -98,6 +109,25 @@ int in_each(std::vector<std::set<int>> const &sets, int x) {
 bool at_iterator(std::vector<std::set<int>> const &sets, int x) {
     auto place = sets.begin();
     return place->contains(x);
+}
+bool at_begin(std::vector<std::set<int>> const &sets, int x) { return sets.begin()->contains(x); }
+bool at_pointer(std::set<int> const *s, int x) { return s->contains(x); }
+bool calls_at_pointer(std::set<int> const &s, int x) { return at_pointer(&s, x); }
+bool at_first(std::vector<std::set<int>>::const_iterator first, int x) { return first->contains(x); }
+bool calls_at_first(std::vector<std::set<int>> const &sets, int x) { return at_first(sets.begin(), x); }
+int at_each(std::vector<std::set<int>> const &sets, int x) {
+    int n = 0;
+    for (auto place = sets.begin(); place != sets.end(); ++place) {
+        n += place->contains(x) ? 1 : 0;
+    }
+    return n;
+}
+int at_begin_of_each(std::vector<std::vector<std::set<int>>> const &groups, int x) {
+    int n = 0;
+    for (auto const &group : groups) {
+        n += group.begin()->contains(x) ? 1 : 0;
+    }
+    return n;
 }
 
 bool vector_find(std::vector<int> const &values, int u) {

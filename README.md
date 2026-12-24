@@ -136,10 +136,11 @@ fills the container, it is the size that it gets.
   result is then incomplete, and names the function under `not counted`.
 - **A comparator, hash or equality of your own** is part of the cost of each lookup, like a function that is given to an
   algorithm: `log(count(m))*unknown(ByName::operator())` if it depends on a size. The result is only complete if it has one
-  `operator()`, with exactly the keys as its parameters. With more of those, a conversion or a default argument, it is not
-  known what else runs.
+  `operator()`, which takes exactly the keys and returns a number, and if copying the object only copies its bytes: some
+  functions of a map copy the comparator in each call. Otherwise it is not known what else runs.
 - **The element itself.** The result is also incomplete if the element is not cheap to copy or destroy, or if it is not
   certain which constructor or assignment makes it, for example because one of those is a template.
+- **Behind a pointer or iterator,** the container is named as in a loop over it: `count(*p)` for `p->find(key)`.
 - **Several elements at once** are not worked out, and also under `not counted`: inserting a range or a list, erasing a
   range, `clear`, `merge` and copying. So are `extract` and inserting a node.
 

@@ -1135,24 +1135,35 @@ export class CallAnalyzer {
         Poly each = Poly::constant(1); // what finding the place costs per element that it looks at
         for (auto const &policy : does->policies)
             each += policyCost(policy, does->keys, callee, call, isCovered);
-        // not describeRange: a pointer or iterator is at this container, and not a way through another one
         object = withoutCopies(object);
+        if (auto const *arrow = dyn_cast<CXXOperatorCallExpr>(object); arrow && arrow->getOperator() == OO_Arrow)
+            object = withoutCopies(arrow->getArg(0));
+        auto const *member = dyn_cast<MemberExpr>(ce->getCallee()->IgnoreParens());
+        bool const isBehind = member && member->isArrow() && !isa<CXXThisExpr>(object->IgnoreParenImpCasts());
+        Name container = symbols_.name(object);
+        if (isBehind) // what a pointer or iterator is at, and not what that goes through: `*p`, as in a loop over it
+            container = Name{.text = "*p", .begin = 1, .length = 1}.withRoot(container);
         Poly cost = each;
         if (does->isTree && does->searches)
-            cost = logarithm(loops_.sizeOf({SizeKind::count, object}, LoopNest::PartRule::element).value) * each;
+            cost = logarithm(sizeOfContainer(object, container)) * each;
         if (does->visitsEqual) {
             // there is no name for how many elements are equal, except for the function that finds those
-            auto const *member = dyn_cast<MemberExpr>(ce->getCallee()->IgnoreParens());
-            Name const range{.text = member && member->isArrow() ? "c->equal_range(...)" : "c.equal_range(...)",
-                             .length = 1};
+            Name const range{.text = "c.equal_range(...)", .length = 1};
             // a table compares all of them; a tree has found where they end, and an iterator is one of them
-            cost += Poly::symbol(Symbol{SizeKind::count, range.withRoot(symbols_.name(object))}) *
+            cost += Poly::symbol(Symbol{SizeKind::count, range.withRoot(container)}) *
                     (does->isTree || !does->searches ? Poly::constant(1) : each);
         }
         if (does->made)
             cost += defaultCost(*does->made, isCovered);
         // the rest is shown in the same way as for a function of which nothing is known
         return isCovered ? cost : cost + opaqueCallCost(callee, arguments(call));
+    }
+
+    // The size of the container that `object` is or points to, which is called `name`: in a loop, the largest of those.
+    Poly sizeOfContainer(Expr const *object, Name const &name) {
+        Poly const size = loops_.sizeOf({SizeKind::count, object}, LoopNest::PartRule::element).value;
+        Symbol const &symbol = size.terms.begin()->first.begin()->first;
+        return symbol.name() == symbols_.name(object) ? Poly::symbol(symbol.withName(name)) : size;
     }
 
     // What one call of a function costs, besides a constant, that a container compares or hashes its keys with.
@@ -1172,17 +1183,21 @@ export class CallAnalyzer {
         }
         std::vector<FunctionDecl const *> called;
         Poly result = objectCost(record, called, call);
-        // If there is one function, and its parameters are the keys, then nothing else runs: another function, a
-        // conversion, a copy or a default argument.
+        // If there is one function, its parameters are the keys, and it returns a number, then nothing else runs:
+        // another function, a conversion, a copy of a key or a default argument. The container can copy the object for
+        // each call.
         auto const isKey = [&](ParmVarDecl const *parameter) {
             QualType const type = parameter->getType();
             return ctx_.hasSameUnqualifiedType(type.getNonReferenceType(), keys.front().getNonReferenceType()) &&
                    (type->isReferenceType() || Library::isPlainValue(type));
         };
-        isCovered = isCovered && keys.size() == 1 && called.size() == 1 && !library_.isSystem(called.front()) &&
+        bool const isSimple = library_.isCheapToCopy(policy.type) &&
+                              (record->isLambda() || record->getVisibleConversionFunctions().empty());
+        isCovered = isCovered && isSimple && keys.size() == 1 && called.size() == 1 &&
+                    !library_.isSystem(called.front()) &&
                     called.front()->getNumParams() == (policy.name == "hasher" ? 1 : 2) &&
                     std::ranges::all_of(called.front()->parameters(), isKey) &&
-                    Library::isPlainValue(called.front()->getReturnType());
+                    called.front()->getReturnType()->isFundamentalType();
         return result;
     }
 
