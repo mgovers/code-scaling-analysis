@@ -9,6 +9,7 @@
 #include "clang/Tooling/CommonOptionsParser.h"
 #include "clang/Tooling/CompilationDatabase.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
@@ -59,19 +60,36 @@ llvm::cl::opt<bool> trustCompileFlags(
         "Flags after `--` are always passed on"),
     llvm::cl::cat(category));
 
-std::string jsonEscape(std::string const &s) {
+// The text with `escape(code point)` for each control character: U+0000 to U+001F and U+007F to U+009F. These could
+// change what the terminal shows.
+std::string escapeControls(std::string_view s, auto const &escape) {
     std::string o;
-    for (char c : s) {
-        if (c == '"' || c == '\\') {
-            o += '\\';
-            o += c;
-        } else if (static_cast<unsigned char>(c) < 0x20) {
-            o += std::format("\\u{:04x}", static_cast<unsigned>(c));
+    bool afterC2 = false; // in UTF-8, the control characters U+0080 to U+009F are C2 and a byte from 80 to 9F
+    for (char const c : s) {
+        auto const byte = static_cast<unsigned char>(c);
+        if (afterC2 && byte >= 0x80 && byte < 0xa0) {
+            o.pop_back();
+            o += escape(byte);
+        } else if (byte < 0x20 || byte == 0x7f) {
+            o += escape(byte);
         } else {
             o += c;
         }
+        afterC2 = byte == 0xc2;
     }
     return o;
+}
+
+// JSON only requires the escapes below U+0020, but its output can also end up in a terminal. It has to be UTF-8, which
+// the name of a file need not be: U+FFFD replaces what is not.
+std::string jsonEscape(std::string_view s) {
+    std::string quoted;
+    for (char const c : llvm::json::isUTF8(s) ? std::string{s} : llvm::json::fixUTF8(s)) {
+        if (c == '"' || c == '\\')
+            quoted += '\\';
+        quoted += c;
+    }
+    return escapeControls(quoted, [](unsigned char code) { return std::format("\\u{:04x}", code); });
 }
 
 // The terms in `O(...)`: a list of terms, each of which is a list of factors. A constant is one term without factors.
@@ -98,24 +116,11 @@ std::string jsonList(auto const &strings) {
     return o + "]";
 }
 
-// Text from the analyzed code, or the name of one of its files, without control characters: these could change what the
-// terminal shows. Like LLVM's `write_escaped`, but letters that are not ASCII stay as they are.
+// Text from the analyzed code, or the name of one of its files, for the terminal. Like LLVM's `write_escaped`, but
+// letters that are not ASCII stay as they are.
 std::string terminalEscape(std::string_view s) {
-    std::string o;
-    bool afterC2 = false; // in UTF-8, the control characters U+0080 to U+009F are C2 and a byte from 80 to 9F
-    for (char const c : s) {
-        auto const byte = static_cast<unsigned char>(c);
-        if (afterC2 && byte >= 0x80 && byte < 0xa0) {
-            o.pop_back();
-            o += std::format("\\302\\{:03o}", byte);
-        } else if (byte < 0x20 || byte == 0x7f) {
-            o += std::format("\\{:03o}", byte);
-        } else {
-            o += c;
-        }
-        afterC2 = byte == 0xc2;
-    }
-    return o;
+    return escapeControls(
+        s, [](unsigned char code) { return std::format("{}\\{:03o}", code < 0x80 ? "" : "\\302", code); });
 }
 
 // the first few names; the JSON output has all of them

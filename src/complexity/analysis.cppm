@@ -79,6 +79,8 @@ export struct Result {
     bool recursive = false;
     // The library functions, or descriptions in parentheses, that are not in `cost`, although they may not be constant.
     std::set<std::string> notCounted = {};
+    // For the code of a template: whether an instance is reported for the same source file, and shows all of this code
+    bool hasInstance = false;
 
     // Whether the function can cost more than `cost` says: if something in it stands for what is not known, or is left
     // out. A recursion only counts one level.
@@ -132,6 +134,56 @@ class WithoutDirectories final : public PrintingCallbacks {
     std::string remapPath(StringRef path) const override { return llvm::sys::path::filename(path).str(); }
 };
 
+// Whether errors can have left out code. Not for a warning that `-Werror` makes an error: that leaves nothing out. But
+// if a warning is fatal, Clang drops all errors after it without a trace, and stops instantiating templates.
+bool hasCompileErrors(DiagnosticsEngine const &diagnostics) {
+    return diagnostics.hasUncompilableErrorOccurred() || diagnostics.hasFatalErrorOccurred();
+}
+
+// Whether the instances of a template can lack a part of its code: a branch of an `if constexpr`, or what is done for
+// each element of a pack. Each function returns false, which ends the search, if it finds such code.
+class CompleteInInstances : public RecursiveASTVisitor<CompleteInInstances> {
+    using Base = RecursiveASTVisitor<CompleteInInstances>;
+
+  public:
+    // `fd`: the definition in the template
+    static bool check(FunctionDecl const *fd) {
+        CompleteInInstances visitor;
+        if (!visitor.TraverseDecl(const_cast<FunctionDecl *>(fd)))
+            return false;
+        // these also run code for the bases and the members of the class
+        if (!isa<CXXConstructorDecl, CXXDestructorDecl>(fd) && !fd->isDefaulted())
+            return true;
+        auto const *owner = dyn_cast<CXXRecordDecl>(fd->getLexicalDeclContext());
+        if (auto const *method = dyn_cast<CXXMethodDecl>(fd))
+            owner = method->getParent();
+        if (!owner)
+            return true;
+        return std::ranges::all_of(owner->bases(),
+                                   [&](auto const &base) { return visitor.TraverseCXXBaseSpecifier(base); }) &&
+               std::ranges::all_of(owner->decls(), [&](Decl *member) {
+                   auto const *record = dyn_cast<RecordDecl>(member);
+                   bool const isPart = isa<FieldDecl>(member) || (record && record->isAnonymousStructOrUnion());
+                   return !isPart || visitor.TraverseDecl(member);
+               });
+    }
+
+    bool VisitIfStmt(IfStmt *statement) { return !statement->isConstexpr(); }
+    bool VisitExpr(Expr *expression) { return !expression->containsUnexpandedParameterPack(); }
+    bool VisitPackExpansionTypeLoc(PackExpansionTypeLoc) { return false; }
+    bool TraverseTemplateArgumentLoc(TemplateArgumentLoc const &argument) {
+        return !argument.getArgument().isPackExpansion() && Base::TraverseTemplateArgumentLoc(argument);
+    }
+    bool TraverseCXXBaseSpecifier(CXXBaseSpecifier const &base) {
+        return !base.isPackExpansion() && Base::TraverseCXXBaseSpecifier(base);
+    }
+    bool TraverseConstructorInitializer(CXXCtorInitializer *initializer) {
+        return !initializer->isPackExpansion() && Base::TraverseConstructorInitializer(initializer);
+    }
+    bool VisitCXXExpansionStmtPattern(CXXExpansionStmtPattern *) { return false; } // `template for`
+    bool VisitMSDependentExistsStmt(MSDependentExistsStmt *) { return false; }     // `__if_exists`
+};
+
 class Visitor : public RecursiveASTVisitor<Visitor> {
   public:
     Visitor(ASTContext &ctx, CostAnalyzer &an, Options const &opts, std::vector<Result> &results)
@@ -178,8 +230,22 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
             for (auto const &[symbol, exponent] : term)
                 if (auto const place = symbol.place())
                     r.places.try_emplace(*place, an_.placeName(*place));
+        if (fd->isDependentContext())
+            templates_.emplace_back(fd->getCanonicalDecl(), results_.size());
+        else if (auto const *pattern = fd->getTemplateInstantiationPattern())
+            instantiated_.insert(pattern->getCanonicalDecl());
         results_.push_back(std::move(r));
         return true;
+    }
+
+    // After the whole source file was visited: mark the results for the code of templates.
+    void markTemplates() {
+        // an instance can miss code that has an error, so it does not stand for the template
+        bool const isWhole = !hasCompileErrors(ctx_.getDiagnostics());
+        for (auto const &[fd, index] : templates_) {
+            auto const *def = fd->getDefinition() ? fd->getDefinition() : fd;
+            results_[index].hasInstance = isWhole && instantiated_.contains(fd) && CompleteInInstances::check(def);
+        }
     }
 
   private:
@@ -187,6 +253,9 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
     CostAnalyzer &an_;
     Options const &opts_;
     std::vector<Result> &results_;
+    // by canonical declaration
+    std::vector<std::pair<FunctionDecl const *, std::size_t>> templates_; // with the index of its result
+    std::set<FunctionDecl const *> instantiated_;                         // the templates of the reported instances
 };
 
 class Consumer : public ASTConsumer {
@@ -202,7 +271,9 @@ class Consumer : public ASTConsumer {
         OverriderCollector collector;
         collector.TraverseDecl(ctx.getTranslationUnitDecl());
         CostAnalyzer an(ctx, opts_.partitioned, std::move(collector.overriders));
-        Visitor(ctx, an, opts_, results_).TraverseDecl(ctx.getTranslationUnitDecl());
+        Visitor visitor(ctx, an, opts_, results_);
+        visitor.TraverseDecl(ctx.getTranslationUnitDecl());
+        visitor.markTemplates();
         policy.Callbacks = nullptr; // they end here
         ctx.setPrintingPolicy(policy);
     }
@@ -220,12 +291,7 @@ class Action : public ASTFrontendAction {
     std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &, StringRef) override {
         return std::make_unique<Consumer>(opts_, results_, analyzed_);
     }
-    void EndSourceFileAction() override {
-        // Not for a warning that `-Werror` makes an error: that leaves nothing out. But if a warning is fatal, Clang
-        // drops all errors after it without a trace, and stops instantiating templates.
-        auto const &diagnostics = getCompilerInstance().getDiagnostics();
-        hasErrors_ |= diagnostics.hasUncompilableErrorOccurred() || diagnostics.hasFatalErrorOccurred();
-    }
+    void EndSourceFileAction() override { hasErrors_ |= hasCompileErrors(getCompilerInstance().getDiagnostics()); }
 
   private:
     Options const &opts_;
@@ -324,6 +390,8 @@ export Analysis analyze(tooling::CompilationDatabase const &compilations, std::v
     std::ranges::sort(analysis.results, [](Result const &a, Result const &b) {
         return std::tie(a.file, a.line) < std::tie(b.file, b.line);
     });
+    // the instances say more
+    std::erase_if(analysis.results, [](Result const &result) { return result.hasInstance; });
     std::ranges::sort(analysis.droppedFlags);
     auto const duplicates = std::ranges::unique(analysis.droppedFlags);
     analysis.droppedFlags.erase(duplicates.begin(), duplicates.end());
