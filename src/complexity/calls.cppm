@@ -1325,13 +1325,23 @@ export class CallAnalyzer {
         bindArguments(bindings.arguments, summary, def, call);
         bindClosures(bindings, call);
         Poly cost = inCallerTerms(summary.cost, def, bindings);
-        bool const hasDefault = std::ranges::any_of(arguments(call), [](Expr const *argument) {
-            return isa<CXXDefaultArgExpr>(argument) && !argument->getType()->isArithmeticType();
-        });
-        if (hasPart(cost) || hasDefault || evaluator_.isInDefault()) // the size of a copy is not known
+        if (hasPart(cost) || std::ranges::any_of(arguments(call), hasNoName) || evaluator_.isInDefault())
             for (auto const &function : summary.copies)
                 evaluator_.leaveOut(function);
         return cost;
+    }
+
+    // Whether nothing in this function shows what the size of the argument `e` is when the called one copies it: for a
+    // text that is written in the call, that is not its length, if the function first swaps it with another one.
+    static bool hasNoName(Expr const *e) {
+        if (isa<CXXDefaultArgExpr>(e))
+            return !e->getType()->isArithmeticType();
+        if (!e->getType()->isRecordType())
+            return false;
+        e = withoutCopies(e);
+        while (auto const *moved = movedFrom(e))
+            e = withoutCopies(moved);
+        return !isa<LambdaExpr>(e) && !isSelection(e); // what a lambda captures has names
     }
 
     // By parameter. There can be more than one for the parameters of a function that made several closures.

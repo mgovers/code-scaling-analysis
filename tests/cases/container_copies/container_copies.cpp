@@ -83,6 +83,23 @@
 // CHECK: ex::copies_with_default_number O(count(w)) complete
 // CHECK: ex::copies_without_default O(count(w)) complete
 //
+// An argument without a name has a known size in the call, but the function can change that before it copies the
+// object: `copies_swapped_text` copies `large`, and `copies_padded_text` n texts of n characters and more. So these
+// copies are listed as well, also through another function, and also if nothing is changed.
+//
+// CHECK: ex::copies_swapped_text O(1) incomplete
+// CHECK: ex::copies_swapped_temporary O(1) incomplete
+// CHECK: ex::copies_swapped_value O(1) incomplete
+// CHECK: ex::copies_padded_text O(n) incomplete
+// CHECK: ex::pushes_assigned_text O(1) incomplete
+// CHECK: ex::copies_written_text O(1) incomplete
+// controls: an argument with a name, or a part of one, also if it is copied or moved for the call; and a lambda
+// CHECK: ex::copies_in_call O(count(v)) complete
+// CHECK: ex::copies_first_in_call O(count(rows[...])) complete
+// CHECK: ex::copies_value_in_call O(count(v)) complete
+// CHECK: ex::copies_moved_in_call O(count(move(...))) complete
+// CHECK: ex::copies_in_lambda O(count(v)) complete
+//
 // controls: nothing is copied, or only something of a fixed size
 //
 // CHECK: ex::moves O(1) complete
@@ -165,11 +182,17 @@
 //
 // XFAIL: ex::loops_over_assigned O(count(v)*count(w)^2)
 //
+// The same if a reference in a closure changes a parameter: `small` is copied for the call, and `large` in the
+// function.
+//
+// XFAIL: ex::copies_swapped_in_closure O(count(large) + count(small))
+//
 // Too high as well: code that does not run, or only the first time, counts as any other, not only for copies.
 //
 // XFAIL: ex::copies_in_typeid O(1) complete
 // XFAIL: ex::copies_in_discarded O(1) complete
 // XFAIL: ex::copies_once O(count(v) + n) complete
+// XFAIL: ex::copies_in_compiler O(1) complete
 
 #include <algorithm>
 #include <array>
@@ -373,6 +396,43 @@ void copies_default_reference(Row const &defaults) { refers_to_defaults(); }
 void copies_with_default_number(Row const &w) { refers_to_defaults(w); }
 void copies_without_default(Row const &w) { refers_to_defaults(w, 2); }
 
+void copy_swapped(std::string &&text, std::string &large) {
+    text.swap(large);
+    std::string copy = text;
+}
+void copies_swapped_text(std::string &large) { copy_swapped("abc", large); }
+void copies_swapped_temporary(std::string &large) { copy_swapped(std::string("abc"), large); }
+void copy_swapped_in_closure(std::string text, std::string &large) {
+    [&t = text, &large] { t.swap(large); }();
+    std::string copy = text;
+}
+void copies_swapped_value(std::string &large) { copy_swapped_in_closure("abc", large); }
+void copies_swapped_in_closure(std::string const &small, std::string &large) { copy_swapped_in_closure(small, large); }
+void copy_padded(std::string &&text, int n) {
+    for (int i = 0; i < n; ++i) {
+        text += 'x';
+    }
+    for (int i = 0; i < n; ++i) {
+        std::string copy = text;
+    }
+}
+void copies_padded_text(int n) { copy_padded("abc", n); }
+void push_assigned(std::vector<std::string> &all, std::string &&text, std::string &large) {
+    text = std::move(large);
+    all.push_back(text);
+}
+void pushes_assigned_text(std::vector<std::string> &all, std::string &large) { push_assigned(all, "abc", large); }
+void copies_written_text() { copies_text("abc"); }
+void copies_in_call(Row const &v) { constructs(v); }
+void copies_first_in_call(Rows const &rows) { constructs(rows[0]); }
+void copies_value(Row v) { Row copy = v; }
+void copies_value_in_call(Row const &v) { copies_value(v); }
+void copies_moved_in_call(Row &v) { copies_value(std::move(v)); }
+template <class F> void calls_back(F f) { f(); }
+void copies_in_lambda(Row const &v) {
+    calls_back([&v] { Row copy = v; });
+}
+
 void moves_constant(Row const &v) { Row copy = std::move(v); }
 void casts_constant(Row const &v) { Row copy = static_cast<Row const &&>(v); }
 void pushes_constant(Rows &rows, Row const &row) { rows.push_back(std::move(row)); }
@@ -476,6 +536,11 @@ void copies_in_discarded(Row const &v) {
     if constexpr (sizeof(int) == 1) {
         Row copy = v;
     }
+}
+consteval std::size_t length(std::string text) { return text.size(); }
+std::size_t copies_in_compiler() {
+    static constexpr std::string text = "abc";
+    return length(text);
 }
 void copies_once(Row const &v, int n) {
     for (int i = 0; i < n; ++i) {
