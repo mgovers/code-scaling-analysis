@@ -59,7 +59,8 @@ Symbols are shortened so generic code stays readable: contents of brackets becom
 (`static_cast<int>(n)` is `n`), a CRTP downcast of `this` (`*static_cast<Derived const *>(this)`) is named after the
 type, template arguments and library namespaces (`boost::`, `detail::`, `iterators::`) are left out, and Boost Graph
 Library iterator types are named after what they iterate (`csr_out_edge_iterator<...>` is `out_edges`). See
-`tests/cases/normalized`.
+`tests/cases/normalized`. An argument that is converted to another class is a new object, which can have any size: it is
+named after the parameter, as in `count(solve::matrix)`, unless the standard library defines that the size is the same.
 
 `O(...)` keeps every term that no other term dominates: `n^2 + n` is `O(n^2)`, but `n_tree + n_cycle^2` stays as it
 is, because which of the two is larger depends on the input.
