@@ -463,6 +463,8 @@ export Poly repeat(Poly const &iterations, LoopId loop, std::optional<LoopId> pa
 // to the next top-level ` `, `+`, `*` or `^`; brackets inside it are kept, so `count(x)` and `indptr[...]` are
 // symbols. A product or power that is not worth writing out is an error: it could take forever, or reach the largest
 // exponent, where different powers look equal.
+// Known gap: both can still happen after parsing, if several bounds are applied after each other, or the analyzed code
+// raises a bound to a power.
 export std::expected<Poly, std::string> parsePoly(std::string_view text) {
     std::size_t pos = 0;
     auto skip = [&] {

@@ -318,6 +318,19 @@ TEST_CASE("Hints that are too large") {
         refused("(a + 1)^5*(b + 1)^5*(c + 1)^5*(d + 1)^5", 30);
     }
 
+    SUBCASE("Several bounds after each other") {
+        auto const [pattern, bound] = csa::parseBound("n=n^32").value();
+        auto cost = csa::Poly::symbol("n");
+        auto square = cost * cost;
+        for (int i = 0; i < 7; ++i) {
+            cost = cost.rewrite(pattern, bound);
+            square = square.rewrite(pattern, bound);
+        }
+        // Known gap: the exponents are 2^35 and 2^36, and should not look equal.
+        CHECK(toString(cost) == "n^2147483647");
+        CHECK(toString(square) == "n^2147483647");
+    }
+
     SUBCASE("Pattern") {
         CHECK(csa::parseBound("n^32=m").value().first == product({{"n", 32}}));
         CHECK(csa::parseBound("n^33=m").error() == "a degree above 32 or more than 256 terms at position 2 in 'n^33'");
