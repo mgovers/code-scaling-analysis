@@ -74,7 +74,8 @@ the end of this section.
 - **`iter@N`** is a loop without a size that can be derived. What a loop compares its variable with is taken as its size
   only if every iteration moves the variable towards it, from a start that is not beyond it: a loop that counts up
   (`i < n`, `n > i`, `num_iter++ == max_iter`), or an iterator that goes to the end of its container. Loops that count
-  down, multiply or divide their variable, follow a list, or repeat a search have no size yet.
+  down, multiply or divide their variable, follow a list, or repeat a search have no size yet. In a template, `n` in
+  `O(n*unknown(f))` assumes that `f` leaves the variable alone: which function that is, is not known.
 - **Library functions that are left out.** The bodies of functions in system headers, such as the standard library, are
   not analyzed. Some algorithms are modelled, and a list in `src/complexity/library.cppm` has the functions that are
   known to be constant. Any other one, such as copying a vector, is left out of the cost, and listed separately. So are

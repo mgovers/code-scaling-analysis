@@ -9,6 +9,7 @@ module;
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
@@ -18,6 +19,7 @@ module;
 #include <cstdint>
 #include <initializer_list>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <string>
 #include <utility>
@@ -125,7 +127,7 @@ class Moves {
             return;
         if (auto const *ref = dyn_cast<DeclRefExpr>(s)) {
             if (ref->getDecl() == variable_)
-                isKnown_ = isKnown_ && isRead(ref);
+                use_ = std::max(use_, useOf(ref));
             return;
         }
         if (auto const op = operation(s); op && variableOf(op->lhs) == variable_ && addChange(cast<Expr>(s), *op))
@@ -137,13 +139,14 @@ class Moves {
                         capture.capturesVariable() ? dyn_cast<VarDecl>(capture.getCapturedVar()) : nullptr;
                     own && own->isInitCapture() && own->getType()->isReferenceType() &&
                     mentions(own->getInit(), variable_))
-                    isKnown_ = false;
+                    use_ = Use::changed;
             for (auto const *init : lambda->capture_inits())
                 add(init);
             // when it is called is not known
             auto const changes = steps_.size() + assigned_.size();
             add(lambda->getBody());
-            isKnown_ = isKnown_ && steps_.size() + assigned_.size() == changes;
+            if (steps_.size() + assigned_.size() != changes)
+                use_ = Use::changed;
         } else {
             for (auto const *child : s->children())
                 add(child);
@@ -151,8 +154,10 @@ class Moves {
         parents_.pop_back();
     }
 
-    // whether nothing else can happen to the variable
-    bool isKnown() const { return isKnown_; }
+    // whether nothing else happens to the variable, as far as that can be seen in a template
+    bool isKnown() const { return use_ != Use::changed; }
+    // whether nothing else can happen to it at all
+    bool isProven() const { return use_ == Use::read; }
     std::vector<Step> const &steps() const { return steps_; }
     std::vector<Expr const *> const &assigned() const { return assigned_; }
 
@@ -161,7 +166,9 @@ class Moves {
     ASTContext const &ctx_;
     int depth_; // of the functions that it is passed to
     std::vector<Stmt const *> parents_;
-    bool isKnown_ = true;
+    // What is done with the variable. `unclear`: something that depends on template parameters may change it.
+    enum class Use { read, unclear, changed };
+    Use use_ = Use::read;
     std::vector<Step> steps_;
     std::vector<Expr const *> assigned_;
 
@@ -181,7 +188,7 @@ class Moves {
         } else {
             return false;
         }
-        isKnown_ = isKnown_ && isRead(e);
+        use_ = std::max(use_, useOf(e));
         return true;
     }
 
@@ -196,67 +203,287 @@ class Moves {
     }
 
     // Whether what is around `e`, which refers to the variable, only reads it. What is not recognized may change it.
-    bool isRead(Expr const *e) const {
+    Use useOf(Expr const *e) const {
+        Use other = Use::changed; // what it is if it is not proven to be read
         for (std::size_t i = parents_.size();; --i) {
-            if (!e->isGLValue() || e->getType().isConstQualified() || i == 0)
-                return true;
+            if (e->getType().isConstQualified() || i == 0)
+                return Use::read;
+            if (!e->isGLValue()) {
+                if (!canBeVariable(e))
+                    return Use::read;
+                other = Use::unclear;
+            }
             Stmt const *parent = parents_[i - 1];
             if (auto const *decls = dyn_cast<DeclStmt>(parent)) // a reference to it, or a template
-                return std::ranges::none_of(decls->decls(), [](Decl const *decl) {
+                return std::ranges::fold_left(decls->decls(), Use::read, [&](Use use, Decl const *decl) {
                     auto const *variable = dyn_cast<ValueDecl>(decl);
-                    return variable && variable->getType()->isReferenceType();
+                    if (!variable || isNumber(variable->getType()) ||
+                        ctx_.hasSameUnqualifiedType(variable->getType(), e->getType()))
+                        return use;
+                    return std::max(use, variable->getType()->isReferenceType() ? other : Use::unclear);
                 });
             auto const *outer = dyn_cast<Expr>(parent);
             if (!outer || isa<LambdaExpr>(outer)) // capturing it is not a use of it
-                return true;
+                return Use::read;
             if (auto const *cast = dyn_cast<ImplicitCastExpr>(outer); cast && cast->getCastKind() == CK_LValueToRValue)
-                return true;
-            if (outer->isInstantiationDependent()) // what this does is not known, but then neither is what it costs
-                return !isa<UnaryOperator>(outer) || cast<UnaryOperator>(outer)->getOpcode() != UO_AddrOf;
+                return Use::read;
+            if (outer->isInstantiationDependent()) {
+                if (!isa<UnaryOperator>(outer) || cast<UnaryOperator>(outer)->getOpcode() != UO_AddrOf)
+                    other = Use::unclear;
+                if (auto const isOnlyRead = isReadByDependent(outer, e, i - 1))
+                    return *isOnlyRead ? Use::read : other;
+            }
             if (auto const *comma = dyn_cast<BinaryOperator>(outer)) {
                 if (comma->getOpcode() != BO_Comma)
-                    return false;
+                    return other;
                 if (withoutWrappers(comma->getLHS()) == withoutWrappers(e))
-                    return true;
+                    return Use::read;
             } else if (auto const *call = dyn_cast<CallExpr>(outer)) {
                 if (movedFrom(call))
-                    return e->getType()->isArithmeticType();
-                return isReadBy(call, e);
+                    return e->getType()->isArithmeticType() ? Use::read : other;
+                return std::min(useBy(call, e), other);
             } else if (!isa<ConditionalOperator, ImplicitCastExpr>(outer)) {
-                return false;
+                return other;
             }
             e = outer;
         }
     }
 
-    bool isReadBy(CallExpr const *call, Expr const *e) const {
+    // Whether `e` can be the variable itself, although Clang says that it is a value because its type is not known yet:
+    // `(t, i)`, `(b ? i : t)` and `(i += t)`
+    static bool canBeVariable(Expr const *e) {
+        return e->isTypeDependent() && isa<ConditionalOperator, BinaryOperator>(e);
+    }
+
+    Use useBy(CallExpr const *call, Expr const *e) const {
+        auto when = [](bool isRead) { return isRead ? Use::read : Use::changed; };
         auto const *op = dyn_cast<CXXOperatorCallExpr>(call);
         if (op && withoutWrappers(op->getArg(0)) == e)
-            return llvm::is_contained({OO_Star, OO_Arrow, OO_Subscript, OO_Plus, OO_Minus}, op->getOperator());
+            return when(llvm::is_contained({OO_Star, OO_Arrow, OO_Subscript, OO_Plus, OO_Minus}, op->getOperator()));
         auto const *callee = call->getDirectCallee();
         if (!callee)
-            return false;
+            return Use::changed;
         // the arguments of these are only copied into something new
         if (callee->isInStdNamespace() && callee->getIdentifier() &&
             llvm::is_contained({"emplace", "emplace_back", "emplace_front", "try_emplace", "make_pair", "make_tuple",
                                 "make_unique", "make_shared"},
                                callee->getName()))
-            return e->getType()->isArithmeticType();
+            return when(e->getType()->isArithmeticType());
+        if (call->isInstantiationDependent()) // the arguments of an operator are converted already
+            return when(!op && isReadByAll({callee}, call->arguments(), e));
         FunctionDecl const *def = nullptr;
         if (depth_ > 4 || !callee->hasBody(def))
-            return false;
+            return Use::changed;
         // the object of `f(i)` is an argument, but not a parameter
         unsigned const first = op && isa<CXXMethodDecl>(callee) && !cast<CXXMethodDecl>(callee)->isStatic() ? 1 : 0;
         for (unsigned i = first; i < call->getNumArgs(); ++i) {
             if (withoutWrappers(call->getArg(i)) != e)
                 continue;
             if (i - first >= def->getNumParams())
-                return false;
+                return Use::changed;
             Moves inside{def->getParamDecl(i - first), ctx_, depth_ + 1};
             inside.add(def->getBody());
-            return inside.isKnown() && inside.steps().empty() && inside.assigned().empty();
+            return inside.steps().empty() && inside.assigned().empty() ? inside.use_ : Use::changed;
         }
-        return false;
+        return Use::changed;
+    }
+
+    // Whether something of this type is a value of its own, and not another name for what it is made from. A template
+    // parameter is taken for a type of values, but `typename X::type` can be anything.
+    static bool isValue(QualType type) {
+        return !type->isReferenceType() && (!type->isDependentType() || type->isPointerType() ||
+                                            type->getAs<TemplateTypeParmType>() || recordOf(type));
+    }
+
+    // Whether `function` gets a value or a reference to const for the parameter `index`. A `T &&` cannot refer to a
+    // variable, unless the function is a template itself: then `T` can be a reference.
+    static bool isOnlyGivenValue(FunctionDecl const *function, std::size_t index) {
+        if (index >= function->getNumParams())
+            return false;
+        QualType const type = function->getParamDecl(index)->getType();
+        if (!type->isReferenceType())
+            return isValue(type);
+        return type->getPointeeType().isConstQualified() ||
+               (type->isRValueReferenceType() && isValue(type->getPointeeType()) &&
+                !function->getDescribedFunctionTemplate());
+    }
+
+    // The same as useOf for `outer`, which depends on template parameters, or nothing if that has no other meaning
+    // than elsewhere. `parent`: which of the parents `outer` is. These are known to read the counter:
+    // - an operator that does so for numbers. That an operator of a template parameter can do anything else is said for
+    //   all of the function;
+    // - a conversion to a value that is not of a class;
+    // - a call, if all functions that it can mean get a value or a reference to const. If none is known, the result
+    //   says that the call is not. What that does with the counter is a part of it;
+    // - what the function ends with.
+    std::optional<bool> isReadByDependent(Expr const *outer, Expr const *e, std::size_t parent) const {
+        if (isa<RecoveryExpr>(outer)) // code with errors, which is shown as well
+            return true;
+        auto const op = operation(outer);
+        if (op && op->kind == OO_Amp && !op->rhs) // a pointer to it, also in a `return`
+            return false;
+        if (isInReturn(parent) || isa<ArraySubscriptExpr>(outer)) // there is no iteration after a `return`
+            return true;
+        if (op && op->kind != OO_Comma)
+            return (isReadByOperator(*op, e) || isShift(*op, parent)) &&
+                   isReadByOverloads(dyn_cast<CXXOperatorCallExpr>(outer), e);
+        if (auto const *call = dyn_cast<CallExpr>(outer); call && !call->getDirectCallee())
+            return isReadByUnresolved(call, e);
+        if (isa<MemberExpr, CXXDependentScopeMemberExpr, UnresolvedMemberExpr>(outer))
+            return isReadByMember(outer, parent);
+        // `T{i, y}`, `T x(i, y)` and `T x{i, y}` have a list of values in between
+        Stmt const *made = isa<ParenListExpr, InitListExpr>(outer) && parent > 0 ? parents_[parent - 1] : outer;
+        if (auto const *cast = dyn_cast<ExplicitCastExpr>(made))
+            return isNumber(cast->getTypeAsWritten());
+        if (auto const *value = dyn_cast<CXXUnresolvedConstructExpr>(made))
+            return isNumber(value->getTypeAsWritten());
+        if (auto const *decls = dyn_cast<DeclStmt>(made))
+            return std::ranges::all_of(decls->decls(), [](Decl const *decl) {
+                auto const *variable = dyn_cast<VarDecl>(decl);
+                return !variable || isNumber(variable->getType());
+            });
+        return std::nullopt;
+    }
+
+    // Whether this is a type of values, and not a class, which can keep a reference to what it is made from. `auto` is
+    // the type of the counter itself, but `decltype(auto)` can be a reference to it.
+    static bool isNumber(QualType type) {
+        if (auto const *placeholder = dyn_cast<AutoType>(type.getTypePtr());
+            placeholder && placeholder->getDeducedType().isNull())
+            return !placeholder->isDecltypeAuto();
+        return isValue(type) && !isa<DeducedTemplateSpecializationType>(type.getTypePtr()) &&
+               (type->isPointerType() || !recordOf(type));
+    }
+
+    // the same for a call of which it is not known yet which function it calls
+    bool isReadByUnresolved(CallExpr const *call, Expr const *e) const {
+        Expr const *callee = call->getCallee()->IgnoreParenImpCasts();
+        auto isGivenReference = [](auto const *known) { // `f<int &>(i)`: then no parameter is known to be a value
+            return known && std::ranges::any_of(known->template_arguments(), [](TemplateArgumentLoc const &argument) {
+                       return argument.getArgument().getKind() == TemplateArgument::Type &&
+                              !isValue(argument.getArgument().getAsType());
+                   });
+        };
+        // The result only says that the call is not known if the function is a template. It does not for a generic
+        // lambda in another function, or in an instance.
+        auto const named = namedBy(callee);
+        return (!named.empty() || variable_->getDeclContext()->isDependentContext()) &&
+               !isGivenReference(dyn_cast<OverloadExpr>(callee)) &&
+               !isGivenReference(dyn_cast<CXXDependentScopeMemberExpr>(callee)) &&
+               isReadByAll(named, call->arguments(), e);
+    }
+
+    // Whether the function that the counter is in ends with what the parent `i` is a part of: there are only
+    // expressions up to the `return`, and no exception can be caught before the end.
+    bool isInReturn(std::size_t i) const {
+        while (i > 0 && isa<Expr>(parents_[i - 1]))
+            --i;
+        return i > 0 && isa<ReturnStmt>(parents_[i - 1]) &&
+               std::ranges::none_of(parents_, llvm::IsaPred<CXXTryStmt, LambdaExpr>);
+    }
+
+    // Whether an operator only reads the operand `e`, if it does what it does for numbers and iterators. `in >> i`
+    // changes it if `in` is a stream.
+    static bool isReadByOperator(Operation const &op, Expr const *e) {
+        if (withoutWrappers(op.lhs) != e)
+            return op.kind != OO_GreaterGreater;
+        return llvm::is_contained({OO_Star,         OO_Arrow,      OO_Subscript,     OO_Plus,      OO_Minus,
+                                   OO_Slash,        OO_Percent,    OO_Amp,           OO_Pipe,      OO_Caret,
+                                   OO_Tilde,        OO_Exclaim,    OO_Less,          OO_Greater,   OO_LessEqual,
+                                   OO_GreaterEqual, OO_EqualEqual, OO_ExclaimEqual,  OO_Spaceship, OO_AmpAmp,
+                                   OO_PipePipe,     OO_LessLess,   OO_GreaterGreater},
+                                  op.kind);
+    }
+
+    // Whether `op`, which is the parent `i`, is a `>>` that shifts a number: something is calculated with the result,
+    // as in
+    // `(bits >> i) & 1`. That is not possible with a stream.
+    bool isShift(Operation const &op, std::size_t i) const {
+        while (i > 0 && isa<ParenExpr>(parents_[i - 1]))
+            --i;
+        auto const around = i > 0 ? operation(parents_[i - 1]) : std::nullopt;
+        return op.kind == OO_GreaterGreater && around && around->rhs &&
+               llvm::is_contained({OO_Amp, OO_Pipe, OO_Caret, OO_Plus, OO_Minus, OO_Star, OO_Slash, OO_Percent},
+                                  around->kind);
+    }
+
+    // The same for the overloads of it that are visible, if any. It can also be the built-in one. Those of the standard
+    // library do what isReadByOperator says.
+    static bool isReadByOverloads(CXXOperatorCallExpr const *op, Expr const *e) {
+        Named overloads = op ? namedBy(op->getCallee()) : Named{};
+        std::erase_if(overloads, [](auto const *decl) { return decl->getUnderlyingDecl()->isInStdNamespace(); });
+        return overloads.empty() || isReadByAll(overloads, op->arguments(), e, false);
+    }
+
+    // Whether selecting `member` from the counter leaves that alone: with `->`, which only reads an iterator, or as a
+    // call of a function that is const.
+    bool isReadByMember(Expr const *member, std::size_t parent) const {
+        auto isArrow = [](auto const *selected) { return selected && selected->isArrow(); };
+        auto const *known = dyn_cast<MemberExpr>(member);
+        if (isArrow(known) || isArrow(dyn_cast<CXXDependentScopeMemberExpr>(member)) ||
+            isArrow(dyn_cast<UnresolvedMemberExpr>(member)))
+            return true;
+        auto const *call = parent > 0 ? dyn_cast<CallExpr>(parents_[parent - 1]) : nullptr;
+        return call && withoutWrappers(call->getCallee()) == member &&
+               std::ranges::all_of(known ? Named{known->getMemberDecl()} : namedBy(member), [](auto const *decl) {
+                   auto const *method = dyn_cast_or_null<CXXMethodDecl>(decl->getUnderlyingDecl()->getAsFunction());
+                   return method && (method->isStatic() || method->isConst());
+               });
+    }
+
+    using Named = std::vector<NamedDecl const *>;
+
+    // What a callee that depends on template parameters can stand for, as far as that is known; nothing if it is not. A
+    // call with a qualifier is only given a cost if it cannot change what it is given, and is unknown otherwise.
+    static Named namedBy(Expr const *callee) {
+        callee = callee->IgnoreParenImpCasts();
+        if (auto const *overloads = dyn_cast<OverloadExpr>(callee))
+            return {overloads->decls_begin(), overloads->decls_end()};
+        auto const *member = dyn_cast<CXXDependentScopeMemberExpr>(callee);
+        auto const *record = member && !member->getQualifier() ? recordOf(member->getBaseType()) : nullptr;
+        if (!record || !record->hasDefinition())
+            return {};
+        QualType const object = member->isArrow() ? member->getBaseType()->getPointeeType() : member->getBaseType();
+        auto const *special = object.isNull() ? nullptr : object->getAs<TemplateSpecializationType>();
+        if (special && std::ranges::any_of(special->template_arguments(), [](TemplateArgument const &argument) {
+                return argument.getKind() == TemplateArgument::Type && argument.getAsType()->isReferenceType();
+            }))
+            return {record}; // `Box<int &>`: then no parameter is known to be a value
+        // Another class for some template arguments can have any function of that name. The standard library has them,
+        // but they take the same.
+        if (auto const *pattern = record->getDescribedClassTemplate(); pattern && !record->isInStdNamespace()) {
+            llvm::SmallVector<ClassTemplatePartialSpecializationDecl *> partial;
+            pattern->getPartialSpecializations(partial);
+            if (!partial.empty() || std::ranges::any_of(pattern->specializations(), [](auto const *instance) {
+                    return instance->isExplicitSpecialization();
+                }))
+                return {record};
+        }
+        return std::ranges::to<Named>(record->lookup(member->getMember()));
+    }
+
+    // Whether each function in `named` that accepts this number of arguments only gets the value of `e`, which is one
+    // of them. Also if nothing is named: then the call is unknown. `isOneCalled`: whether it has to be one of these.
+    static bool isReadByAll(Named const &named, auto const &arguments, Expr const *e, bool isOneCalled = true) {
+        std::vector<Expr const *> const args(arguments.begin(), arguments.end());
+        auto const index = std::ranges::find(args, static_cast<Stmt const *>(e), withoutWrappers) - args.begin();
+        bool isFound = named.empty() || !isOneCalled;
+        for (auto const *decl : named) {
+            auto const *fd = decl->getUnderlyingDecl()->getAsFunction();
+            if (!fd || fd->hasCXXExplicitFunctionObjectParameter() ||
+                std::ranges::any_of(args, llvm::IsaPred<PackExpansionExpr>))
+                return false;
+            bool const isAnyNumber =
+                fd->isVariadic() || std::ranges::any_of(fd->parameters(), [](auto const *parameter) {
+                    return parameter->isParameterPack();
+                });
+            if (args.size() < fd->getMinRequiredArguments() || (args.size() > fd->getNumParams() && !isAnyNumber))
+                continue;
+            if (!isOnlyGivenValue(fd, static_cast<std::size_t>(index)))
+                return false;
+            isFound = true;
+        }
+        return isFound;
     }
 };
 
@@ -600,6 +827,21 @@ bool isOne(Moves::Step const &step, ASTContext const &ctx) {
     return !step.size || constantValue(step.size->IgnoreParenImpCasts(), ctx) == 1;
 }
 
+// The number that a counter gets from `e`: `x` for `{x}` if that has no type of its own, as in a template. Null if it
+// is not known to be one number, so that it does not count as zero. `{}` is zero, and stays as it is. So does a list
+// that has a type: it shows in the result that there is a start, whatever is in it.
+Expr const *startValue(Expr const *e) {
+    while (auto const *list = dyn_cast<InitListExpr>(e->IgnoreParenImpCasts())) {
+        if (list->getNumInits() == 0 || !list->getType()->isVoidType())
+            return list;
+        if (list->getNumInits() != 1 || isa<PackExpansionExpr>(list->getInit(0)))
+            return nullptr;
+        e = list->getInit(0);
+    }
+    QualType const type = e->IgnoreParenImpCasts()->getType();
+    return type->isDependentType() || type->isArithmeticType() || type->isEnumeralType() ? e : nullptr;
+}
+
 // Where the counter can be when the loop starts, or nothing if that is not known. It can have counted up before. `all`:
 // what the whole function does with it.
 std::optional<std::vector<Expr const *>> startsOf(VarDecl const *counter, LoopParts const &loop, Moves const &all,
@@ -634,9 +876,12 @@ export bool addsTo(Expr const *container, Stmt const *body, Symbols const &symbo
     return Changed{{body}, symbols}.grows(container);
 }
 
+namespace {
+
 // What `loop` counts up to, if every iteration brings it closer to that. A bound that grows in the loop, or that is not
-// the same thing in every iteration, is not one.
-export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symbols, ASTContext const &ctx) {
+// the same thing in every iteration, is not one. This does not need a proof that the counter is only read, see
+// findCount.
+std::optional<Count> chooseCount(LoopParts const &loop, Symbols const &symbols, ASTContext const &ctx) {
     std::optional<Changed> changed;
     for (auto [op, lhs, rhs] : comparisons(loop)) {
         for (int side = 0; side < 2; ++side, std::swap(lhs, rhs), op = BinaryOperator::reverseComparisonOp(op)) {
@@ -693,10 +938,31 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
                 if (!bound || isBeyond || (op == BO_NE && starts->empty() && *bound < 1))
                     continue;
             }
+            // a step can come before the first comparison
+            if (bound && op == BO_NE && std::ranges::any_of(*starts, [&](Expr const *start) {
+                    Expr const *value = startValue(start);
+                    return value && constantValue(value, ctx).value_or(0) >= *bound;
+                }))
+                return std::nullopt;
             return Count{.counter = counter, .bound = rhs, .starts = *std::move(starts)};
         }
     }
     return std::nullopt;
+}
+
+} // namespace
+
+// The same, or nothing if it is not proven that this is right: if something may change the counter in a template, or if
+// it is not known where the counter starts. Another counter does not take its place then: a function that is called can
+// make the bound of that other one larger.
+export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symbols, ASTContext const &ctx) {
+    auto count = chooseCount(loop, symbols, ctx);
+    if (!count)
+        return std::nullopt;
+    Moves all{count->counter, ctx};
+    all.add(owner(count->counter)->getBody());
+    std::ranges::transform(count->starts, count->starts.begin(), startValue);
+    return all.isProven() && !std::ranges::contains(count->starts, nullptr) ? count : std::nullopt;
 }
 
 } // namespace csa

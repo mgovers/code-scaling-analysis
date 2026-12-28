@@ -247,16 +247,7 @@ FunctionDecl const *pickOverload(auto const &candidates, std::size_t nargs) {
     return picked;
 }
 
-CXXRecordDecl const *recordOf(QualType type) {
-    type = type.getCanonicalType();
-    if (type->isPointerType())
-        type = type->getPointeeType().getCanonicalType();
-    if (auto const *tst = type->getAs<TemplateSpecializationType>())
-        if (auto const *td = tst->getTemplateName().getAsTemplateDecl())
-            if (auto const *ctd = dyn_cast<ClassTemplateDecl>(td))
-                return ctd->getTemplatedDecl();
-    return type->getAsCXXRecordDecl();
-}
+using csa::recordOf; // the other one below would hide it
 
 // Whether every instance of `record`, a class in a template, has the member functions called `name` as they are written
 // in it. Not if a specialization of the class or of such a function replaces them, or can do so where it is not looked
