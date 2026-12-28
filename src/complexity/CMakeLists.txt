@@ -6,6 +6,7 @@
 add_library(csa_polynomial)
 target_sources(csa_polynomial PUBLIC FILE_SET CXX_MODULES FILES polynomial.cppm)
 target_compile_features(csa_polynomial PUBLIC cxx_std_23)
+target_compile_options(csa_polynomial PRIVATE -Wall -Wextra)
 
 # the Clang AST analysis
 add_library(csa_analysis)
@@ -73,3 +74,4 @@ endif()
 
 add_executable(csa-complexity main.cpp)
 target_link_libraries(csa-complexity PRIVATE csa_analysis)
+target_compile_options(csa-complexity PRIVATE -Wall -Wextra)
