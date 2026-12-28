@@ -71,6 +71,11 @@
 //
 // CHECK: ex::copies_member_default O(1) incomplete
 // CHECK: ex::copies_argument_default O(unknown(ex::takes_defaults)) incomplete
+// also if the function makes another copy itself, which is counted, and after a default value in a default value
+// CHECK: ex::copies_and_member_default O(count(input)) incomplete
+// CHECK: ex::copies_and_nested_default O(count(input)) incomplete
+// the parameter of a copy constructor that the compiler writes has no name, so its size cannot be shown
+// CHECK: ex::Copied::Copied O(1) incomplete
 //
 // A copy that a called function makes is listed, and not counted: what the size of an argument is in the call does not
 // say what it is when the function copies it. `copies_swapped_text` passes three characters and copies `large`, and
@@ -189,6 +194,16 @@
 // Each row gets the size of `w` by the assignment, and the loops do not notice that. This is too low.
 //
 // XFAIL: ex::loops_over_assigned O(count(v)*count(w)^2)
+//
+// Names leave out casts and `this->`, so that two objects can have the same name. `copies_hidden` copies the member of
+// the base class, and not the one of `WithHidden` that has the same name. A loop has the same gap. `replace` copies the
+// member and then the parameter. There is no name yet that shows which is the member: `this->row` is as in the code.
+//
+// XFAIL: ex::copies_hidden O(count(d.WithText::text)) complete
+// XFAIL: ex::loops_over_hidden O(count(d.WithText::text)) complete
+// XFAIL: ex::Holder::replace O(count(row) + count(this->row)) complete
+// control: with this name, it is clear which one it is
+// CHECK: ex::copies_qualified O(count(d.WithText::text)) complete
 //
 // Too high as well: code that does not run, or only the first time, counts as any other, not only for copies.
 //
@@ -320,7 +335,6 @@ void copies_swapped_row_in_call(Rows &rows, Row &large) {
         row.swap(large);
     }
 }
-void constructs_there(Row const &v) { constructs(v); }
 void copies_swapped_row_in_row(Rows &rows, Row &large) {
     for (auto &row : rows) {
         for (int x : row) {
@@ -378,6 +392,28 @@ struct Job {
     Row copy = input;
 };
 void copies_member_default(Row const &big, Row const &input) { Job job{big}; }
+void copies_and_member_default(Row const &big, Row const &input) {
+    Row copy = input;
+    Job job{big};
+}
+struct Inner {
+    Row const &input;
+    int number = 0;
+};
+int pick(Inner const &, Row) { return 0; }
+struct JobWithNested {
+    Row const &input;
+    int number = pick(Inner{input}, input);
+};
+void copies_and_nested_default(Row const &big, Row const &input) {
+    Row copy = input;
+    JobWithNested job{big};
+}
+struct Copied {
+    Row row;
+    Copied(Copied const &) = default;
+};
+void copies_class_once(Copied const &object) { Copied copy = object; }
 Row copied(Row const &v) { return v; }
 struct JobWithCall {
     Row const &input;
@@ -573,6 +609,28 @@ void loops_over_assigned(Rows &v, Row const &w) {
         row.clear();
     }
 }
+struct WithText {
+    std::string text;
+};
+struct WithHidden : WithText {
+    std::string text;
+};
+std::string copies_hidden(WithHidden const &d) { return static_cast<WithText const &>(d).text; }
+std::string copies_qualified(WithHidden const &d) { return d.WithText::text; }
+int loops_over_hidden(WithHidden const &d) {
+    int sum = 0;
+    for (char c : static_cast<WithText const &>(d).text) {
+        sum += c;
+    }
+    return sum;
+}
+struct Holder {
+    Row row;
+    void replace(Row const &row) {
+        Row old = this->row;
+        this->row = row;
+    }
+};
 void copies_in_typeid(Row const &v) { static_cast<void>(typeid(Row(v))); }
 void copies_in_discarded(Row const &v) {
     if constexpr (sizeof(int) == 1) {

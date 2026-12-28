@@ -116,6 +116,8 @@ checked. These are choices:
 - Only the function that makes a copy counts it. In every function that calls it, directly or not, the copy is left out
   and listed, because the function can change an argument before it copies it. An argument that is passed by value is
   copied by the caller. In a recursion, all copies are listed.
+- An algorithm can copy the function object that it is given any number of times. Unless that is trivial or impossible,
+  `(copies of a function object)` is listed.
 - The size of a container that is copied has its name, also if the function makes it larger before.
 - Finding, adding or removing one key in an unordered container of the standard library (`std::unordered_map` and the
   like) counts as constant. **That is the average, not the worst case**, which is linear in the size of the container: it
@@ -133,6 +135,9 @@ And these are known gaps, which do not show in the result:
 - An overrider in another source file is not seen if there is one in this file.
 - A loop does not notice that a function that it calls makes a container or a bound larger, or changes the step to zero
   (`i += step`, or `i += block.size()` after reading an empty block).
+- Names leave out casts and `this->`, so two objects can get the same name, in loops and in copies. Examples are a
+  member of a base class and one of the derived class (`static_cast<Base const &>(d).name` becomes `d.name`), and a member
+  and a parameter (`this->row` becomes `row`).
 - Code that the compiler rejected can be missing altogether.
 - The cost of an own `get` for structured bindings, of catching an exception by value, of functions that a `cleanup`
   attribute names, and of constructing an array with a variable length (a compiler extension) is not counted.
