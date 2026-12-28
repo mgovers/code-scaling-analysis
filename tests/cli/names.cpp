@@ -40,3 +40,11 @@ void calls() {
     int const number = box;
     titled<"a<b">(number + box.get(1, "") + box.get());
 }
+
+// no instance, so the names as written are reported
+namespace {
+template <class T> struct NeverUsed {
+    ~NeverUsed() {}
+    operator T() const { return T{}; }
+};
+} // namespace

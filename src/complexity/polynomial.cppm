@@ -7,15 +7,19 @@ module;
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <compare>
+#include <concepts>
 #include <cstddef>
 #include <expected>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -232,6 +236,21 @@ export class Symbol {
     }
 };
 
+// Coefficients and exponents stop at the largest number. If they wrapped, a term could vanish, and the cost would be
+// too low without a sign. The standard library has this from C++26 on.
+template <std::signed_integral T> T saturatingAdd(T a, T b) {
+    T result{};
+    if (!__builtin_add_overflow(a, b, &result))
+        return result;
+    return a < 0 ? std::numeric_limits<T>::min() : std::numeric_limits<T>::max();
+}
+template <std::signed_integral T> T saturatingMultiply(T a, T b) {
+    T result{};
+    if (!__builtin_mul_overflow(a, b, &result))
+        return result;
+    return (a < 0) != (b < 0) ? std::numeric_limits<T>::min() : std::numeric_limits<T>::max();
+}
+
 export using Monomial = std::map<Symbol, int>; // symbol -> exponent
 
 export struct Poly {
@@ -260,7 +279,7 @@ export struct Poly {
             coefficient += static_cast<double>(c);
             int total = 0;
             for (auto const &[symbol, exponent] : monomial)
-                total += exponent;
+                total = saturatingAdd(total, exponent);
             highest = std::max(highest, total);
         }
         return std::pow(static_cast<double>(terms.size()), degree) <= 256 && std::pow(coefficient, degree) <= 1e15 &&
@@ -281,7 +300,7 @@ export struct Poly {
 
     Poly &operator+=(Poly const &o) {
         for (auto const &[m, c] : o.terms)
-            terms[m] += c;
+            terms[m] = saturatingAdd(terms[m], c);
         return *this;
     }
     friend Poly operator+(Poly a, Poly const &b) { return a += b; }
@@ -301,8 +320,7 @@ export struct Poly {
                 if (!it->second)
                     kept[sym] = e;
                 else
-                    for (int k = 0; k < e; ++k)
-                        factors = factors * *it->second;
+                    factors = factors * it->second->power(e);
             }
             term.terms[std::move(kept)] = c;
             result += term * factors;
@@ -330,7 +348,7 @@ export struct Poly {
                 int found = 0;
                 for (auto const &[other, exponent] : m)
                     if (other.withoutPlace() == sym)
-                        found += exponent;
+                        found = saturatingAdd(found, exponent);
                 times = times < 0 ? found / e : std::min(times, found / e);
             }
             Monomial rest = m;
@@ -346,9 +364,7 @@ export struct Poly {
             std::erase_if(rest, [](auto const &factor) { return factor.second == 0; });
             Poly term;
             term.terms[rest] = c;
-            for (int k = 0; k < times; ++k)
-                term = term * replacement;
-            result += term;
+            result += term * replacement.power(times);
         }
         return result;
     }
@@ -358,10 +374,28 @@ export struct Poly {
             for (auto const &[mb, cb] : b.terms) {
                 Monomial m = ma;
                 for (auto const &[s, e] : mb)
-                    m[s] += e;
-                r.terms[m] += ca * cb;
+                    m[s] = saturatingAdd(m[s], e);
+                r.terms[m] = saturatingAdd(r.terms[m], saturatingMultiply(ca, cb));
             }
         return r;
+    }
+    Poly power(int exponent) const {
+        Poly result = constant(1);
+        if (terms.size() > 1) { // squaring is slower for a sum: it multiplies long results with each other
+            for (int k = 0; k < exponent; ++k)
+                result = result * *this;
+            return result;
+        }
+        // an exponent can be as large as an `int`
+        Poly square = *this;
+        while (exponent > 0) {
+            if (exponent % 2 == 1)
+                result = result * square;
+            exponent /= 2;
+            if (exponent > 0)
+                square = square * square;
+        }
+        return result;
     }
 };
 
@@ -391,23 +425,25 @@ export Poly repeat(Poly const &iterations, LoopId loop, std::optional<LoopId> pa
             std::ranges::any_of(m, [&](auto const &f) { return !f.first.isLog() && isOpen(f.first, SizeKind::total); });
         bool absorbed = covered;
         Monomial closed;
+        auto multiplyBy = [&](Symbol const &s, int exponent) { closed[s] = saturatingAdd(closed[s], exponent); };
         for (auto const &[sym, e] : m) {
             if (isOpen(sym, SizeKind::total)) {
-                closed[sym.as(SizeKind::total, sym.isLog() ? std::nullopt : partitionOf)] += e;
+                multiplyBy(sym.as(SizeKind::total, sym.isLog() ? std::nullopt : partitionOf), e);
             } else if (isOpen(sym, SizeKind::part)) {
                 int longest = e;
                 if (!sym.isLog() && !covered) { // one factor is summed; the others are at most the largest part
-                    closed[sym.as(SizeKind::total, partitionOf)] += 1;
+                    multiplyBy(sym.as(SizeKind::total, partitionOf), 1);
                     --longest;
                     covered = absorbed = true;
                 }
                 if (longest > 0)
-                    closed[sym.as(SizeKind::max, std::nullopt)] += longest;
+                    multiplyBy(sym.as(SizeKind::max, std::nullopt), longest);
             } else {
-                closed[sym] += e;
+                multiplyBy(sym, e);
             }
         }
-        (absorbed ? summed : multiplied).terms[closed] += c;
+        long &coefficient = (absorbed ? summed : multiplied).terms[closed];
+        coefficient = saturatingAdd(coefficient, c);
     }
     return iterations * multiplied + summed;
 }
@@ -425,6 +461,13 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
     auto fail = [&](std::string const &what) {
         return std::unexpected(what + " at position " + std::to_string(pos) + " in '" + std::string(text) + "'");
     };
+    // the digits at `pos`
+    auto parseNumber = [&]<std::signed_integral T>(T &value) {
+        auto const [end, error] = std::from_chars(text.data() + pos, text.data() + text.size(), value);
+        if (error == std::errc::result_out_of_range)
+            value = std::numeric_limits<T>::max();
+        pos = static_cast<std::size_t>(end - text.data());
+    };
     auto parseSum = [&](this auto &&self) -> std::expected<Poly, std::string> {
         auto parseFactor = [&]() -> std::expected<Poly, std::string> {
             skip();
@@ -441,8 +484,7 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
                 base = *inner;
             } else if (pos < text.size() && std::isdigit(static_cast<unsigned char>(text[pos]))) {
                 long v = 0;
-                while (pos < text.size() && std::isdigit(static_cast<unsigned char>(text[pos])))
-                    v = v * 10 + (text[pos++] - '0');
+                parseNumber(v);
                 base = Poly::constant(v);
             } else {
                 std::size_t const start = pos;
@@ -471,12 +513,8 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
                 int e = 0;
                 if (pos >= text.size() || !std::isdigit(static_cast<unsigned char>(text[pos])))
                     return fail("expected an exponent");
-                while (pos < text.size() && std::isdigit(static_cast<unsigned char>(text[pos])))
-                    e = e * 10 + (text[pos++] - '0');
-                Poly power = Poly::constant(1);
-                for (int k = 0; k < e; ++k)
-                    power = power * base;
-                base = std::move(power);
+                parseNumber(e);
+                base = base.power(e);
             }
             return base;
         };
@@ -543,7 +581,7 @@ std::pair<int, int> degrees(Monomial const &m, bool withPlaceholders = true) {
     int d = 0, l = 0;
     for (auto const &[s, e] : m)
         if (withPlaceholders || !isPlaceholder(s.kind()))
-            (s.isLog() ? l : d) += e;
+            (s.isLog() ? l : d) = saturatingAdd(s.isLog() ? l : d, e);
     return {d, l};
 }
 

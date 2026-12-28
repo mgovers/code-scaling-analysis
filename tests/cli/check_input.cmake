@@ -325,6 +325,19 @@ if(out MATCHES "${escape}|${control}")
     message(FATAL_ERROR "a control character in the text output:\n${out}")
 endif()
 
+# the JSON output can end up in a terminal too; it still means the same name
+string(ASCII 127 delete)
+set(name "ö${escape}c${control}d${delete}.cpp")
+file(WRITE "${WORK_DIR}/escape/${name}" "void größe() {}\n")
+run(0 --json "escape/${name}" --)
+expect("${out}" "/ö\\u001bc\\u009bd\\u007f.cpp\"")
+expect("${out}" "\"größe\"")
+if(out MATCHES "${escape}|${control}|${delete}")
+    message(FATAL_ERROR "a control character in the JSON output:\n${out}")
+endif()
+string(JSON file GET "${out}" 0 file)
+expect("${file}" "/${name}")
+
 # --- exit status
 file(WRITE "${WORK_DIR}/good.cpp" "void good() {}\n")
 file(
@@ -464,3 +477,97 @@ foreach(
 endforeach()
 expect_all_analyzed(OFF 1 good.cpp does_not_exist.cpp --)
 expect("${err}" "csa-complexity: not analyzed: does_not_exist.cpp")
+
+# --- the code of a template is only left out for an instance that shows it. Clang leaves out an initializer with an error,
+# without a mark in the result of the instance, so here both are reported.
+file(
+    WRITE "${WORK_DIR}/instance.cpp"
+    "int work(int n) { int s = 0; for (int i = 0; i < n; ++i) s += i; return s; }
+template <class T> struct Sum {
+    int total;
+    explicit Sum(int n) : total(work(n) + T::offset) {}
+};
+void use(int n) { Sum<int> sum{n}; }
+"
+)
+run(0 --hide-diagnostics instance.cpp --)
+expect("${out}" ": Sum::Sum<T>\n")
+expect("${out}" ": Sum<int>::Sum\n")
+
+# A defaulted function runs code of the bases, of which this instance has none. Only checked here that the template is
+# there: its result does not say that the bases can cost something.
+file(
+    WRITE "${WORK_DIR}/defaulted.cpp"
+    "template <class... Bases> struct All : Bases... { All &operator=(All const &) = default; };
+void use(All<> &a, All<> const &b) { a = b; }
+"
+)
+run(0 defaulted.cpp --)
+expect("${out}" ": All::operator=\n")
+expect("${out}" ": All<>::operator=\n")
+
+# An instance only stands for the template in its own source file. In another one, the same code can be another function:
+# here `inline namespace` makes it one, which calls another `Kernel`. So `slow.cpp` has the code of all templates, and
+# `fast.cpp` only that of the member that it does not use. The order of the files does not matter.
+file(
+    WRITE "${WORK_DIR}/kernels/loop.hpp"
+    "template <class T> struct Kernel;
+template <class T> struct Loop {
+    int run(int n) { return Kernel<T>::step(n); }
+    int unused(int n) { return n; }
+};
+"
+)
+file(
+    WRITE "${WORK_DIR}/kernels/fast.cpp"
+    "namespace lib { inline namespace fast {
+#include \"loop.hpp\"
+template <class T> struct Kernel { static int step(int n) { return n; } };
+} }
+int use(int n) { return lib::Loop<int>{}.run(n); }
+"
+)
+file(
+    WRITE "${WORK_DIR}/kernels/slow.cpp"
+    "namespace lib { inline namespace slow {
+#include \"loop.hpp\"
+template <class T> struct Kernel { static int step(int n) { int s = 0; for (int i = 0; i < n; ++i) s += i; return s; } };
+} }
+"
+)
+set(expected
+    "lib::Kernel::step linear"
+    "lib::Kernel<int>::step constant"
+    "lib::Loop::run constant" # at least, it calls another template
+    "lib::Loop::unused constant" # once for each source file
+    "lib::Loop::unused constant"
+    "lib::Loop<int>::run constant"
+    "use constant"
+)
+foreach(
+    sources
+    IN
+    ITEMS
+        "kernels/fast.cpp;kernels/slow.cpp"
+        "kernels/slow.cpp;kernels/fast.cpp"
+)
+    run(0
+        --hide-diagnostics
+        --json
+        --path-filter=kernels/
+        ${sources}
+        --
+    )
+    string(JSON last LENGTH "${out}")
+    math(EXPR last "${last} - 1")
+    set(entries "")
+    foreach(i RANGE ${last})
+        string(JSON function GET "${out}" ${i} function)
+        string(JSON class GET "${out}" ${i} class)
+        list(APPEND entries "${function} ${class}")
+    endforeach()
+    list(SORT entries)
+    if(NOT entries STREQUAL expected)
+        message(FATAL_ERROR "expected ${expected}\nbut got ${entries}")
+    endif()
+endforeach()
