@@ -187,7 +187,9 @@ csa-complexity --bound 'total(row_indptr_[...])=nnz' --bound 'nnz=n_tree + n_cyc
 `--bound '<pattern>=<expression>'` replaces the symbol `<pattern>`, spelled as the results print it, by
 `<expression>`, a polynomial in symbols and integers with `+`, `*`, `^` and parentheses. The pattern may also be a
 product of symbols (`max(X)*total(X)`), which is replaced wherever it divides a term. Bounds apply in the order given,
-so a later one can rewrite what an earlier one introduced.
+so a later one can rewrite what an earlier one introduced. A bound is refused if it, or a part of it, has a degree above
+32 or more than 256 terms. This limit is per bound: several bounds together, or a long one that the code raises to a
+power, can still take very long, and several after each other can even give a result that is too low.
 
 The analysis does not check a bound. A result is only as good as its hints, so keep them next to it.
 
