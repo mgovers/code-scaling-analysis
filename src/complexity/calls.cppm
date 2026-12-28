@@ -61,6 +61,8 @@ export class CostEvaluator {
     // The cost of the current function leaves out something that is not constant, as far as is known: the function
     // `what` of a library, or a description in parentheses.
     virtual void leaveOut(std::string what) = 0;
+    // Whether to count a copy of a container that the current function makes itself. Otherwise it is left out.
+    virtual bool countsCopy() = 0;
 
   protected:
     ~CostEvaluator() = default;
@@ -466,8 +468,13 @@ export class CallAnalyzer {
             evaluator_.leaveOut("(code with errors)");
         if (auto const *construct = dyn_cast<CXXConstructExpr>(s)) {
             std::vector<Expr const *> const args{construct->arg_begin(), construct->arg_end()};
-            return costOf(args) + hiddenCallCost(construct->getConstructor(), args);
+            // a compiler may leave out this copy: then it is not known what is copied
+            bool const isOptional = construct->getConstructor()->isCopyConstructor() && construct == returnedVariable_;
+            return costOf(args) +
+                   hiddenCallCost(construct->getConstructor(), isOptional ? std::vector<Expr const *>{} : args);
         }
+        if (auto const *result = dyn_cast<ReturnStmt>(s); result && result->getNRVOCandidate() && result->getRetValue())
+            returnedVariable_ = result->getRetValue()->IgnoreImplicit();
         if (auto const *inherited = dyn_cast<CXXInheritedCtorInitExpr>(s))
             return hiddenCallCost(inherited->getConstructor());
         if (auto const *temporary = dyn_cast<CXXBindTemporaryExpr>(s))
@@ -521,6 +528,7 @@ export class CallAnalyzer {
     std::map<VarDecl const *, Expr const *> fixedValues_;                  // see csa::fixedValue
     std::map<QualType, std::set<FunctionDecl const *>, TypeOrder> makers_; // see makersIn
     std::map<Symbol, bool> changes_;                                       // see isChanged
+    Expr const *returnedVariable_ = nullptr; // a local variable in a `return` that the caller gets without a copy
 
     static std::vector<Expr const *> arguments(Expr const *call) {
         if (auto const *ce = dyn_cast<CallExpr>(call))
@@ -648,6 +656,8 @@ export class CallAnalyzer {
     Poly opaqueCallCost(FunctionDecl const *fd, std::vector<Expr const *> const &args, Name name = {}) {
         if (library_.isConstant(fd, args) || isThinConstant(fd, args))
             return {};
+        if (auto copy = containerCopyCost(fd, args); copy && evaluator_.countsCopy())
+            return *std::move(copy);
         if (name.text.empty())
             name = symbols_.nameOfCallee(fd);
         if (!definition(fd) || !library_.isSystem(fd))
@@ -672,6 +682,65 @@ export class CallAnalyzer {
             return Poly::symbol(Symbol{SizeKind::unknown, std::move(name)});
         evaluator_.leaveOut(std::move(name.text));
         return {};
+    }
+
+    // The cost of `fd` if it is proven that all it does is copying a container of the library, element by element: a
+    // copy constructor, a copy assignment, or adding a container to a container of those. Nothing if it is something
+    // else, or if there is no name for the size of what is copied.
+    std::optional<Poly> containerCopyCost(FunctionDecl const *fd, std::vector<Expr const *> const &args) {
+        auto const *method = dyn_cast<CXXMethodDecl>(fd);
+        if (!method || args.empty())
+            return std::nullopt;
+        QualType const type = ctx_.getCanonicalTagType(method->getParent());
+        int const levels = library_.copiedLevels(type);
+        if (levels == 0 || levels > 2) // more than two have sizes for which there is no name
+            return std::nullopt;
+        if (auto const *constructor = dyn_cast<CXXConstructorDecl>(method))
+            return constructor->isCopyConstructor() ? copiedSize(args.front(), type, levels) : std::nullopt;
+        if (method->isCopyAssignmentOperator()) // it also destroys what was there
+            return isDestroyedInOneStep(type) ? copiedSize(args.back(), type, levels) : std::nullopt;
+        // Not `emplace_back`: that can call any constructor. If the outer container has to grow, it moves the others,
+        // which is one step for each. Before C++11, a vector copies them, with all that is in them.
+        bool const isAdded =
+            method->getIdentifier() && (method->getName() == "push_back" || method->getName() == "push_front");
+        QualType const element = elementType(type, ctx_);
+        if (!isAdded || !ctx_.getLangOpts().CPlusPlus11 || !isDestroyedInOneStep(element))
+            return std::nullopt;
+        bool const isMoved = method->getParamDecl(0)->getType()->isRValueReferenceType();
+        return isMoved ? Poly{} : copiedSize(args.front(), element, 1);
+    }
+
+    bool isDestroyedInOneStep(QualType type) const {
+        auto const *record = type->getAsCXXRecordDecl();
+        auto const *destructor = record && record->hasDefinition() ? record->getDestructor() : nullptr;
+        return destructor && library_.isConstant(destructor);
+    }
+
+    // The number of elements in `source`, a container of this `type`, and with 2 `levels` also of what is in those. It
+    // is the same as for a loop over them. Nothing if there is no name for it, as in the copy constructor that the
+    // compiler writes for a class, or for an object of another class that is converted: its size can be another one.
+    std::optional<Poly> copiedSize(Expr const *source, QualType type, int levels) {
+        // names do not show casts, so each has to be to the same type
+        for (Expr const *next = source; next;) {
+            source = next->IgnoreImplicit()->IgnoreParenImpCasts();
+            auto const *call = dyn_cast<CXXMemberCallExpr>(source);
+            if (!source->isGLValue() || !ctx_.hasSameUnqualifiedType(source->getType(), type) ||
+                (call && isa_and_nonnull<CXXConversionDecl>(call->getMethodDecl())))
+                return std::nullopt;
+            auto const *cast = dyn_cast<ExplicitCastExpr>(source);
+            next = cast ? cast->getSubExpr() : movedFrom(source); // a constant, which cannot be moved
+        }
+        auto const *root = rootVariable(source);
+        Name name = symbols_.name(source);
+        // the iterator in `for (auto row : rows)` is implicit
+        if ((root && (root->isImplicit() || !root->getIdentifier())) || name.text.contains(' '))
+            return std::nullopt;
+        auto size = loops_.sizeOf(Range{SizeKind::count, source}, LoopNest::PartRule::element);
+        if (size.partitionOf) // the loop can swap each element in turn with the same large one, and copy that
+            return std::nullopt;
+        if (levels == 2)
+            size.value += Poly::symbol(Symbol{SizeKind::total, std::move(name)});
+        return std::move(size.value);
     }
 
     // The cost of a function that is called without a call in the code that says what the sizes in its cost are, such
@@ -1211,6 +1280,12 @@ export class CallAnalyzer {
         bool callsCode = false;
         std::vector<std::vector<FunctionDecl const *>> called;
         for (auto const *a : arguments(call)) {
+            // the algorithm may pass it on by value, any number of times
+            QualType const type = a->getType().getNonReferenceType();
+            auto const *record = isCallable(type) ? type->getAsCXXRecordDecl() : nullptr;
+            if (record && !type.isTriviallyCopyableType(ctx_) &&
+                (record->hasUserDeclaredCopyConstructor() || !record->defaultedCopyConstructorIsDeleted()))
+                evaluator_.leaveOut("(copies of a function object)");
             std::vector<FunctionDecl const *> functions;
             auto const *lambda = dyn_cast<LambdaExpr>(a->IgnoreParenImpCasts());
             if (!lambda) {

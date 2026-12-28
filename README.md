@@ -26,7 +26,7 @@ tmp/build/src/complexity/csa-complexity tests/cli/unknown.cpp -- -std=c++23
     cost  = n*unknown(lib::solve) + 4*n + 1
     class = at least linear O(n*unknown(lib::solve))
 .../tests/cli/unknown.cpp:18: copy
-    cost  = 1
+    cost  = 3
     class = at least constant O(1)
     not counted = std::vector::vector
 .../tests/cli/unknown.cpp:20: sum
@@ -83,7 +83,7 @@ the end of this section.
   down, multiply or divide their variable, follow a list, or repeat a search have no size yet.
 - **Library functions that are left out.** The bodies of functions in system headers, such as the standard library, are
   not analyzed. Some algorithms are modelled, and a list in `src/complexity/library.cppm` has the functions that are
-  known to be constant. Any other one, such as copying a vector, is left out of the cost, and listed separately. So are
+  known to be constant. Any other one, such as resizing a vector, is left out of the cost, and listed separately. So are
   operations that depend on the parameters of a template that is not instantiated, and expressions with compile errors.
   The exception are views, `std::ranges::empty` and the like: what these cost depends on the range and on the function
   that they are given, so their bodies are followed. If all in there is constant, so is the call. If not, it is left out.
@@ -104,6 +104,26 @@ A result that is not incomplete is meant as an upper bound on how the cost grows
 checked. These are choices:
 
 - Allocating memory, taking a lock and adding to the end of a vector count as constant.
+- Copying a vector, string, deque, list, map or set costs its number of elements, and one in another one also the
+  elements in those. That is only so if all code that runs is from the library, and copying an element is constant, and
+  only for these:
+  - a copy constructor;
+  - an assignment to a vector or string, unless its elements have to be destroyed, as in a vector of strings;
+  - `push_back` and `push_front` of such a vector or string, from C++11 on. Before that, a vector that grows copies all
+    that is in it.
+
+  Any other copy is left out and listed. Examples are assigning a map, set, list or deque, `emplace_back`, adding a
+  container to a map or set, elements of a class of your own, a class that has a container as a member, a map or set that
+  is not ordered by numbers or pointers, and a container with a hash, of which the table can be much larger than what is
+  in it. So is a copy of the element that a loop is at, because the loop can swap each in turn with a large one, and one
+  in the default value of a member or parameter, which can have the same names for other variables. A copy that the
+  compiler leaves out, and a move, cost nothing. Destroying a container is listed too, unless that is constant.
+- Only the function that makes a copy counts it. In every function that calls it, directly or not, the copy is left out
+  and listed, because the function can change an argument before it copies it. An argument that is passed by value is
+  copied by the caller. In a recursion, all copies are listed.
+- An algorithm can copy the function object that it is given any number of times. Unless that is trivial or impossible,
+  `(copies of a function object)` is listed.
+- The size of a container that is copied has its name, also if the function makes it larger before.
 - Finding, adding or removing one key in an unordered container of the standard library (`std::unordered_map` and the
   like) counts as constant. **That is the average, not the worst case**, which is linear in the size of the container: it
   assumes that the hash spreads the keys well, and that the maximum load factor is not raised. In a `std::map` or
@@ -122,6 +142,9 @@ And these are known gaps, which do not show in the result:
   (`i += step`, or `i += block.size()` after reading an empty block).
 - In a template that is not instantiated, a loop may not notice that its body changes the counter, such as through a call,
   and a start in braces (`for (T i{-first}; ...)`) is taken as zero.
+- Names leave out casts and `this->`, so two objects can get the same name, in loops and in copies. Examples are a
+  member of a base class and one of the derived class (`static_cast<Base const &>(d).name` becomes `d.name`), and a member
+  and a parameter (`this->row` becomes `row`).
 - Code that the compiler rejected can be missing altogether.
 - The cost of an own `get` for structured bindings, of catching an exception by value, of functions that a `cleanup`
   attribute names, and of constructing an array with a variable length (a compiler extension) is not counted.
@@ -149,8 +172,8 @@ fills the container, it is the size that it gets.
 - **On average** means that the hash spreads the keys, and that `max_load_factor` is not raised with the number of keys.
 - **Behind a pointer or iterator,** the container is named as in a loop over it: `count(*p)` for `p->find(key)`.
 - **Several elements at once** are not worked out, and also under `not counted`: inserting a range or a list, erasing a
-  range, `clear`, `merge`, copying, and `equal_range` of an ordered container with a key of another type. So are
-  `extract` and inserting a node.
+  range, `clear`, `merge`, assigning, and `equal_range` of an ordered container with a key of another type. So are
+  `extract` and inserting a node. What copying a whole container costs is described [above](#what-is-not-known).
 
 This is only used if it is known that the call is to one of these containers. In a template that is not instantiated, for
 example, `m.count(key)` counts as an algorithm that goes through all elements.
@@ -189,7 +212,9 @@ csa-complexity --bound 'total(row_indptr_[...])=nnz' --bound 'nnz=n_tree + n_cyc
 `--bound '<pattern>=<expression>'` replaces the symbol `<pattern>`, spelled as the results print it, by
 `<expression>`, a polynomial in symbols and integers with `+`, `*`, `^` and parentheses. The pattern may also be a
 product of symbols (`max(X)*total(X)`), which is replaced wherever it divides a term. Bounds apply in the order given,
-so a later one can rewrite what an earlier one introduced.
+so a later one can rewrite what an earlier one introduced. A bound is refused if it, or a part of it, has a degree above
+32 or more than 256 terms. This limit is per bound: several bounds together, or a long one that the code raises to a
+power, can still take very long, and several after each other can even give a result that is too low.
 
 The analysis does not check a bound. A result is only as good as its hints, so keep them next to it.
 
@@ -307,7 +332,7 @@ says so, and also if one is gone. The start of `compare.py` has the exact rule.
 
 "Nothing worse" does not mean "not slower". These changes do not raise an alarm:
 
-- more of a cost that was not counted before, such as a second copy of a vector, also if it is in a loop;
+- more of a cost that was not counted before, such as resizing a second vector, also if it is in a loop;
 - a lambda of unknown cost that is replaced by another one: a lambda has no name, and what it costs is not in the
   result. The same goes for a loop of unknown size, and for a call of a function without a readable name
   (`unknown(call@N)`);

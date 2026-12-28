@@ -28,7 +28,8 @@
 // CHECK: ex::destroys_pointer O(1) incomplete
 // CHECK: ex::loads_block O(1) incomplete
 // CHECK: ex::swaps_arrays O(1) incomplete
-// CHECK: ex::smallest_text O(1) incomplete
+// both texts are copied to make the list; comparing them, and copying the result, is not counted
+// CHECK: ex::smallest_text O(count(a) + count(b)) incomplete
 // CHECK: ex::smallest_rank O(1) incomplete
 // CHECK: ex::largest_text O(1) incomplete
 // CHECK: ex::compares_texts O(1) incomplete
