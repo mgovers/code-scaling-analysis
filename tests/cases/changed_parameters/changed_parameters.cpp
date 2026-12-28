@@ -17,11 +17,11 @@
 // CHECK: ex::call_member_function O(member_function::s.size)
 // CHECK: ex::call_handed_over O(handed_over::s.size)
 //
-// another container: a pointer that is reassigned, and a copy. Passing `small` by value copies it, and assigning
-// `large` copies that.
+// another container: a pointer that is reassigned, and a copy. Passing `small` by value copies it. The
+// function also copies `large`, which is listed and not counted here.
 //
 // CHECK: ex::call_other_container O(count(*other_container::p))
-// CHECK: ex::call_other_copy O(count(large) + count(other_copy::v) + count(small))
+// CHECK: ex::call_other_copy O(count(other_copy::v) + count(small)) incomplete
 //
 // controls: the parameter, or what is used of it, is only read
 //

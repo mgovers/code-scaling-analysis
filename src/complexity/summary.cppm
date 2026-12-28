@@ -21,7 +21,7 @@ export struct FunctionSummary {
     std::vector<std::optional<VariableId>> params; // the variables in `cost` that are parameters, by position
     Poly cost;                                     // in terms of the parameters and other variables of the function
     std::set<std::string> notCounted;              // calls whose cost is left out of `cost`, and is not constant
-    std::set<std::string> copies;                  // functions that copy a container, of which `cost` has the size
+    bool hasCopies = false;                        // it copies a container itself, which `notCounted` has
     bool recursive = false;                        // it takes part in a recursion, or calls a function that does
 };
 

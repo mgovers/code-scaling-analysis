@@ -60,11 +60,8 @@ export class CostEvaluator {
     // The cost of the current function leaves out something that is not constant, as far as is known: the function
     // `what` of a library, or a description in parentheses.
     virtual void leaveOut(std::string what) = 0;
-    // the cost of the current function has the size of a container that `function` of the library copies
-    virtual void addCopy(std::string function) = 0;
-    // Whether this is in the default value of a member or parameter. That is written somewhere else: a name in it can
-    // be that of another variable here.
-    virtual bool isInDefault() const = 0;
+    // Whether to count a copy of a container that the current function makes itself. Otherwise it is left out.
+    virtual bool countsCopy() = 0;
 
   protected:
     ~CostEvaluator() = default;
@@ -657,10 +654,8 @@ export class CallAnalyzer {
     Poly opaqueCallCost(FunctionDecl const *fd, std::vector<Expr const *> const &args, Name name = {}) {
         if (library_.isConstant(fd, args) || isThinConstant(fd, args))
             return {};
-        if (auto copy = containerCopyCost(fd, args)) {
-            evaluator_.addCopy(symbols_.nameOfCallee(fd).text);
+        if (auto copy = containerCopyCost(fd, args); copy && evaluator_.countsCopy())
             return *std::move(copy);
-        }
         if (name.text.empty())
             name = symbols_.nameOfCallee(fd);
         if (!definition(fd) || !library_.isSystem(fd))
@@ -692,7 +687,7 @@ export class CallAnalyzer {
     // else, or if there is no name for the size of what is copied.
     std::optional<Poly> containerCopyCost(FunctionDecl const *fd, std::vector<Expr const *> const &args) {
         auto const *method = dyn_cast<CXXMethodDecl>(fd);
-        if (!method || args.empty() || evaluator_.isInDefault())
+        if (!method || args.empty())
             return std::nullopt;
         QualType const type = ctx_.getCanonicalTagType(method->getParent());
         int const levels = library_.copiedLevels(type);
@@ -739,21 +734,11 @@ export class CallAnalyzer {
         if ((root && (root->isImplicit() || !root->getIdentifier())) || name.text.contains(' '))
             return std::nullopt;
         auto size = loops_.sizeOf(Range{SizeKind::count, source}, LoopNest::PartRule::element);
-        if (size.partitionOf) // what the copies of all elements add up to is not known, see hasPart
+        if (size.partitionOf) // the loop can swap each element in turn with the same large one, and copy that
             return std::nullopt;
         if (levels == 2)
             size.value += Poly::symbol(Symbol{SizeKind::total, std::move(name)});
         return std::move(size.value);
-    }
-
-    // Whether `cost` depends on the size of an element of an enclosing loop. The elements add up to all that is in the
-    // range, but a copy of each does not have to: the loop can swap each in turn with the same large one.
-    static bool hasPart(Poly const &cost) {
-        return std::ranges::any_of(cost.terms, [](auto const &term) {
-            return std::ranges::any_of(term.first, [](auto const &factor) {
-                return factor.first.openOver() || factor.first.withoutLogarithm().kind() == SizeKind::max;
-            });
-        });
     }
 
     // The cost of a function that is called without a call in the code that says what the sizes in its cost are, such
@@ -1324,24 +1309,7 @@ export class CallAnalyzer {
         Bindings bindings;
         bindArguments(bindings.arguments, summary, def, call);
         bindClosures(bindings, call);
-        Poly cost = inCallerTerms(summary.cost, def, bindings);
-        if (hasPart(cost) || std::ranges::any_of(arguments(call), hasNoName) || evaluator_.isInDefault())
-            for (auto const &function : summary.copies)
-                evaluator_.leaveOut(function);
-        return cost;
-    }
-
-    // Whether nothing in this function shows what the size of the argument `e` is when the called one copies it: for a
-    // text that is written in the call, that is not its length, if the function first swaps it with another one.
-    static bool hasNoName(Expr const *e) {
-        if (isa<CXXDefaultArgExpr>(e))
-            return !e->getType()->isArithmeticType();
-        if (!e->getType()->isRecordType())
-            return false;
-        e = withoutCopies(e);
-        while (auto const *moved = movedFrom(e))
-            e = withoutCopies(moved);
-        return !isa<LambdaExpr>(e) && !isSelection(e); // what a lambda captures has names
+        return inCallerTerms(summary.cost, def, bindings);
     }
 
     // By parameter. There can be more than one for the parameters of a function that made several closures.

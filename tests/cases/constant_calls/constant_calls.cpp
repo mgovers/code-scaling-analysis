@@ -37,9 +37,8 @@
 // CHECK: ex::runs_in_compiler O(count(views::iota(...))) complete
 // CHECK: ex::walks_two O(count(views::zip(...))) complete
 //
-// Copies are not constant either, but their size is known.
+// A copy is not constant either, but its size is known.
 // CHECK: ex::copies O(count(v)) complete
-// CHECK: ex::calls_copies O(count(v)) complete
 //
 // These look alike, but are not constant: for each there is a size that the result does not show.
 // CHECK: ex::copies_strings O(count(v)) incomplete
@@ -78,7 +77,7 @@
 // CHECK: ex::builtin_copy O(unknown(__builtin_memcpy)) incomplete
 //
 // A caller is as incomplete as what it calls, and so is a loop or recursion that is not understood.
-// CHECK: ex::calls_resizes O(1) incomplete
+// CHECK: ex::calls_copies O(1) incomplete
 // CHECK: ex::unknown_loop O(iter@N) incomplete
 // CHECK: ex::recursive O(depth(recursive)) incomplete
 // a template that is not instantiated: `+` can be anything
@@ -319,7 +318,6 @@ void c_copy(void *to, void const *from, std::size_t n) { std::memcpy(to, from, n
 void builtin_copy(void *to, void const *from, std::size_t n) { __builtin_memcpy(to, from, n); }
 
 void calls_copies(std::vector<int> const &v) { copies(v); }
-void calls_resizes(std::vector<int> &v, int n) { resizes(v, n); }
 void unknown_loop(bool const volatile &go) {
     while (go) {
     }

@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Copying a container of the standard library takes one step for each of its elements, if copying one of those is
-// constant. It costs the same as a loop over them, wherever the copy is: `v` has count(v) elements, and the rows of
-// `rows` have total(rows) together.
+// constant. It costs the same as a loop over them: `v` has count(v) elements, and the rows of `rows` have total(rows)
+// together. Only the function that makes a copy counts it. An argument that is passed by value is copied by the caller.
 //
 // CHECK: ex::constructs O(count(v)) complete
 // CHECK: ex::assigns O(count(w)) complete
@@ -18,21 +18,16 @@
 // n times, all of it: this looks linear if the copy is not counted
 //
 // CHECK: ex::copies_in_loop O(count(v)*n) complete
-// CHECK: ex::gets_in_loop O(count(values)*n) complete
 // CHECK: ex::pushes_in_loop O(count(row)*n) complete
 // CHECK: ex::pushes_to_front O(count(row)*n) complete
 //
 // Each row in a loop, which is not counted: the loop can swap each row in turn with the same large one, and then the
-// copies have more in them than all rows together. That also goes for a copy in a function that is called, although its
-// size is filled in there.
+// copies have more in them than all rows together.
 //
 // CHECK: ex::copies_rows O(count(rows)) incomplete
 // CHECK: ex::takes_rows_by_value O(count(rows)) incomplete
 // CHECK: ex::copies_tables O(count(tables)) incomplete
 // CHECK: ex::copies_swapped_rows O(count(rows)) incomplete
-// CHECK: ex::copies_swapped_row_in_call O(count(rows) + total(rows)) incomplete
-// CHECK: ex::copies_swapped_row_two_calls_down O(count(rows) + total(rows)) incomplete
-// CHECK: ex::copies_swapped_row_in_row O(max(rows)*total(rows) + count(rows) + total(rows)) incomplete
 // a gap: nothing is swapped here
 //
 // XFAIL: ex::copies_rows O(count(rows) + total(rows)) complete
@@ -72,33 +67,46 @@
 // CHECK: ex::copies_multimap O(count(m)) incomplete
 //
 // The default value of a member or a parameter is written somewhere else: `input` in it is the member, which is `big`
-// here, and not the parameter with that name. So the size of what is copied is not known, also in a function that is
-// called there, or with a default value.
+// here, and not the parameter with that name. So the size of what is copied is not known.
 //
 // CHECK: ex::copies_member_default O(1) incomplete
-// CHECK: ex::copies_in_default_call O(count(input)) incomplete
 // CHECK: ex::copies_argument_default O(unknown(ex::takes_defaults)) incomplete
-// CHECK: ex::copies_default_reference O(count(defaults)) incomplete
-// but a default number does not change what is copied, and neither does a default that is not used
-// CHECK: ex::copies_with_default_number O(count(w)) complete
-// CHECK: ex::copies_without_default O(count(w)) complete
 //
-// An argument without a name has a known size in the call, but the function can change that before it copies the
-// object: `copies_swapped_text` copies `large`, and `copies_padded_text` n texts of n characters and more. So these
-// copies are listed as well, also through another function, and also if nothing is changed.
+// A copy that a called function makes is listed, and not counted: what the size of an argument is in the call does not
+// say what it is when the function copies it. `copies_swapped_text` passes three characters and copies `large`, and
+// `copies_padded_text` copies n texts of n characters and more. It does not matter whether the argument has a name, how
+// many functions are in between, or whether the function changes anything.
 //
+// CHECK: ex::copies_in_call O(1) incomplete
+// CHECK: ex::copies_two_calls_down O(1) incomplete
+// CHECK: ex::copies_moved_in_call O(1) incomplete
+// CHECK: ex::gets_in_loop O(n) incomplete
+// CHECK: ex::copies_in_default_call O(1) incomplete
+// CHECK: ex::copies_default_reference O(1) incomplete
+// CHECK: ex::copies_in_virtual_call O(1) incomplete
+// CHECK: ex::copies_in_lambda O(1) incomplete
 // CHECK: ex::copies_swapped_text O(1) incomplete
-// CHECK: ex::copies_swapped_temporary O(1) incomplete
-// CHECK: ex::copies_swapped_value O(1) incomplete
 // CHECK: ex::copies_padded_text O(n) incomplete
 // CHECK: ex::pushes_assigned_text O(1) incomplete
-// CHECK: ex::copies_written_text O(1) incomplete
-// controls: an argument with a name, or a part of one, also if it is copied or moved for the call; and a lambda
-// CHECK: ex::copies_in_call O(count(v)) complete
-// CHECK: ex::copies_first_in_call O(count(rows[...])) complete
-// CHECK: ex::copies_value_in_call O(count(v)) complete
-// CHECK: ex::copies_moved_in_call O(count(move(...))) complete
-// CHECK: ex::copies_in_lambda O(count(v)) complete
+// CHECK: ex::copies_swapped_result O(1) incomplete
+// CHECK: ex::copies_swapped_member O(1) incomplete
+// CHECK: ex::copies_swapped_row_in_call O(count(rows)) incomplete
+// CHECK: ex::copies_swapped_row_in_row O(count(rows) + total(rows)) incomplete
+// the caller copies `v` and `small` to pass them, which is counted, and the function copies something again
+// CHECK: ex::copies_value_in_call O(count(v)) incomplete
+// CHECK: ex::copies_swapped_in_closure O(count(small)) incomplete
+// in a recursion it is listed as well, as is the depth
+// CHECK: ex::copies_in_recursion O(depth(copies_in_recursion)) incomplete
+//
+// the same in a template that is not instantiated, where Clang has not converted the arguments yet
+// CHECK: ex::Template::copies_literal O(1) incomplete
+// CHECK: ex::Template::copies_written_list O(1) incomplete
+// CHECK: ex::Template::copies_named O(1) incomplete
+//
+// controls: calls of functions that do not copy
+//
+// CHECK: ex::reads_two_calls_down O(1) complete
+// CHECK: ex::sums_in_call O(count(v)) complete
 //
 // controls: nothing is copied, or only something of a fixed size
 //
@@ -181,11 +189,6 @@
 // Each row gets the size of `w` by the assignment, and the loops do not notice that. This is too low.
 //
 // XFAIL: ex::loops_over_assigned O(count(v)*count(w)^2)
-//
-// The same if a reference in a closure changes a parameter: `small` is copied for the call, and `large` in the
-// function.
-//
-// XFAIL: ex::copies_swapped_in_closure O(count(large) + count(small))
 //
 // Too high as well: code that does not run, or only the first time, counts as any other, not only for copies.
 //
@@ -318,13 +321,6 @@ void copies_swapped_row_in_call(Rows &rows, Row &large) {
     }
 }
 void constructs_there(Row const &v) { constructs(v); }
-void copies_swapped_row_two_calls_down(Rows &rows, Row &large) {
-    for (auto &row : rows) {
-        row.swap(large);
-        constructs_there(row);
-        row.swap(large);
-    }
-}
 void copies_swapped_row_in_row(Rows &rows, Row &large) {
     for (auto &row : rows) {
         for (int x : row) {
@@ -391,22 +387,18 @@ void copies_in_default_call(Row const &big, Row const &input) { JobWithCall job{
 Row defaults;
 void takes_defaults(Row v = defaults);
 void copies_argument_default(Row const &defaults) { takes_defaults(); }
-void refers_to_defaults(Row const &v = defaults, int times = 1) { Row copy = v; }
+void refers_to_defaults(Row const &v = defaults) { Row copy = v; }
 void copies_default_reference(Row const &defaults) { refers_to_defaults(); }
-void copies_with_default_number(Row const &w) { refers_to_defaults(w); }
-void copies_without_default(Row const &w) { refers_to_defaults(w, 2); }
 
 void copy_swapped(std::string &&text, std::string &large) {
     text.swap(large);
     std::string copy = text;
 }
 void copies_swapped_text(std::string &large) { copy_swapped("abc", large); }
-void copies_swapped_temporary(std::string &large) { copy_swapped(std::string("abc"), large); }
 void copy_swapped_in_closure(std::string text, std::string &large) {
     [&t = text, &large] { t.swap(large); }();
     std::string copy = text;
 }
-void copies_swapped_value(std::string &large) { copy_swapped_in_closure("abc", large); }
 void copies_swapped_in_closure(std::string const &small, std::string &large) { copy_swapped_in_closure(small, large); }
 void copy_padded(std::string &&text, int n) {
     for (int i = 0; i < n; ++i) {
@@ -422,9 +414,47 @@ void push_assigned(std::vector<std::string> &all, std::string &&text, std::strin
     all.push_back(text);
 }
 void pushes_assigned_text(std::vector<std::string> &all, std::string &large) { push_assigned(all, "abc", large); }
-void copies_written_text() { copies_text("abc"); }
+struct Maker {
+    std::string make() const { return "abc"; }
+};
+void copies_swapped_result(Maker const &maker, std::string &large) { copy_swapped(maker.make(), large); }
+struct Box {
+    std::string text;
+    void copy_swapped_member(std::string &large) {
+        text.swap(large);
+        std::string copy = text;
+    }
+};
+void copies_swapped_member(std::string &large) { Box{"abc"}.copy_swapped_member(large); }
+template <class T> struct Template {
+    void copy_text(std::string &&text, std::string &large) {
+        text.swap(large);
+        std::string copy = text;
+    }
+    void copy_row(Row &&row, Row &large) {
+        row.swap(large);
+        Row copy = row;
+    }
+    void copies_literal(std::string &large) { copy_text("abc", large); }
+    void copies_written_list(Row &large) { copy_row({1, 2, 3}, large); }
+    void copies_named(Row &row, Row &large) { copy_row(std::move(row), large); }
+};
+struct Base {
+    virtual ~Base() = default;
+    virtual void copy(Row const &v) const { Row copy = v; }
+};
+struct Overrider : Base {
+    void copy(Row const &v) const override {}
+};
+void copies_in_virtual_call(Base const &base, Row const &v) { base.copy(v); }
+void copies_in_recursion(Row const &v, int n) {
+    Row copy = v;
+    if (n > 0) {
+        copies_in_recursion(v, n - 1);
+    }
+}
 void copies_in_call(Row const &v) { constructs(v); }
-void copies_first_in_call(Rows const &rows) { constructs(rows[0]); }
+void copies_two_calls_down(Row const &v) { copies_in_call(v); }
 void copies_value(Row v) { Row copy = v; }
 void copies_value_in_call(Row const &v) { copies_value(v); }
 void copies_moved_in_call(Row &v) { copies_value(std::move(v)); }
@@ -432,6 +462,18 @@ template <class F> void calls_back(F f) { f(); }
 void copies_in_lambda(Row const &v) {
     calls_back([&v] { Row copy = v; });
 }
+
+bool reads(Row const &v) { return v.empty(); }
+bool reads_in_call(Row const &v) { return reads(v); }
+bool reads_two_calls_down(Row const &v) { return reads_in_call(v); }
+int sum(Row const &v) {
+    int result = 0;
+    for (int x : v) {
+        result += x;
+    }
+    return result;
+}
+int sums_in_call(Row const &v) { return sum(v); }
 
 void moves_constant(Row const &v) { Row copy = std::move(v); }
 void casts_constant(Row const &v) { Row copy = static_cast<Row const &&>(v); }
