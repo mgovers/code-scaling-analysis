@@ -1068,13 +1068,17 @@ export class LibraryCode {
                 return;
             auto const *method = dyn_cast<CXXMethodDecl>(fd);
             if (method && made && place.policy.empty() &&
-                method->getParent()->getCanonicalDecl() == made->getCanonicalDecl() && isConstantForMade(method, place))
+                method->getParent()->getCanonicalDecl() == made->getCanonicalDecl() &&
+                isDestructorOfMade(method, place))
                 return;
-            if (fd->isReplaceableGlobalAllocationFunction() && isReplaced(fd, place))
+            if (fd->isReplaceableGlobalAllocationFunction() && isReplaced(fd->getDeclName(), place))
                 return;
-            if (!code.library_.isSystem(fd))
+            // what the compiler writes for a class of the user only runs the same for its parts
+            bool const isGenerated = method && method->isDefaulted() && !method->isUserProvided();
+            if (!code.library_.isSystem(fd) && !isGenerated)
                 return use(fd, place);
-            if ((fd->isNoReturn() && isInStd(fd)) || isKnown(fd)) // the first is how the standard library fails
+            if ((fd->isNoReturn() && isInStd(fd) && !fd->isTemplateInstantiation()) ||
+                isKnown(fd)) // the first: it fails
                 return;
             place.isOwn = place.isOwn && isOwn(fd);
             auto const [it, isNew] = visited.try_emplace({fd->getCanonicalDecl(), place}, true);
@@ -1087,17 +1091,23 @@ export class LibraryCode {
         }
 
         // Whether the program has its own `operator new` or `delete`, which then runs at `place`. The one for another
-        // set of parameters counts too: those of the library call each other.
-        bool isReplaced(FunctionDecl const *fd, Place place) {
+        // set of parameters counts too: those of the library call each other. It can be defined in another file.
+        bool isReplaced(DeclarationName name, Place const &place) {
             bool result = false;
-            for (auto const *found : code.ctx_.getTranslationUnitDecl()->lookup(fd->getDeclName())) {
-                auto const *other = dyn_cast<FunctionDecl>(found);
-                FunctionDecl const *defined = nullptr;
-                if (other && other->isReplaceableGlobalAllocationFunction() && other->hasBody(defined) &&
-                    !code.library_.isSystem(defined)) {
-                    use(defined, place);
-                    result = true;
-                }
+            for (auto const *found : code.ctx_.getTranslationUnitDecl()->lookup(name)) {
+                auto const *function = dyn_cast<FunctionDecl>(found);
+                if (!function || !function->isReplaceableGlobalAllocationFunction())
+                    continue;
+                FunctionDecl const *own = nullptr;
+                for (auto const *declared : function->redecls())
+                    if (!declared->isImplicit() && !code.library_.isSystem(declared) &&
+                        (!own || declared->isThisDeclarationADefinition()))
+                        own = declared;
+                if (own && own->isDefined())
+                    use(own, place);
+                else if (own || function->isDefined()) // in another file, or in the header of another library
+                    calls.isKnown = false;
+                result = result || own || function->isDefined();
             }
             return result;
         }
@@ -1128,13 +1138,12 @@ export class LibraryCode {
                    std::ranges::all_of(typeArguments(record), [](QualType type) { return type->isFundamentalType(); });
         }
 
-        // Whether this function of the class of the value that is made from nothing is constant for such a value, or
-        // does not run. Since C++11 the value is made in place, and before that it is copied and destroyed.
-        bool isConstantForMade(CXXMethodDecl const *method, Place const &place) const {
-            if (isa<CXXDestructorDecl>(method))
-                return place.isUndone || (!code.ctx_.getLangOpts().CPlusPlus11 && Library::isEmptyAtFirst(made));
-            auto const *constructor = dyn_cast<CXXConstructorDecl>(method);
-            return constructor && constructor->getNumParams() == 0 && code.library_.isConstant(constructor);
+        // Whether this function is the destructor of the value that is made from nothing, and does not run or is
+        // constant for such a value. Since C++11 the value is made in place, and before that it is copied and
+        // destroyed.
+        bool isDestructorOfMade(CXXMethodDecl const *method, Place const &place) const {
+            return isa<CXXDestructorDecl>(method) &&
+                   (place.isUndone || (!code.ctx_.getLangOpts().CPlusPlus11 && Library::isEmptyAtFirst(made)));
         }
 
         void body(FunctionDecl const *fd, Place place) {
@@ -1199,6 +1208,8 @@ export class LibraryCode {
             case Stmt::IfStmtClass:
                 if (auto const *choice = cast<IfStmt>(s); choice->isConsteval())
                     return run(choice->isNegatedConsteval() ? choice->getThen() : choice->getElse(), place);
+                if (auto const *choice = cast<IfStmt>(s); !choice->getInit() && asksForCompiler(choice->getCond()))
+                    return run(choice->getElse(), place);
                 break;
             case Stmt::DeclStmtClass:
                 for (auto const *decl : cast<DeclStmt>(s)->decls())
@@ -1230,6 +1241,15 @@ export class LibraryCode {
                 calls.isKnown = calls.isKnown && !cast<CXXNewExpr>(s)->isArray();
                 call(cast<CXXNewExpr>(s)->getOperatorNew(), place);
                 break;
+            case Stmt::CXXDeleteExprClass: {
+                auto const *deletion = cast<CXXDeleteExpr>(s);
+                auto const *record = deletion->getDestroyedType()->getAsCXXRecordDecl();
+                auto const *destructor = record && record->hasDefinition() ? record->getDestructor() : nullptr;
+                calls.isKnown = calls.isKnown && !deletion->isArrayForm() && !(destructor && destructor->isVirtual());
+                destroy(deletion->getDestroyedType(), place);
+                call(deletion->getOperatorDelete(), place);
+                break;
+            }
             case Stmt::CallExprClass:
             case Stmt::CXXMemberCallExprClass:
             case Stmt::CXXOperatorCallExprClass:
@@ -1294,6 +1314,15 @@ export class LibraryCode {
                 run(part, place);
         }
 
+        // whether `condition` is `std::is_constant_evaluated()`, or a function of the library that only returns that
+        static bool asksForCompiler(Expr const *condition) {
+            auto const *called = dyn_cast<CallExpr>(condition->IgnoreParenImpCasts());
+            auto const *fd = called ? called->getDirectCallee() : nullptr;
+            return fd && ((isInStd(fd) && Names{"is_constant_evaluated", "__is_constant_evaluated"}.contains(
+                                              fd->getDeclName().getAsString())) ||
+                          fd->getBuiltinID() == Builtin::BI__builtin_is_constant_evaluated);
+        }
+
         void loop(Place &place) {
             calls.isKnown = calls.isKnown && place.isOwn;
             place.inLoop = true;
@@ -1351,6 +1380,12 @@ export class LibraryCode {
             }
             if (fd->getBuiltinID() == 0)
                 return call(fd, place);
+            if (fd->getBuiltinID() == Builtin::BI__builtin_operator_new ||
+                fd->getBuiltinID() == Builtin::BI__builtin_operator_delete) {
+                bool const isNew = fd->getBuiltinID() == Builtin::BI__builtin_operator_new;
+                isReplaced(code.ctx_.DeclarationNames.getCXXOperatorName(isNew ? OO_New : OO_Delete), place);
+                return;
+            }
             // The container clears its buckets when it gets more of them, which is constant on average.
             std::vector<Expr const *> const arguments{expression->arg_begin(), expression->arg_end()};
             if (!place.isOwn && !code.library_.isConstant(fd, arguments) &&

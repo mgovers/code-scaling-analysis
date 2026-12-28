@@ -7,6 +7,11 @@
 //
 // The library calls the `operator delete` that also gets the size. That is not replaced, so it calls the other one.
 //
+// The library calls it in another way since C++20.
+//
+// OPTION: std=c++17
+// OPTION: std=c++23
+//
 // CHECK: ex::removes O(log(count(s))*unknown(operator delete)) incomplete
 //
 // Adding a number does not run it. The library would call it if copying the element fails, but that is not possible
@@ -40,5 +45,5 @@ void operator delete(void *p) noexcept {
 namespace ex {
 void adds(std::set<int> &s, int key) { s.insert(key); }
 void removes(std::set<int> &s, int key) { s.erase(key); }
-bool finds(std::set<int> const &s, int key) { return s.contains(key); }
+bool finds(std::set<int> const &s, int key) { return s.count(key) != 0; }
 } // namespace ex

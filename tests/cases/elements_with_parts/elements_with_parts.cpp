@@ -42,6 +42,20 @@
 //
 // CHECK: ex::removes_destroyed O(log(count(m))*unknown(ex::Destroyed::~Destroyed)) incomplete
 //
+// A new pointer is null, but its deleter is made too. Removing an element calls the deleter. That also goes for a
+// pointer in a class of the user, for which the compiler writes the functions.
+//
+// CHECK: ex::makes_pointer O(log(count(m)) + unknown(ex::Deleter::Deleter)) incomplete
+// CHECK: ex::makes_holder O(log(count(m)) + unknown(ex::Deleter::Deleter)) incomplete
+// CHECK: ex::removes_holder O(log(count(m))*unknown(ex::Deleter::operator())) incomplete
+// CHECK: ex::removes_pointer_at O(unknown(ex::Destroyed::~Destroyed)) incomplete
+//
+// controls: the standard deleter of a number, and one of an object with parts, which are gone through
+//
+// CHECK: ex::makes_plain_pointer O(log(count(m))) complete
+// CHECK: ex::removes_plain_pointer O(log(count(m))) complete
+// CHECK: ex::removes_pointer_to_set O(log(count(m))) incomplete
+//
 // A hint can be wrong, so in the worst case the tree is searched, also if equal elements are allowed.
 //
 // CHECK: ex::with_hint O(log(count(m))) complete
@@ -94,6 +108,17 @@ struct HashRank {
     std::size_t operator()(Rank const &a) const { return static_cast<std::size_t>(a.value); }
 };
 
+struct Deleter {
+    Deleter() { table.push_back(total()); }
+    void operator()(int *p) const {
+        table.push_back(total());
+        delete p;
+    }
+};
+struct Holder {
+    std::unique_ptr<int, Deleter> pointer;
+};
+
 void removes_set(std::map<int, std::set<int>> &m, int key) { m.erase(key); }
 void removes_set_at(std::unordered_map<int, std::set<int>> &m) { m.erase(m.begin()); }
 void copies_set(std::map<int, std::set<int>> &m, int key, std::set<int> const &s) { m.emplace(key, s); }
@@ -114,6 +139,14 @@ void makes_temporaries(std::map<int, Rank, ByRank> &m, int key) { m[key]; }
 void tries_temporaries(std::map<int, Rank, ByRank> &m, int key) { m.try_emplace(key); }
 void hashes_temporary(std::unordered_map<int, Rank, HashRank> &m, int key) { m[key]; }
 void removes_destroyed(std::map<int, Destroyed> &m, int key) { m.erase(key); }
+
+void makes_pointer(std::map<int, std::unique_ptr<int, Deleter>> &m, int key) { m[key]; }
+void makes_holder(std::map<int, Holder> &m, int key) { m[key]; }
+void removes_holder(std::map<int, Holder> &m, int key) { m.erase(key); }
+void removes_pointer_at(std::map<int, std::unique_ptr<Destroyed>> &m) { m.erase(m.begin()); }
+void makes_plain_pointer(std::map<int, std::unique_ptr<int>> &m, int key) { m[key]; }
+void removes_plain_pointer(std::map<int, std::unique_ptr<int>> &m, int key) { m.erase(key); }
+void removes_pointer_to_set(std::map<int, std::unique_ptr<std::set<int>>> &m, int key) { m.erase(key); }
 
 void with_hint(std::multimap<int, int> &m, int key) { m.emplace_hint(m.end(), key, 1); }
 void pair_with_hint(std::multimap<int, int> &m, int key) { m.insert(m.end(), std::pair<int, int>(key, 1)); }

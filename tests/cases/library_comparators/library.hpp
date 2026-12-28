@@ -6,6 +6,7 @@
 #pragma once
 #pragma GCC system_header
 
+#include <exception>
 #include <set>
 
 namespace library {
@@ -77,6 +78,19 @@ template <class T> struct InThrow {
                 throw T{};
             }
         } catch (T const &) {
+            return true;
+        }
+        return a < b;
+    }
+};
+template <class T> struct InNestedThrow {
+    T object;
+    bool operator()(int a, int b) const {
+        try {
+            if (a < 0) {
+                std::throw_with_nested(object);
+            }
+        } catch (...) {
             return true;
         }
         return a < b;
