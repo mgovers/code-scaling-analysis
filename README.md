@@ -140,6 +140,8 @@ And these are known gaps, which do not show in the result:
 - An overrider in another source file is not seen if there is one in this file.
 - A loop does not notice that a function that it calls makes a container or a bound larger, or changes the step to zero
   (`i += step`, or `i += block.size()` after reading an empty block).
+- In a template that is not instantiated, a loop may not notice that its body changes the counter, such as through a call,
+  and a start in braces (`for (T i{-first}; ...)`) is taken as zero.
 - Names leave out casts and `this->`, so two objects can get the same name, in loops and in copies. Examples are a
   member of a base class and one of the derived class (`static_cast<Base const &>(d).name` becomes `d.name`), and a member
   and a parameter (`this->row` becomes `row`).
