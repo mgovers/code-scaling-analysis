@@ -35,22 +35,10 @@ jobs:
     # for a libstdc++ and packages of LLVM that are recent enough
     container: ubuntu:26.04
     timeout-minutes: 45
-    env:
-      LLVM_VERSION: "23"
-      DEBIAN_FRONTEND: noninteractive
     steps:
+      # before the checkout, which needs the git that this installs. `$/` is this repository, at the commit that runs
       - name: Install LLVM and the C++ standard library
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git g++-15
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/llvm.asc
-          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/resolute/ llvm-toolchain-resolute-$LLVM_VERSION main" \
-              > /etc/apt/sources.list.d/llvm.list
-          apt-get update
-          apt-get install -y --no-install-recommends "clang-$LLVM_VERSION" "clang-tidy-$LLVM_VERSION" \
-              "clang-tools-$LLVM_VERSION" "llvm-$LLVM_VERSION-dev" "libclang-$LLVM_VERSION-dev" \
-              "libclang-cpp$LLVM_VERSION-dev"
-          echo "/usr/lib/llvm-$LLVM_VERSION/bin" >> "$GITHUB_PATH"
+        uses: $/.github/actions/install-llvm
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -62,3 +50,47 @@ jobs:
       # after the build: it needs the compilation database and the compiled modules
       - name: Check with clang-tidy
         run: run-clang-tidy -p tmp/build -quiet -j 2 '/src/complexity/' '/tests/[^/]*\.cpp$'
+
+  # Not required: a changed result is for the reviewer to judge. See src/compare/compare_tools.py for when this fails.
+  compare:
+    name: Compare with main
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 60
+    steps:
+      - name: Install LLVM and the C++ standard library
+        uses: $/.github/actions/install-llvm
+      # the merge of the pull request with its base, and the parents of that commit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      # The first parent of the merge is the base that it was made with. The one in the event can be older.
+      - name: Check out the base
+        run: |
+          git config --global --add safe.directory "$PWD"
+          git rev-parse --verify 'HEAD^2^{commit}'
+          git worktree add --detach tmp/base 'HEAD^1'
+          git log --no-walk --format='%H %P' HEAD 'HEAD^1'
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --frozen
+      - name: Build the tool of the base
+        run: |
+          uv run --frozen cmake -S tmp/base --preset release
+          uv run --frozen cmake --build tmp/base/tmp/build-release --parallel 2 --target csa-complexity
+      - name: Build the tool of this change
+        id: build
+        run: |
+          uv run --frozen cmake --preset release
+          uv run --frozen cmake --build --preset release --parallel 2
+      - name: Compare the results
+        run: |
+          uv run --frozen src/compare/compare_tools.py --jobs 3 --timeout 60 --summary "$GITHUB_STEP_SUMMARY" \
+              tmp/base/tmp/build-release/src/complexity/csa-complexity \
+              tmp/build-release/src/complexity/csa-complexity \
+              tests/cases tests/compare/standard_headers.cpp
+      # also if the comparison fails: both say something about the change
+      - name: Test the release build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: uv run --frozen ctest --preset release

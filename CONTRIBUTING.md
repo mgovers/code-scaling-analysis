@@ -17,7 +17,9 @@ You need:
 - LLVM and Clang 23 with development files, with `clang++` and `clang-scan-deps` on your `PATH`. On Debian and Ubuntu, these
   are the packages `clang-23 clang-tidy-23 clang-tools-23 llvm-23-dev libclang-23-dev libclang-cpp23-dev`, in
   `/usr/lib/llvm-23/bin`;
-- a recent C++ standard library. The tool is developed with libstdc++ 15; older ones are not tested.
+- a recent C++ standard library. The tool is developed with libstdc++ 15; older ones are not tested;
+- for the tests, [doctest](https://github.com/doctest/doctest). CMake uses an installed one from version 2.5 on, and
+  otherwise downloads it and checks its hash. `-DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER` always downloads it.
 
 ```bash
 uv sync
@@ -31,6 +33,9 @@ The presets build with `clang++`, also when the default compiler of your system 
 LLVM, add `-DLLVM_DIR=$(llvm-config --cmakedir) -DClang_DIR=$(llvm-config --libdir)/cmake/clang`. The `release` preset
 builds a faster tool, for large inputs. Linking and analyzing take a lot of memory: limit the build with `--parallel 2` if
 yours is short.
+
+With the presets, a warning in the code of this project is an error. If another version of the compiler warns about more, add
+`-DCMAKE_COMPILE_WARNING_AS_ERROR=OFF` each time that you run `cmake --preset`.
 
 Put temporary files in `tmp/`, which git ignores.
 
@@ -53,7 +58,10 @@ Put temporary files in `tmp/`, which git ignores.
 Every change in behavior needs a test. Changes to the analysis get a case in `tests/cases/<name>/<name>.cpp`; the
 start of `tests/test_cases.cpp` describes the format. The command line is tested in `tests/cli/`, the flag filter in
 `tests/test_flags.cpp`, and the arithmetic in `tests/test_polynomial.cpp`. The comparison of two results is tested in
-`tests/compare/`, with one made-up example per rule.
+`tests/compare/`, with one made-up example per rule. `tests/cli/check_headers.cmake` runs the tool on the
+standard library, and only checks that it does not crash and gives results.
+
+Each test has a time limit, and so has each time that one runs the tool: 300 and 60 seconds, many times what they need.
 
 - **Work out the expected answer by hand,** from the code in the case, and explain it in a comment if it is not obvious.
   Never copy what the tool prints: that only tests that the tool does what it does.
@@ -70,6 +78,18 @@ start of `tests/test_cases.cpp` describes the format. The command line is tested
 Compare the results before and after your change, on the test cases and on at least one larger code base. Explain in the
 pull request every *kind* of difference. Look first at results that became lower, and check those against the source. A
 difference that you cannot explain is a bug.
+
+For every pull request, the "Compare with main" check does this for the test cases and the standard library, with the tool
+of the base and that of the merge. The report is in the summary of the check, and all of it is in the log. A result that
+changed does not make the check fail: you and the reviewer decide whether it is right. The check fails if nothing could be
+compared, if the release build or its tests fail, or if only the new tool crashes, fails or exceeds the time limit on an
+input. To compare on other code, or before you push, build both versions and run:
+
+```bash
+uv run src/compare/compare_tools.py <tool of main> <new tool> <files or directories> -- -std=c++23
+```
+
+`--help` lists the options, such as `-p` for a directory with `compile_commands.json`.
 
 ## Structure of the code
 
@@ -90,7 +110,9 @@ The modules in `src/complexity/` depend on each other in one direction only. Eac
 | `csa.flags` | which compiler flags are passed on; stands on its own |
 | `csa.analysis` | running Clang and collecting the results |
 
-`src/compare/compare.py` compares two results. It only knows the JSON output, not the modules above.
+`src/compare/compare.py` compares the results of one tool for two versions of a code base, and
+`src/compare/compare_tools.py` those of two versions of the tool for the same code. They only know the JSON output, not the
+modules above.
 
 Keep the exported interfaces small, and put a decision in one place: if two modules need the same answer, they should ask
 the same function.

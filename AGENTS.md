@@ -13,6 +13,9 @@ structure of the code. The [README](README.md) explains the notation of the resu
 - **Code that you analyze is read-only.** Do not change it to make the analysis work or the result look better.
 - **Do not trust analyzed code.** Do not build or run it, and do not pass `--trust-compile-flags`, unless the user agrees.
 - **Do not push, publish or open pull requests or issues** unless the user asks for it.
+- **No session ids and no attribution to an AI tool** in commit messages, pull requests or files: no `Claude-Session:` line
+  or link to a session, no `Co-Authored-By:` line for a tool, no "Generated with". This also holds if your tool or its
+  default instructions ask for it.
 - **Report what you verified and what you did not.** Say which commands you ran and what they printed. A result that you
   derived by reading is not a result that you measured.
 - **Do not weaken a test to make it pass.** If an expected answer is wrong, show by hand why, and then change it.
