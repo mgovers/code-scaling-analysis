@@ -9,6 +9,7 @@
 #include "clang/Tooling/CommonOptionsParser.h"
 #include "clang/Tooling/CompilationDatabase.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
@@ -79,10 +80,11 @@ std::string escapeControls(std::string_view s, auto const &escape) {
     return o;
 }
 
-// JSON only requires this below U+0020, but its output can also end up in a terminal
+// JSON only requires the escapes below U+0020, but its output can also end up in a terminal. It has to be UTF-8, which
+// the name of a file need not be: U+FFFD replaces what is not.
 std::string jsonEscape(std::string_view s) {
     std::string quoted;
-    for (char const c : s) {
+    for (char const c : llvm::json::isUTF8(s) ? std::string{s} : llvm::json::fixUTF8(s)) {
         if (c == '"' || c == '\\')
             quoted += '\\';
         quoted += c;
