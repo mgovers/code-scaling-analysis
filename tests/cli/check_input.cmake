@@ -338,6 +338,15 @@ endif()
 string(JSON file GET "${out}" 0 file)
 expect("${file}" "/${name}")
 
+# JSON has to be UTF-8, also if the name of a file is not. Some file systems, as on macOS, refuse such a name.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    string(ASCII 255 invalid)
+    string(ASCII 239 191 189 replacement) # U+FFFD
+    file(WRITE "${WORK_DIR}/escape/ö${invalid}.cpp" "void f() {}\n")
+    run(0 --json "escape/ö${invalid}.cpp" --)
+    expect("${out}" "/ö${replacement}.cpp\"")
+endif()
+
 # --- exit status
 file(WRITE "${WORK_DIR}/good.cpp" "void good() {}\n")
 file(
