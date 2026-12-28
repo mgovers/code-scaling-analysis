@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# One pull request per month for the actions, and one for the packages in pyproject.toml, not for what those need in turn. A
+# new release has to be out for a week first; security updates do not wait.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/*"]
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        patterns: ["*"]
+    # clang-format has the same major version as the rest of LLVM: raise them together
+    ignore:
+      - dependency-name: clang-format
+        update-types: ["version-update:semver-major"]

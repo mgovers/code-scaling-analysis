@@ -23,3 +23,44 @@ repos:
         language: system
         pass_filenames: true
         types: [ cmake ]
+      - id: ruff-check
+        name: ruff-check
+        entry: uv run --frozen ruff check --no-cache
+        language: system
+        pass_filenames: true
+        types_or: [ python, pyi ]
+      - id: ruff-format
+        name: ruff-format
+        entry: uv run --frozen ruff format --no-cache
+        language: system
+        pass_filenames: true
+        types_or: [ python, pyi ]
+      - id: zizmor
+        name: zizmor
+        # without --offline, it uses the network if there is a token for GitHub
+        entry: uv run --frozen zizmor --offline --strict-collection --no-progress .github
+        language: system
+        pass_filenames: false
+        files: ^\.github/
+      - id: hidden-characters
+        name: hidden-characters
+        # Characters that a reader does not see, or that look like a space but are none. A line shows what is refused, as
+        # the bytes of UTF-8, because that is what pygrep compares. U+FE0F is allowed: it is a part of common emoji.
+        # Emoji that are joined with U+200D are refused, because that has no width
+        entry: |
+          (?x)
+          [\x00-\x08\x0b\x0c\x0e-\x1f\x7f] | \r(?!\n)     # control characters, and a return inside a line
+          | \xc2[\x80-\xa0\xad]                           # U+0080-00A0 control, no-break space, U+00AD soft hyphen
+          | \xcd\x8f | \xd8\x9c                           # U+034F joiner, U+061C direction
+          | \xe1(\x85[\x9f\xa0]|\x9a\x80|\x9e[\xb4\xb5])  # U+115F-1160 Hangul, U+1680 space, U+17B4-17B5 Khmer
+          | \xe1\xa0[\x8b-\x8f]                           # U+180B-180F Mongolian
+          | \xe2\x80[\x80-\x8f\xa8-\xaf]                  # U+2000-200F, U+2028-202F spaces, zero width, direction
+          | \xe2\x81[\x9f-\xaf]                           # U+205F-206F space, invisible operators, direction
+          | \xe2\xa0\x80 | \xe3\x80\x80 | \xe3\x85\xa4    # U+2800 Braille blank, U+3000 space, U+3164 Hangul
+          | \xef\xb8[\x80-\x8e] | \xef\xbb\xbf            # U+FE00-FE0E variation selectors, U+FEFF byte order mark
+          | \xef\xbe\xa0 | \xef\xbf[\xb0-\xbb]            # U+FFA0 Hangul, U+FFF0-FFFB annotations
+          | \xf0\x9b\xb2[\xa0-\xa3]                       # U+1BCA0-1BCA3 shorthand
+          | \xf0\x9d\x85[\xb3-\xba]                       # U+1D173-1D17A music
+          | \xf3\xa0[\x80-\xbf][\x80-\xbf]                # U+E0000-E0FFF tags, variation selectors
+        language: pygrep
+        types: [ text ]

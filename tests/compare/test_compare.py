@@ -517,10 +517,13 @@ class Output(Case):
         self.assertIsNone(changes["alike"]["same_change_in"])
         self.assertEqual(changes["caller"]["new_terms"], ["count(callee::v)*m*n"])  # only what makes it worse
         # not one that only looks worse, because it is a new instance
-        old[1], new[1:2] = entry("callee<int>", "O(n)", "linear"), [
+        old[1], new[1:2] = (
             entry("callee<int>", "O(n)", "linear"),
-            entry("callee<long>", "O(count(v)*n)", "quadratic"),
-        ]
+            [
+                entry("callee<int>", "O(n)", "linear"),
+                entry("callee<long>", "O(count(v)*n)", "quadratic"),
+            ],
+        )
         changes = self.changes(old, new)
         self.assertEqual(changes["callee"]["change"], "worse")
         self.assertIsNone(changes["caller"]["same_change_in"])
@@ -643,7 +646,7 @@ class WithTheTool(Case):
             source.write_text(arguments[0], encoding="utf-8")
             arguments = (source,)
         command = [os.environ["CSA"], "--json", "--hide-diagnostics", *arguments, "--", "-std=c++23"]
-        done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        done = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(done.returncode, status, done.stderr)
         return done.stdout
 
