@@ -21,7 +21,7 @@
 // CHECK: ex::remove_all O(count(keys)*log(count(vertex_to_degree))) complete
 //
 // Several elements of a multiset can be equal: count and erase go through all of those. equal_range only finds where
-// they begin and end.
+// they begin and end, for a key of the type of the set.
 //
 // CHECK: ex::multi_count O(log(count(s)) + count(s.equal_range(...))) complete
 // CHECK: ex::multi_erase O(log(count(m)) + count(m.equal_range(...))) complete

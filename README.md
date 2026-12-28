@@ -141,7 +141,8 @@ fills the container, it is the size that it gets.
 - **On average** means that the hash spreads the keys, and that `max_load_factor` is not raised with the number of keys.
 - **Behind a pointer or iterator,** the container is named as in a loop over it: `count(*p)` for `p->find(key)`.
 - **Several elements at once** are not worked out, and also under `not counted`: inserting a range or a list, erasing a
-  range, `clear`, `merge` and copying. So are `extract` and inserting a node.
+  range, `clear`, `merge`, copying, and `equal_range` of an ordered container with a key of another type. So are
+  `extract` and inserting a node.
 
 This is only used if it is known that the call is to one of these containers. In a template that is not instantiated, for
 example, `m.count(key)` counts as an algorithm that goes through all elements.

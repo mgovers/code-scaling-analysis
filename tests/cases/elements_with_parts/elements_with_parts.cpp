@@ -31,7 +31,14 @@
 // CHECK: ex::makes_parts_hashed O(1) complete
 // CHECK: ex::makes_destroyed O(log(count(m))) complete
 //
-// but destroying an element that is there does
+// But the comparator and the hash make a value of the same class from the key. That is a temporary object, which is
+// destroyed: in every step of the tree, and once for the hash.
+//
+// CHECK: ex::makes_temporaries O(log(count(m))*unknown(ex::Rank::~Rank)) incomplete
+// CHECK: ex::tries_temporaries O(log(count(m))*unknown(ex::Rank::~Rank)) incomplete
+// CHECK: ex::hashes_temporary O(unknown(ex::Rank::~Rank)) incomplete
+//
+// Destroying an element that is there also runs the destructor.
 //
 // CHECK: ex::removes_destroyed O(log(count(m))*unknown(ex::Destroyed::~Destroyed)) incomplete
 //
@@ -41,6 +48,7 @@
 // CHECK: ex::pair_with_hint O(log(count(m))) complete
 
 #include <any>
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <optional>
@@ -73,6 +81,18 @@ struct Destroyed {
     int value = 0;
     ~Destroyed() { table.push_back(total()); }
 };
+struct Rank {
+    int value = 0;
+    Rank() = default;
+    Rank(int x) : value{x} {}
+    ~Rank() { table.push_back(total()); }
+};
+struct ByRank {
+    bool operator()(Rank const &a, Rank const &b) const { return a.value < b.value; }
+};
+struct HashRank {
+    std::size_t operator()(Rank const &a) const { return static_cast<std::size_t>(a.value); }
+};
 
 void removes_set(std::map<int, std::set<int>> &m, int key) { m.erase(key); }
 void removes_set_at(std::unordered_map<int, std::set<int>> &m) { m.erase(m.begin()); }
@@ -90,6 +110,9 @@ void makes_set(std::map<int, std::set<int>> &m, int key) { m[key]; }
 void makes_parts(std::map<int, Parts> &m, int key) { m[key]; }
 void makes_parts_hashed(std::unordered_map<int, Parts> &m, int key) { m.try_emplace(key); }
 void makes_destroyed(std::map<int, Destroyed> &m, int key) { m[key]; }
+void makes_temporaries(std::map<int, Rank, ByRank> &m, int key) { m[key]; }
+void tries_temporaries(std::map<int, Rank, ByRank> &m, int key) { m.try_emplace(key); }
+void hashes_temporary(std::unordered_map<int, Rank, HashRank> &m, int key) { m[key]; }
 void removes_destroyed(std::map<int, Destroyed> &m, int key) { m.erase(key); }
 
 void with_hint(std::multimap<int, int> &m, int key) { m.emplace_hint(m.end(), key, 1); }

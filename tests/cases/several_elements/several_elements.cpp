@@ -18,6 +18,11 @@
 // CHECK: ex::assigns O(1) incomplete
 // CHECK: ex::merges O(1) incomplete
 //
+// All elements that are equal to a key of another type. For such a key, the tree goes through them to find the last
+// one.
+//
+// CHECK: ex::range_of_other_type O(1) incomplete
+//
 // one element, but it is moved in and out as a node, which the tool does not know
 //
 // CHECK: ex::extracts O(1) incomplete
@@ -32,6 +37,7 @@
 // CHECK: ex::inserts_with_hint O(log(count(m))) complete
 // CHECK: ex::erases_one O(1) complete
 
+#include <functional>
 #include <map>
 #include <set>
 #include <unordered_set>
@@ -52,6 +58,7 @@ void clears_hashed(std::unordered_set<int> &s) { s.clear(); }
 void copies(std::set<int> const &s) { std::set<int> const other = s; }
 void assigns(std::set<int> &s, std::set<int> const &other) { s = other; }
 void merges(std::set<int> &s, std::set<int> &other) { s.merge(other); }
+long range_of_other_type(std::multiset<long, std::less<>> const &s, int x) { return *s.equal_range(x).first; }
 void extracts(std::set<int> &s, int x) { s.extract(x); }
 void erases_if(std::set<int> &s) {
     std::erase_if(s, [](int x) { return x > 0; });

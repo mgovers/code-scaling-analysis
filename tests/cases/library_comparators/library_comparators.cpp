@@ -21,6 +21,7 @@
 //
 // CHECK: ex::at_end_of_scope O(log(count(s))) incomplete
 // CHECK: ex::in_handler O(log(count(s))) incomplete
+// CHECK: ex::in_throw O(log(count(s))) incomplete
 // CHECK: ex::in_assembly O(log(count(s))) incomplete
 //
 // The library has a loop or a recursion, or looks something up in another set. These are not steps in the set that is
@@ -67,6 +68,9 @@ struct Both {
 struct Fails {
     [[noreturn]] static void fail() { throw total(); }
 };
+struct SlowThrown {
+    SlowThrown() { total(); }
+};
 struct Thrown {
     Thrown() = default;
     Thrown(Thrown const &) { total(); }
@@ -90,6 +94,7 @@ bool in_check(Set<library::InCheck<Fails>> const &s, int key) { return s.contain
 bool in_override(Set<library::InOverride<Derived>> const &s, int key) { return s.contains(key); }
 bool at_end_of_scope(Set<library::AtEndOfScope> const &s, int key) { return s.contains(key); }
 bool in_handler(Set<library::InHandler<Thrown>> const &s, int key) { return s.contains(key); }
+bool in_throw(Set<library::InThrow<SlowThrown>> const &s, int key) { return s.contains(key); }
 bool in_assembly(Set<library::InAssembly> const &s, int key) { return s.contains(key); }
 
 bool with_loop(Set<library::WithLoop> const &s, int key) { return s.contains(key); }

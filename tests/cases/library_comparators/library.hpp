@@ -70,6 +70,18 @@ template <class T> struct InHandler {
         }
     }
 };
+template <class T> struct InThrow {
+    bool operator()(int a, int b) const {
+        try {
+            if (a < 0) {
+                throw T{};
+            }
+        } catch (T const &) {
+            return true;
+        }
+        return a < b;
+    }
+};
 struct InAssembly {
     bool operator()(int a, int b) const {
         __asm__ volatile("nop");

@@ -466,6 +466,8 @@ export class Library {
             if (given.size() != 1 || !(isGeneric || isSame(given[0], key)))
                 return std::nullopt;
             // a key of another type can be equal to several elements, also if those are not equal to each other
+            if (isTree && isGeneric && name == "equal_range") // goes through those
+                return std::nullopt;
             call.visitsEqual = (isMulti || isGeneric) && (name == "count" || (name == "equal_range" && !isTree));
         } else if (name == "at") {
             if (given.size() != 1 || !isSame(given[0], key))
@@ -1018,8 +1020,9 @@ export class LibraryCode {
     struct Place {
         bool isOwn = false;
         bool inLoop = false;
-        std::string_view policy =
-            {}; // the name of the type in the container that compares or hashes, if that is running
+        // the name of the type in the container that compares or hashes, if that is running
+        std::string_view policy = {};
+        bool isUndone = false; // the new element is destroyed, because making it has failed
         auto operator<=>(Place const &) const = default;
     };
 
@@ -1065,15 +1068,13 @@ export class LibraryCode {
                 return;
             auto const *method = dyn_cast<CXXMethodDecl>(fd);
             if (method && made && place.policy.empty() &&
-                method->getParent()->getCanonicalDecl() == made->getCanonicalDecl() && isConstantForMade(method))
+                method->getParent()->getCanonicalDecl() == made->getCanonicalDecl() && isConstantForMade(method, place))
                 return;
-            if (!code.library_.isSystem(fd)) {
-                auto &called = place.inLoop ? calls.perStep : calls.once;
-                if (!std::ranges::contains(called, fd))
-                    called.push_back(fd);
+            if (fd->isReplaceableGlobalAllocationFunction() && isReplaced(fd, place))
                 return;
-            }
-            if (fd->isNoReturn() || isKnown(fd))
+            if (!code.library_.isSystem(fd))
+                return use(fd, place);
+            if ((fd->isNoReturn() && isInStd(fd)) || isKnown(fd)) // the first is how the standard library fails
                 return;
             place.isOwn = place.isOwn && isOwn(fd);
             auto const [it, isNew] = visited.try_emplace({fd->getCanonicalDecl(), place}, true);
@@ -1083,6 +1084,29 @@ export class LibraryCode {
             } else if (it->second && !place.isOwn) { // it calls itself
                 calls.isKnown = false;
             }
+        }
+
+        // Whether the program has its own `operator new` or `delete`, which then runs at `place`. The one for another
+        // set of parameters counts too: those of the library call each other.
+        bool isReplaced(FunctionDecl const *fd, Place place) {
+            bool result = false;
+            for (auto const *found : code.ctx_.getTranslationUnitDecl()->lookup(fd->getDeclName())) {
+                auto const *other = dyn_cast<FunctionDecl>(found);
+                FunctionDecl const *defined = nullptr;
+                if (other && other->isReplaceableGlobalAllocationFunction() && other->hasBody(defined) &&
+                    !code.library_.isSystem(defined)) {
+                    use(defined, place);
+                    result = true;
+                }
+            }
+            return result;
+        }
+
+        // the function `fd` of the user is called at `place`
+        void use(FunctionDecl const *fd, Place const &place) {
+            auto &called = place.inLoop ? calls.perStep : calls.once;
+            if (!std::ranges::contains(called, fd))
+                called.push_back(fd);
         }
 
         // functions of the library without a body, or for which it does not show that they are constant
@@ -1104,10 +1128,11 @@ export class LibraryCode {
                    std::ranges::all_of(typeArguments(record), [](QualType type) { return type->isFundamentalType(); });
         }
 
-        // whether this function of the class of the value that is made from nothing is constant for such a value
-        bool isConstantForMade(CXXMethodDecl const *method) const {
-            if (isa<CXXDestructorDecl>(method)) // since C++11 it is made in place: this only runs if that fails
-                return code.ctx_.getLangOpts().CPlusPlus11 || Library::isEmptyAtFirst(made);
+        // Whether this function of the class of the value that is made from nothing is constant for such a value, or
+        // does not run. Since C++11 the value is made in place, and before that it is copied and destroyed.
+        bool isConstantForMade(CXXMethodDecl const *method, Place const &place) const {
+            if (isa<CXXDestructorDecl>(method))
+                return place.isUndone || (!code.ctx_.getLangOpts().CPlusPlus11 && Library::isEmptyAtFirst(made));
             auto const *constructor = dyn_cast<CXXConstructorDecl>(method);
             return constructor && constructor->getNumParams() == 0 && code.library_.isConstant(constructor);
         }
@@ -1148,14 +1173,16 @@ export class LibraryCode {
             if (!s)
                 return;
             switch (s->getStmtClass()) {
-            // not evaluated, evaluated by the compiler, or the end of what is measured
+            // not evaluated, or evaluated by the compiler
             case Stmt::UnaryExprOrTypeTraitExprClass:
             case Stmt::CXXNoexceptExprClass:
             case Stmt::TypeTraitExprClass:
             case Stmt::ConceptSpecializationExprClass:
             case Stmt::RequiresExprClass:
             case Stmt::ConstantExprClass:
-            case Stmt::CXXThrowExprClass:
+                return;
+            case Stmt::CXXThrowExprClass: // making what is thrown can cost something, and it can be caught
+                calls.isKnown = calls.isKnown && !cast<CXXThrowExpr>(s)->getSubExpr();
                 return;
             case Stmt::ForStmtClass:
             case Stmt::WhileStmtClass:
@@ -1206,6 +1233,8 @@ export class LibraryCode {
             case Stmt::CallExprClass:
             case Stmt::CXXMemberCallExprClass:
             case Stmt::CXXOperatorCallExprClass:
+                if (place.isOwn) // also for its arguments, which can be converted
+                    place.policy = policyOf(cast<CallExpr>(s));
                 called(cast<CallExpr>(s), place);
                 break;
             // these only run their parts
@@ -1299,13 +1328,20 @@ export class LibraryCode {
             return {};
         }
 
+        // Whether `record` is the type of the elements. Those are destroyed with an explicit call, unlike a temporary.
+        bool isElement(CXXRecordDecl const *record) const {
+            QualType const value = code.library_.memberType(container, "value_type");
+            auto const *element = value.isNull() ? nullptr : value->getAsCXXRecordDecl();
+            return element && element->getCanonicalDecl() == record->getCanonicalDecl();
+        }
+
         void called(CallExpr const *expression, Place place) {
             if (isa<CXXPseudoDestructorExpr>(expression->getCallee()->IgnoreParens())) // of a number
                 return;
             auto const *fd = expression->getDirectCallee();
             auto const *method = dyn_cast_or_null<CXXMethodDecl>(fd);
-            if (place.isOwn)
-                place.policy = policyOf(expression);
+            if (auto const *destructor = dyn_cast_or_null<CXXDestructorDecl>(fd); destructor && place.policy.empty())
+                place.isUndone = place.isUndone || isElement(destructor->getParent());
             if (!fd || (method && method->isVirtual())) {
                 if (place.policy.empty())
                     calls.isKnown = false;
