@@ -50,6 +50,11 @@ of the parts of a [partition](#partitions-sparse-structures), `iter@N` the unkno
 lower bound: the cost of one call is added to `depth(f)`, not multiplied by it, and a function that calls itself more
 than once per level, which can be exponential in its depth, gets the same `depth(f)`.
 
+Of a template, the instances that the analyzed files use are reported (`Solver<int>::call`). A member of a class template
+is also reported as it is written (`Solver::call`), of which less is known, for each source file without an instance of it.
+The same goes if it has an `if constexpr` or a pack expansion (`...`), because an instance can lack a part of that code. A
+function template outside a class template is only reported as it is written if nothing uses it.
+
 Symbols are shortened so generic code stays readable: contents of brackets become `...`, casts are dropped
 (`static_cast<int>(n)` is `n`), a CRTP downcast of `this` (`*static_cast<Derived const *>(this)`) is named after the
 type, template arguments and library namespaces (`boost::`, `detail::`, `iterators::`) are left out, and Boost Graph
