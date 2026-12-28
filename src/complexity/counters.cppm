@@ -41,6 +41,7 @@ export struct Count {
     Expr const *bound;
     std::vector<Expr const *> starts = {}; // what the counter can start at; without any, it is like a parameter
     Expr const *container = nullptr;       // if the counter is an iterator that goes to the end of this one
+    bool isProven = true;                  // whether nothing else changes the counter; if not, there is no size
 };
 
 // the parts of a loop
@@ -127,7 +128,7 @@ class Moves {
             return;
         if (auto const *ref = dyn_cast<DeclRefExpr>(s)) {
             if (ref->getDecl() == variable_)
-                use_ = std::max(use_, useOf(ref));
+                addUse(ref);
             return;
         }
         if (auto const op = operation(s); op && variableOf(op->lhs) == variable_ && addChange(cast<Expr>(s), *op))
@@ -188,7 +189,7 @@ class Moves {
         } else {
             return false;
         }
-        use_ = std::max(use_, useOf(e));
+        addUse(e);
         return true;
     }
 
@@ -200,6 +201,12 @@ class Moves {
         if (variableOf(sum->getLHS()->IgnoreParenImpCasts()) == variable_)
             return sum->getRHS();
         return variableOf(sum->getRHS()->IgnoreParenImpCasts()) == variable_ ? sum->getLHS() : nullptr;
+    }
+
+    // Nothing is looked up anymore once the variable is changed: that can follow many calls.
+    void addUse(Expr const *e) {
+        if (use_ != Use::changed)
+            use_ = std::max(use_, useOf(e));
     }
 
     // Whether what is around `e`, which refers to the variable, only reads it. What is not recognized may change it.
@@ -289,7 +296,8 @@ class Moves {
     }
 
     // Whether something of this type is a value of its own, and not another name for what it is made from. A template
-    // parameter is taken for a type of values, but `typename X::type` can be anything.
+    // parameter is taken for a type of values, but `typename X::type` can be anything. So is a known class, although it
+    // can refer to the variable, as `std::reference_wrapper` does.
     static bool isValue(QualType type) {
         return !type->isReferenceType() && (!type->isDependentType() || type->isPointerType() ||
                                             type->getAs<TemplateTypeParmType>() || recordOf(type));
@@ -952,17 +960,18 @@ std::optional<Count> chooseCount(LoopParts const &loop, Symbols const &symbols, 
 
 } // namespace
 
-// The same, or nothing if it is not proven that this is right: if something may change the counter in a template, or if
-// it is not known where the counter starts. Another counter does not take its place then: a function that is called can
-// make the bound of that other one larger.
+// The same, or without a size if it is not proven that this is right: if something may change the counter in a
+// template, or if it is not known where the counter starts. Another counter does not take its place then: a function
+// that is called can make the bound of that other one larger.
 export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symbols, ASTContext const &ctx) {
     auto count = chooseCount(loop, symbols, ctx);
     if (!count)
         return std::nullopt;
     Moves all{count->counter, ctx};
     all.add(owner(count->counter)->getBody());
+    count->isProven = all.isProven();
     std::ranges::transform(count->starts, count->starts.begin(), startValue);
-    return all.isProven() && !std::ranges::contains(count->starts, nullptr) ? count : std::nullopt;
+    return std::ranges::contains(count->starts, nullptr) ? std::nullopt : count;
 }
 
 } // namespace csa

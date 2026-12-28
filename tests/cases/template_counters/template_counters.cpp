@@ -30,7 +30,7 @@
 // CHECK: ex::by_explicit_member O(iter@N) incomplete
 // CHECK: ex::by_class_argument O(iter@N) incomplete
 // CHECK: ex::by_forwarding O(iter@N) incomplete
-// CHECK: ex::by_pack O(iter@N*unknown(any)) incomplete
+// CHECK: ex::by_pack O(iter@N) incomplete
 // CHECK: ex::by_expansion O(iter@N) incomplete
 //
 // None of the functions called `adjust` that are visible takes three arguments. One that does is found when the type of
@@ -103,6 +103,21 @@
 //
 // CHECK: ex::by_only_counter O(m) incomplete
 //
+// `go` puts the iterator at another row, and `back` puts it back: that can be the largest row in each iteration. So the
+// rows do not add up to a total, but there is a row in each iteration. The same for an index.
+//
+// CHECK: ex::by_row O(count(*it)*iter@N) incomplete
+// CHECK: ex::by_row_in_generic_lambda O(count(*it)*iter@N) incomplete
+// CHECK: ex::by_row_of_index O(iter@N*ptr[...]) incomplete
+//
+// Control: `look` gets a reference to const, so that each row is visited once.
+//
+// CHECK: ex::by_row_only_read O(n + total(ptr[...])) incomplete
+//
+// `take` gets an object that refers to the counter, which is not noticed: it is taken for a value.
+//
+// XFAIL: ex::by_wrapper O(iter@N) incomplete
+//
 // The result does not say which operator is called, only that it can do anything.
 //
 // XFAIL: ex::by_operator O(iter@N) incomplete
@@ -146,6 +161,7 @@
 // CHECK: ex::by_unknown_callable O(n*unknown(ex::by_unknown_callable::call)) incomplete
 // CHECK: ex::by_unknown_member O(n*unknown(run)) incomplete
 
+#include <functional>
 #include <map>
 #include <string>
 #include <type_traits>
@@ -270,7 +286,7 @@ template <typename T> void by_forwarding(T const &value, int n) {
 }
 template <typename T> struct Many {
     template <typename... U> void any(U &...targets) { ((targets = 0), ...); }
-    void any(int, T const &, int) {}
+    void any(int, T const &) {}
     void some(int, int) {}
     void some(int &i, int, int) { i = 0; }
 };
@@ -503,6 +519,59 @@ void by_generic_lambda_and_break(Reader &reader, int m, int n) {
 }
 template <typename T> void by_only_counter(T const &more, int m) {
     for (int j = 0; more < 5 && j < m; ++j) {
+    }
+}
+using Rows = std::vector<std::vector<int>>;
+template <typename T> struct Cursor {
+    Rows::iterator kept, largest;
+    void go(Rows::iterator &it, T const &) {
+        kept = it;
+        it = largest;
+    }
+    void back(Rows::iterator &it, T const &) { it = kept; }
+    void look(int const &, T const &) {}
+    void go_to(int &i, T const &) { i = 0; }
+    void take(std::reference_wrapper<int> i, T const &) { i.get() = 0; }
+};
+template <typename T> void by_row(Cursor<T> &cursor, T const &value, Rows &rows, int &sum) {
+    for (auto it = rows.begin(); it != rows.end(); ++it) {
+        cursor.go(it, value);
+        for (int x : *it) {
+            sum += x;
+        }
+        cursor.back(it, value);
+    }
+}
+template <typename C> void go_with(C &cursor, Rows::iterator &it) { cursor.go(it, 0); }
+template <typename C> void back_with(C &cursor, Rows::iterator &it) { cursor.back(it, 0); }
+void by_row_in_generic_lambda(Cursor<int> &cursor, Rows &rows, int &sum) {
+    for (auto it = rows.begin(); it != rows.end(); ++it) {
+        [&](auto &any) { go_with(any, it); }(cursor);
+        for (int x : *it) {
+            sum += x;
+        }
+        [&](auto &any) { back_with(any, it); }(cursor);
+    }
+}
+template <typename T> void by_row_of_index(Cursor<T> &cursor, T const &value, int const *ptr, int n, int &sum) {
+    for (int i = 0; i < n; ++i) {
+        cursor.go_to(i, value);
+        for (int k = ptr[i]; k < ptr[i + 1]; ++k) {
+            sum += k;
+        }
+    }
+}
+template <typename T> void by_row_only_read(Cursor<T> &cursor, T const &value, int const *ptr, int n, int &sum) {
+    for (int i = 0; i < n; ++i) {
+        cursor.look(i, value);
+        for (int k = ptr[i]; k < ptr[i + 1]; ++k) {
+            sum += k;
+        }
+    }
+}
+template <typename T> void by_wrapper(Cursor<T> &cursor, T const &value, int n) {
+    for (int i = 0; i < n; ++i) {
+        cursor.take(i, value);
     }
 }
 template <typename T> void by_operator(Sink<T> &sink, int n) {

@@ -87,6 +87,8 @@ export class LoopNest {
         LoopParts const parts{f->getInit(), f->getCond(), f->getInc(), f->getBody()};
         auto const count = findCount(parts, symbols_, ctx_);
         Loop loop = describe(f, count);
+        if (count && !count->isProven) // it can come back to an element, so what is in those does not add up to a total
+            return loop;
         if (auto const *decls = dyn_cast_or_null<DeclStmt>(f->getInit())) {
             if (decls->isSingleDecl())
                 loop.variable = dyn_cast<VarDecl>(decls->getSingleDecl());
@@ -325,7 +327,7 @@ export class LoopNest {
 
     // a loop with the size of what it counts up to, or else a placeholder named after the line
     Loop describe(Stmt const *loop, std::optional<Count> const &count) {
-        if (!count)
+        if (!count || !count->isProven)
             return {idOf(loop), placeholder(loop)};
         Size size = sizeOf(*count);
         return {.id = idOf(loop), .iterations = std::move(size.value), .partitionOf = size.partitionOf};
