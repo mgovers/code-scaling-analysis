@@ -46,6 +46,9 @@
 // CHECK: ex::sorts_by_captured O(count(keys) + count(v)*log(count(v))) incomplete
 // CHECK: ex::sorts_by_moved O(count(v)*log(count(v))) incomplete
 // CHECK: ex::sorts_by_reference O(count(v)*log(count(v))) complete
+// not if it cannot be copied
+// CHECK: ex::visits_with_pointer O(count(v)) complete
+// CHECK: ex::visits_with_only_moved O(count(v)) complete
 //
 // all rows at once, which costs the same. Destroying the copy is not counted: it takes a step for each row.
 //
@@ -57,6 +60,28 @@
 // CHECK: ex::moves_constant O(count(v)) complete
 // CHECK: ex::casts_constant O(count(v)) complete
 // CHECK: ex::pushes_constant O(count(row)) complete
+//
+// lists and trees go from element to element. Destroying the copy is not counted: it does that too.
+//
+// CHECK: ex::copies_list O(count(v)) incomplete
+// CHECK: ex::copies_forward_list O(count(v)) incomplete
+// CHECK: ex::copies_deque O(count(v)) incomplete
+// CHECK: ex::copies_set O(count(v)) incomplete
+// CHECK: ex::copies_multiset O(count(v)) incomplete
+// CHECK: ex::copies_numbers O(count(m)) incomplete
+// CHECK: ex::copies_multimap O(count(m)) incomplete
+//
+// The default value of a member or a parameter is written somewhere else: `input` in it is the member, which is `big`
+// here, and not the parameter with that name. So the size of what is copied is not known, also in a function that is
+// called there, or with a default value.
+//
+// CHECK: ex::copies_member_default O(1) incomplete
+// CHECK: ex::copies_in_default_call O(count(input)) incomplete
+// CHECK: ex::copies_argument_default O(unknown(ex::takes_defaults)) incomplete
+// CHECK: ex::copies_default_reference O(count(defaults)) incomplete
+// but a default number does not change what is copied, and neither does a default that is not used
+// CHECK: ex::copies_with_default_number O(count(w)) complete
+// CHECK: ex::copies_without_default O(count(w)) complete
 //
 // controls: nothing is copied, or only something of a fixed size
 //
@@ -136,6 +161,10 @@
 //
 // XFAIL: ex::copies_by_index O(count(rows) + total(rows[...]))
 //
+// Each row gets the size of `w` by the assignment, and the loops do not notice that. This is too low.
+//
+// XFAIL: ex::loops_over_assigned O(count(v)*count(w)^2)
+//
 // Too high as well: code that does not run, or only the first time, counts as any other, not only for copies.
 //
 // XFAIL: ex::copies_in_typeid O(1) complete
@@ -146,6 +175,8 @@
 #include <array>
 #include <cstddef>
 #include <deque>
+#include <forward_list>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -294,6 +325,15 @@ void sorts_by_moved(Row &v, Row keys) {
 void sorts_by_reference(Row &v, Row const &keys) {
     std::sort(v.begin(), v.end(), [&keys](int a, int b) { return keys[a] < keys[b]; });
 }
+void visits_with_pointer(Row const &v, std::unique_ptr<int> p) {
+    std::for_each(v.begin(), v.end(), [p = std::move(p)](int x) { *p += x; });
+}
+struct OnlyMoved {
+    OnlyMoved(OnlyMoved &&other) noexcept : value(other.value) {}
+    void operator()(int x) const {}
+    int value;
+};
+void visits_with_only_moved(Row const &v, OnlyMoved &visit) { std::for_each(v.begin(), v.end(), std::move(visit)); }
 void takes_rows_by_value(Rows const &rows) {
     for (auto row : rows) {
     }
@@ -305,6 +345,33 @@ void copies_tables(std::vector<Rows> const &tables) {
         Rows copy = table;
     }
 }
+
+void copies_list(std::list<int> const &v) { auto copy = v; }
+void copies_forward_list(std::forward_list<int> const &v) { auto copy = v; }
+void copies_deque(std::deque<int> const &v) { auto copy = v; }
+void copies_set(std::set<int> const &v) { auto copy = v; }
+void copies_multiset(std::multiset<int, std::greater<int>> const &v) { auto copy = v; }
+void copies_numbers(std::map<int, double> const &m) { auto copy = m; }
+void copies_multimap(std::multimap<int, double> const &m) { auto copy = m; }
+
+struct Job {
+    Row const &input;
+    Row copy = input;
+};
+void copies_member_default(Row const &big, Row const &input) { Job job{big}; }
+Row copied(Row const &v) { return v; }
+struct JobWithCall {
+    Row const &input;
+    Row copy = copied(input);
+};
+void copies_in_default_call(Row const &big, Row const &input) { JobWithCall job{big}; }
+Row defaults;
+void takes_defaults(Row v = defaults);
+void copies_argument_default(Row const &defaults) { takes_defaults(); }
+void refers_to_defaults(Row const &v = defaults, int times = 1) { Row copy = v; }
+void copies_default_reference(Row const &defaults) { refers_to_defaults(); }
+void copies_with_default_number(Row const &w) { refers_to_defaults(w); }
+void copies_without_default(Row const &w) { refers_to_defaults(w, 2); }
 
 void moves_constant(Row const &v) { Row copy = std::move(v); }
 void casts_constant(Row const &v) { Row copy = static_cast<Row const &&>(v); }
@@ -390,6 +457,18 @@ auto counts_by_value(Rows const &rows) {
 void copies_by_index(Rows const &rows) {
     for (std::size_t i = 0; i < rows.size(); ++i) {
         Row copy = rows[i];
+    }
+}
+void loops_over_assigned(Rows &v, Row const &w) {
+    int sum = 0;
+    for (auto &row : v) {
+        row = w;
+        for (int x : row) {
+            for (int y : row) {
+                sum += x * y;
+            }
+        }
+        row.clear();
     }
 }
 void copies_in_typeid(Row const &v) { static_cast<void>(typeid(Row(v))); }

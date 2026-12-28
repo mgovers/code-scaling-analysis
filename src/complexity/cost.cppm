@@ -58,6 +58,7 @@ export class CostAnalyzer final : private CostEvaluator {
         bool recursive = false; // whether a call to a recursive function was found so far
         std::set<std::string> notCounted = {};
         std::set<std::string> copies = {}; // see FunctionSummary
+        bool isInDefault = false;          // see CostEvaluator
         // how often its code is repeated by jumping back; these loops can be anywhere, so they count for all of it
         Poly jumps = Poly::constant(1);
     };
@@ -66,6 +67,14 @@ export class CostAnalyzer final : private CostEvaluator {
     FunctionDecl const *currentFunction() const override { return visits_.back().function; }
     void leaveOut(std::string what) override { visits_.back().notCounted.insert(std::move(what)); }
     void addCopy(std::string function) override { visits_.back().copies.insert(std::move(function)); }
+    bool isInDefault() const override { return visits_.back().isInDefault; }
+
+    Poly defaultCost(Expr const *value) {
+        bool const wasInDefault = std::exchange(visits_.back().isInDefault, true);
+        Poly result = cost(value).withoutConstant();
+        visits_.back().isInDefault = wasInDefault;
+        return result;
+    }
 
     FunctionSummary const &summary(FunctionDecl const *fd) override {
         auto const [it, isNew] = summaries_.try_emplace(fd->getCanonicalDecl());
@@ -153,9 +162,9 @@ export class CostAnalyzer final : private CostEvaluator {
         case Stmt::CXXParenListInitExprClass:
             return children(s) + cost(cast<CXXParenListInitExpr>(s)->getArrayFiller()).withoutConstant();
         case Stmt::CXXDefaultArgExprClass:
-            return cost(cast<CXXDefaultArgExpr>(s)->getExpr()).withoutConstant();
+            return defaultCost(cast<CXXDefaultArgExpr>(s)->getExpr());
         case Stmt::CXXDefaultInitExprClass:
-            return cost(cast<CXXDefaultInitExpr>(s)->getExpr()).withoutConstant();
+            return defaultCost(cast<CXXDefaultInitExpr>(s)->getExpr());
         case Stmt::UnaryExprOrTypeTraitExprClass: // not evaluated
         case Stmt::CXXNoexceptExprClass:
         case Stmt::RequiresExprClass:

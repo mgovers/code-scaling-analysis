@@ -62,6 +62,9 @@ export class CostEvaluator {
     virtual void leaveOut(std::string what) = 0;
     // the cost of the current function has the size of a container that `function` of the library copies
     virtual void addCopy(std::string function) = 0;
+    // Whether this is in the default value of a member or parameter. That is written somewhere else: a name in it can
+    // be that of another variable here.
+    virtual bool isInDefault() const = 0;
 
   protected:
     ~CostEvaluator() = default;
@@ -689,7 +692,7 @@ export class CallAnalyzer {
     // else, or if there is no name for the size of what is copied.
     std::optional<Poly> containerCopyCost(FunctionDecl const *fd, std::vector<Expr const *> const &args) {
         auto const *method = dyn_cast<CXXMethodDecl>(fd);
-        if (!method || args.empty())
+        if (!method || args.empty() || evaluator_.isInDefault())
             return std::nullopt;
         QualType const type = ctx_.getCanonicalTagType(method->getParent());
         int const levels = library_.copiedLevels(type);
@@ -1225,7 +1228,10 @@ export class CallAnalyzer {
         std::vector<std::vector<FunctionDecl const *>> called;
         for (auto const *a : arguments(call)) {
             // the algorithm may pass it on by value, any number of times
-            if (isCallable(a->getType()) && !a->getType().getNonReferenceType().isTriviallyCopyableType(ctx_))
+            QualType const type = a->getType().getNonReferenceType();
+            auto const *record = isCallable(type) ? type->getAsCXXRecordDecl() : nullptr;
+            if (record && !type.isTriviallyCopyableType(ctx_) &&
+                (record->hasUserDeclaredCopyConstructor() || !record->defaultedCopyConstructorIsDeleted()))
                 evaluator_.leaveOut("(copies of a function object)");
             std::vector<FunctionDecl const *> functions;
             auto const *lambda = dyn_cast<LambdaExpr>(a->IgnoreParenImpCasts());
@@ -1319,7 +1325,10 @@ export class CallAnalyzer {
         bindArguments(bindings.arguments, summary, def, call);
         bindClosures(bindings, call);
         Poly cost = inCallerTerms(summary.cost, def, bindings);
-        if (hasPart(cost))
+        bool const hasDefault = std::ranges::any_of(arguments(call), [](Expr const *argument) {
+            return isa<CXXDefaultArgExpr>(argument) && !argument->getType()->isArithmeticType();
+        });
+        if (hasPart(cost) || hasDefault || evaluator_.isInDefault()) // the size of a copy is not known
             for (auto const &function : summary.copies)
                 evaluator_.leaveOut(function);
         return cost;
