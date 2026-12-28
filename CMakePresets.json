@@ -8,7 +8,7 @@
       "description": "Build with the clang++ on the PATH, in tmp/build",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/tmp/build",
-      "cacheVariables": { "CMAKE_CXX_COMPILER": "clang++" }
+      "cacheVariables": { "CMAKE_CXX_COMPILER": "clang++", "CMAKE_COMPILE_WARNING_AS_ERROR": true }
     },
     {
       "name": "release",
