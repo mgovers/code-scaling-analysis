@@ -129,17 +129,16 @@ fills the container, it is the size that it gets.
 - **Equal elements.** Counting or removing a key in a `multi` container goes through all elements with that key, and so
   does `count` with a key of another type. How many those are is printed as `count(m.equal_range(...))`, after the function
   that finds them, also if the code does not call it. In an unordered one, that also goes for removing by iterator.
-- **What a key costs.** The comparator, hash and equality of the standard library take one step for numbers and pointers,
-  for a `std::pair` or `std::tuple` of numbers, and for an enum if no comparison operator is declared for it. One that is
-  for another type, such as `std::less<std::string_view>` for keys of type `char const *`, converts the key first. For
-  that, and for all other keys, such as a `std::string` or a class with its own `operator<`, the cost is not counted: the
-  result is then incomplete, and names the function under `not counted`.
-- **A comparator, hash or equality of your own** is part of the cost of each lookup, like a function that is given to an
-  algorithm: `log(count(m))*unknown(ByName::operator())` if it depends on a size. The result is only complete if it has one
-  `operator()`, which takes exactly the keys and returns a number, and if copying the object only copies its bytes: some
-  functions of a map copy the comparator in each call. Otherwise it is not known what else runs.
-- **The element itself.** The result is also incomplete if the element is not cheap to copy or destroy, or if it is not
-  certain which constructor or assignment makes it, for example because one of those is a template.
+- **What a key costs.** The tool follows what the code of the standard library runs for the types in question: the
+  comparator, hash and equality, and the operators that those use. What it finds is part of the cost, once per step for a
+  tree: `log(count(m))` for keys that are numbers, and `log(count(m))*unknown(ex::operator<)` if your own operator depends
+  on a size. This follows the version of C++ and of the standard library that you analyze with. If the library itself does
+  something that is not known to be constant, such as comparing the characters of a `std::string`, the result is
+  incomplete, and names the function under `not counted`.
+- **The element itself** is treated in the same way: a copy constructor, destructor or allocator of your own that runs is
+  part of the cost, and copying or destroying a container that is in an element is `not counted`. Removing by key counts
+  the destructor once per step of the search, which can be too high.
+- **On average** means that the hash spreads the keys, and that `max_load_factor` is not raised with the number of keys.
 - **Behind a pointer or iterator,** the container is named as in a loop over it: `count(*p)` for `p->find(key)`.
 - **Several elements at once** are not worked out, and also under `not counted`: inserting a range or a list, erasing a
   range, `clear`, `merge` and copying. So are `extract` and inserting a node.

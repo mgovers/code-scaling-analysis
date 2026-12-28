@@ -18,9 +18,9 @@
 // CHECK: ex::text_hash O(1) incomplete
 // CHECK: ex::text_in_other_type O(log(count(s))) incomplete
 //
-// the same for a class with an operator, which `std::less` calls
+// `std::less` calls the operator of a class, and this one compares two numbers
 //
-// CHECK: ex::own_operator O(log(count(s))) incomplete
+// CHECK: ex::own_operator O(log(count(s))) complete
 //
 // A comparator that is given is called every time: this one is constant.
 //
@@ -44,13 +44,14 @@
 //
 // CHECK: ex::by_copy O(log(count(s))) incomplete
 //
-// the key is converted before each call
+// the key is converted before each call, and the conversion counts the digits
 //
-// CHECK: ex::by_converted O(log(count(s))) incomplete
+// CHECK: ex::by_converted O(log(count(s))*iter@N) incomplete
 //
-// any function can be behind a pointer
+// any function can be behind a pointer, also one that hashes
 //
 // CHECK: ex::by_pointer O(log(count(s))*unknown(std::set::key_compare)) incomplete
+// CHECK: ex::hash_by_pointer O(unknown(std::unordered_set::hasher)) incomplete
 //
 // hashes and equality of the user
 //
@@ -58,9 +59,11 @@
 // CHECK: ex::slow_hash O(iter@N) incomplete
 // CHECK: ex::slow_equal O(iter@N) incomplete
 //
-// a table can compute the hash again to remove an element, but a tree does not compare for that
+// To remove an element, a table needs its hash to find the bucket. A hash that is not `noexcept` is stored with the
+// element, and one that is `noexcept` is computed again. A tree does not compare for that.
 //
-// CHECK: ex::slow_hash_erase O(iter@N) incomplete
+// CHECK: ex::slow_hash_erase O(1) complete
+// CHECK: ex::hash_again_erase O(iter@N) incomplete
 // CHECK: ex::by_digits_erase O(1) complete
 //
 // a specialization of `std::hash` is code of the user too
@@ -135,6 +138,9 @@ struct FastHash {
 struct SlowHash {
     std::size_t operator()(int x) const { return static_cast<std::size_t>(digits(x)); }
 };
+struct HashAgain {
+    std::size_t operator()(int x) const noexcept { return static_cast<std::size_t>(digits(x)); }
+};
 struct SlowEqual {
     bool operator()(int a, int b) const { return digits(a) == digits(b); }
 };
@@ -180,11 +186,13 @@ int by_sum_each(std::set<std::vector<int>, BySum> const &s, std::vector<std::vec
 bool by_copy(std::set<std::vector<int>, ByCopy> const &s, std::vector<int> const &key) { return s.contains(key); }
 bool by_converted(std::set<Item, ByWeight> const &s, Item key) { return s.contains(key); }
 bool by_pointer(std::set<int, bool (*)(int, int)> const &s, int key) { return s.contains(key); }
+bool hash_by_pointer(std::unordered_set<int, std::size_t (*)(int)> const &s, int key) { return s.contains(key); }
 
 bool own_hash(std::unordered_set<int, FastHash> const &s, int key) { return s.contains(key); }
 bool slow_hash(std::unordered_set<int, SlowHash> const &s, int key) { return s.contains(key); }
 bool slow_equal(std::unordered_set<int, FastHash, SlowEqual> const &s, int key) { return s.contains(key); }
 void slow_hash_erase(std::unordered_set<int, SlowHash> &s) { s.erase(s.begin()); }
+void hash_again_erase(std::unordered_set<int, HashAgain> &s) { s.erase(s.begin()); }
 void by_digits_erase(std::set<int, ByDigits> &s) { s.erase(s.begin()); }
 bool special_hash(std::unordered_set<Color> const &s, Color key) { return s.contains(key); }
 

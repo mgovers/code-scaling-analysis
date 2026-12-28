@@ -2,16 +2,18 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Lookups that look as if comparing or hashing a key takes one step, but where other code can run for each key. What
-// that costs is not worked out, so the result has to say that something is missing. `total()` goes through a table: a
-// result without a sign would leave that out.
+// Lookups that look as if comparing or hashing a key takes one step, but where other code runs for each key. That code
+// calls `total()`, which goes through a table: a result without a sign would leave that out. What `total()` costs
+// cannot be said in terms of the caller, so the function that the library calls is unknown: once per step of a tree, or
+// a constant number of times in a hash table. If a function of the library is not known to be constant, the lookup
+// itself is not counted.
 //
 // The keys are pointers, but the comparator or hash makes a `std::string_view` of each, which looks for the end of the
-// text. In the last one, it makes a `Rank`.
+// text. In the last one, it makes a `Rank` of each number, in every step.
 //
 // CHECK: ex::hash_of_text O(1) incomplete
 // CHECK: ex::less_of_text O(log(count(m))) incomplete
-// CHECK: ex::less_of_class O(log(count(s))) incomplete
+// CHECK: ex::less_of_class O(log(count(s))*unknown(ex::Rank::Rank)) incomplete
 //
 // controls: comparing or hashing the pointers themselves, or numbers as another type of number
 //
@@ -19,27 +21,32 @@
 // CHECK: ex::less_of_pointer O(log(count(m))) complete
 // CHECK: ex::less_of_number O(log(count(s))) complete
 //
-// An enum with an operator of its own: the standard comparator calls that one, also for a pair with the enum in it.
+// An enum with an operator of its own: the standard comparator calls that one.
 //
-// CHECK: ex::enum_less O(log(count(s))) incomplete
-// CHECK: ex::enum_less_any O(log(count(s))) incomplete
-// CHECK: ex::enum_in_pair O(log(count(s))) incomplete
-// CHECK: ex::enum_equal O(1) incomplete
+// CHECK: ex::enum_less O(log(count(s))*unknown(ex::operator<)) incomplete
+// CHECK: ex::enum_less_any O(log(count(s))*unknown(ex::operator<)) incomplete
+// CHECK: ex::enum_equal O(unknown(ex::operator==)) incomplete
 //
-// the operator is a template, or a friend of the class that the enum is in
+// the operator is a friend of the class that the enum is in
 //
-// CHECK: ex::enum_template O(log(count(s))) incomplete
-// CHECK: ex::enum_friend O(log(count(s))) incomplete
+// CHECK: ex::enum_friend O(log(count(s))*unknown(ex::operator<)) incomplete
+//
+// Two that look the same, but where the operator of the user never runs. A pair is compared with `<=>`, and the enum
+// has only the one that is built in (in C++17 it is compared with `<`, see the case keys_in_cpp17). And between a
+// template and an operator that is built in, for the same types, the one that is built in is chosen.
+//
+// CHECK: ex::enum_in_pair O(log(count(s))) complete
+// CHECK: ex::enum_template O(log(count(s))) complete
 //
 // each of the other operators by itself
 //
-// CHECK: ex::enum_only_equal O(1) incomplete
-// CHECK: ex::enum_only_greater O(log(count(s))) incomplete
-// CHECK: ex::enum_only_three_way O(log(count(s))) incomplete
+// CHECK: ex::enum_only_equal O(unknown(ex::operator==)) incomplete
+// CHECK: ex::enum_only_greater O(log(count(s))*unknown(ex::operator>)) incomplete
+// CHECK: ex::enum_only_three_way O(log(count(s))*unknown(ex::operator<=>)) incomplete
 //
 // a comparator that inherits its function from `std::less`, which calls the operator
 //
-// CHECK: ex::enum_inherited O(log(count(s))) incomplete
+// CHECK: ex::enum_inherited O(log(count(s))*unknown(ex::operator<)) incomplete
 //
 // control: an enum next to those, but no operator takes it
 //
@@ -56,29 +63,30 @@
 //
 // The container passes two keys, so the third argument is the default one, which calls `total()`.
 //
-// CHECK: ex::default_argument O(log(count(s))) incomplete
-// CHECK: ex::default_argument_hash O(1) incomplete
+// CHECK: ex::default_argument O(log(count(s))*unknown(ex::total)) incomplete
+// CHECK: ex::default_argument_hash O(unknown(ex::total)) incomplete
 //
 // The overload for `int` cannot be called for a constant, so the keys are converted to a `Rank`.
 //
-// CHECK: ex::other_overload O(log(count(s))) incomplete
+// CHECK: ex::other_overload O(log(count(s))*unknown(ex::Rank::Rank)) incomplete
 //
 // Some functions of a map get the comparator as a copy, in every call. This one has a table, which is copied too.
 //
 // CHECK: ex::copied_comparator O(log(count(m))) incomplete
 // CHECK: ex::copied_each_time O(count(keys)*log(count(m))) incomplete
 //
-// For a constant comparator, a conversion to a function pointer is called, because `operator()` is not constant.
+// For a constant comparator, a conversion to a function pointer is called, because `operator()` is not constant. What
+// that points to is not known, so the lookup is not counted.
 //
 // CHECK: ex::converted_comparator O(log(count(s))) incomplete
 //
-// The tree uses `!less(a, b)`, and the result has an operator for that.
+// The tree uses `!less(a, b)` in each step, and the result has an operator for that.
 //
-// CHECK: ex::enum_result O(log(count(s))) incomplete
+// CHECK: ex::enum_result O(log(count(s))*unknown(ex::operator!)) incomplete
 //
 // a key of another type, which is converted to the key for each comparison
 //
-// CHECK: ex::other_key O(log(count(s))) incomplete
+// CHECK: ex::other_key O(log(count(s))*unknown(ex::Rank::Rank)) incomplete
 //
 // controls: a comparator that has only a reference to a table, and
 //

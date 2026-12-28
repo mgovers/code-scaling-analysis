@@ -19,7 +19,8 @@
 //
 // `// OPTION: partitioned=<substring>` passes a partition hint to the analysis, `// OPTION:
 // bound=<pattern>=<expression>` a bound hint (in order, like `--bound`), and `// OPTION: source=<file>` analyzes
-// another file of the case directory together with the main one. Functions without an expectation line are ignored.
+// another file of the case directory together with the main one. `// OPTION: std=<version>` is for another version of
+// C++ than c++23. Functions without an expectation line are ignored.
 //
 // A case has to compile, because the analysis can miss code with errors. Those that must not are in `doNotCompile`.
 
@@ -159,6 +160,15 @@ std::vector<Expectation> parseExpectations(fs::path const &file) {
     return expected;
 }
 
+// the version of C++ of a case: `// OPTION: std=<version>` or c++23
+std::string languageVersion(fs::path const &file) {
+    std::regex const version{R"(^// OPTION: std=(\S+)\s*$)"};
+    for (auto const &line : linesOf(file))
+        if (std::smatch m; std::regex_match(line, m, version))
+            return m[1];
+    return "c++23";
+}
+
 // the files of a case: the main one and those named by `// OPTION: source=<file>`
 std::vector<std::string> sourceFiles(fs::path const &file) {
     std::regex const source{R"(^// OPTION: source=(\S+)\s*$)"};
@@ -263,8 +273,6 @@ TEST_CASE("Verification of expectations") {
 }
 
 TEST_CASE("Complexity of the test cases") {
-    clang::tooling::FixedCompilationDatabase const compilations(".", {"-std=c++23"});
-
     auto const files = testCaseFiles();
     REQUIRE(!files.empty());
 
@@ -275,6 +283,7 @@ TEST_CASE("Complexity of the test cases") {
             auto const expected = parseExpectations(file);
             REQUIRE_MESSAGE(!expected.empty(), name << " has no CHECK or XFAIL lines");
 
+            clang::tooling::FixedCompilationDatabase const compilations(".", {"-std=" + languageVersion(file)});
             auto const [results, notAnalyzed, compileErrors, droppedFlags] =
                 csa::analyze(compilations, sourceFiles(file), parseOptions(file), true);
             CHECK(notAnalyzed.empty());

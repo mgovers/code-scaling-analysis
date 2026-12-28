@@ -2,31 +2,31 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Adding an element to a map, where it is not certain which constructor or assignment makes the element, or how it gets
-// its memory. The result has to say that something is missing. `total()` goes through a table: a result without a sign
-// would leave that out.
+// Adding an element to a map, where it takes some care to see which constructor or assignment makes the element, or how
+// it gets its memory. That function runs once, after the search, so its cost is added to the logarithm. It calls
+// `total()`, which goes through a table. That cannot be said in terms of the caller, so the function is unknown.
 //
 // Copying a `Greedy` copies its bytes. But for an object that is not constant, the constructor that is a template is
 // the better match, also if the object is a part of a pair.
 //
-// CHECK: ex::adds_greedy O(log(count(m))) incomplete
-// CHECK: ex::adds_greedy_pair O(log(count(m))) incomplete
+// CHECK: ex::adds_greedy O(log(count(m)) + unknown(ex::Greedy::Greedy)) incomplete
+// CHECK: ex::adds_greedy_pair O(log(count(m)) + unknown(ex::Greedy::Greedy)) incomplete
 //
 // the same for an assignment
 //
-// CHECK: ex::assigns_greedy O(log(count(m))) incomplete
+// CHECK: ex::assigns_greedy O(log(count(m)) + unknown(ex::GreedyAssignment::operator=)) incomplete
 //
 // This one is assigned with a function of its base, which takes it when it is not constant.
 //
-// CHECK: ex::assigns_from_base O(log(count(m))) incomplete
+// CHECK: ex::assigns_from_base O(log(count(m)) + unknown(ex::Base::operator=)) incomplete
 //
 // A copy that goes through a table: of a value, of a part of a pair, and of a key
 //
-// CHECK: ex::adds_costly O(log(count(m))) incomplete
-// CHECK: ex::adds_costly_pair O(log(count(m))) incomplete
-// CHECK: ex::inserts_costly O(log(count(m))) incomplete
-// CHECK: ex::costly_key O(log(count(m))) incomplete
-// CHECK: ex::tries_costly_key O(log(count(m))) incomplete
+// CHECK: ex::adds_costly O(log(count(m)) + unknown(ex::Costly::Costly)) incomplete
+// CHECK: ex::adds_costly_pair O(log(count(m)) + unknown(ex::Costly::Costly)) incomplete
+// CHECK: ex::inserts_costly O(log(count(m)) + unknown(ex::Costly::Costly)) incomplete
+// CHECK: ex::costly_key O(log(count(m)) + unknown(ex::Costly::Costly)) incomplete
+// CHECK: ex::tries_costly_key O(log(count(m)) + unknown(ex::Costly::Costly)) incomplete
 //
 // controls: without templates, it is a copy
 //
@@ -37,11 +37,11 @@
 // A new element for `m[key]`: the first constructor without parameters is not the one that runs, because its constraint
 // does not hold.
 //
-// CHECK: ex::makes_constrained O(log(count(m))) incomplete
+// CHECK: ex::makes_constrained O(log(count(m)) + unknown(ex::Constrained::Constrained)) incomplete
 //
 // The only one that can be called without arguments has a default argument, which calls `total()`.
 //
-// CHECK: ex::makes_with_default O(log(count(m))) incomplete
+// CHECK: ex::makes_with_default O(log(count(m)) + unknown(ex::total)) incomplete
 //
 // control: one constructor without parameters, and one that needs an argument
 //
@@ -49,7 +49,7 @@
 //
 // An allocator of the user can do anything when an element is added or removed.
 //
-// CHECK: ex::own_allocator O(log(count(m))) incomplete
+// CHECK: ex::own_allocator O(log(count(m)) + unknown(ex::Allocator::allocate)) incomplete
 // CHECK: ex::any_resource O(log(count(s))) incomplete
 //
 // control: only reading does not use it

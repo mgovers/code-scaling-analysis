@@ -84,7 +84,7 @@ The modules in `src/complexity/` depend on each other in one direction only. Eac
 | `csa.ranges` | what an expression ranges over |
 | `csa.counters` | what a loop counts up to, if that is proven |
 | `csa.loops` | how often loops run, and partitions |
-| `csa.library` | which functions without analyzed code are constant, and which are lookups in a map or set |
+| `csa.library` | which functions without analyzed code are constant, and what a lookup in a map or set runs |
 | `csa.calls` | which function is called, and what a call costs |
 | `csa.cost` | the recursion over statements and functions |
 | `csa.flags` | which compiler flags are passed on; stands on its own |

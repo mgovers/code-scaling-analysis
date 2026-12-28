@@ -24,6 +24,7 @@ module;
 #include <ranges>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -452,7 +453,7 @@ export class CallAnalyzer {
     CallAnalyzer(ASTContext const &ctx, Symbols &symbols, LoopNest &loops, Overriders overriders,
                  CostEvaluator &evaluator)
         : ctx_(ctx), symbols_(symbols), loops_(loops), overriders_(std::move(overriders)), evaluator_(evaluator),
-          library_(ctx) {}
+          library_(ctx), libraryCode_(ctx, library_) {}
 
     // The cost of `s` if it runs a function, including its arguments and the function it calls. This is the only place
     // that decides what counts as a call. Only what looks like a call in the code adds a constant.
@@ -516,6 +517,7 @@ export class CallAnalyzer {
     Overriders overriders_;
     CostEvaluator &evaluator_;
     Library library_;
+    LibraryCode libraryCode_;
     std::map<VarDecl const *, Expr const *> fixedValues_;                  // see csa::fixedValue
     std::map<QualType, std::set<FunctionDecl const *>, TypeOrder> makers_; // see makersIn
     std::map<Symbol, bool> changes_;                                       // see isChanged
@@ -1131,10 +1133,16 @@ export class CallAnalyzer {
         if (!does || !object)
             return std::nullopt;
 
-        bool isCovered = does->areElementsCheap;
+        auto const *method = cast<CXXMethodDecl>(callee);
+        auto const &calls = libraryCode_.callsOf(method, does->made);
         Poly each = Poly::constant(1); // what finding the place costs per element that it looks at
-        for (auto const &policy : does->policies)
-            each += policyCost(policy, does->keys, callee, call, isCovered);
+        for (auto const *function : calls.perStep)
+            each += hiddenCallCost(function);
+        auto policyCost = [&](std::string_view policy) {
+            return unknownCall({std::format("{}::{}", qualifiedName(method->getParent(), ctx_), policy)}, call);
+        };
+        for (auto const policy : calls.unknownPerStep)
+            each += policyCost(policy);
         object = withoutCopies(object);
         if (auto const *arrow = dyn_cast<CXXOperatorCallExpr>(object); arrow && arrow->getOperator() == OO_Arrow)
             object = withoutCopies(arrow->getArg(0));
@@ -1149,14 +1157,14 @@ export class CallAnalyzer {
         if (does->visitsEqual) {
             // there is no name for how many elements are equal, except for the function that finds those
             Name const range{.text = "c.equal_range(...)", .length = 1};
-            // a table compares all of them; a tree has found where they end, and an iterator is one of them
-            cost += Poly::symbol(Symbol{SizeKind::count, range.withRoot(container)}) *
-                    (does->isTree || !does->searches ? Poly::constant(1) : each);
+            cost += Poly::symbol(Symbol{SizeKind::count, range.withRoot(container)}) * each;
         }
-        if (does->made)
-            cost += defaultCost(*does->made, isCovered);
+        for (auto const *function : calls.once)
+            cost += hiddenCallCost(function);
+        for (auto const policy : calls.unknownOnce)
+            cost += policyCost(policy);
         // the rest is shown in the same way as for a function of which nothing is known
-        return isCovered ? cost : cost + opaqueCallCost(callee, arguments(call));
+        return calls.isKnown ? cost : cost + opaqueCallCost(callee, arguments(call));
     }
 
     // The size of the container that `object` is or points to, which is called `name`: in a loop, the largest of those.
@@ -1164,60 +1172,6 @@ export class CallAnalyzer {
         Poly const size = loops_.sizeOf({SizeKind::count, object}, LoopNest::PartRule::element).value;
         Symbol const &symbol = size.terms.begin()->first.begin()->first;
         return symbol.name() == symbols_.name(object) ? Poly::symbol(symbol.withName(name)) : size;
-    }
-
-    // What one call of a function costs, besides a constant, that a container compares or hashes its keys with.
-    // `isCovered` becomes false if that leaves something out.
-    Poly policyCost(AssociativeCall::Policy const &policy, std::vector<QualType> const &keys,
-                    FunctionDecl const *callee, Expr const *call, bool &isCovered) {
-        auto const *record = policy.type.getCanonicalType()->getAsCXXRecordDecl();
-        if (library_.isPlainPolicy(record, keys))
-            return {};
-        if (!record || !record->hasDefinition() || Library::isTypeErased(record)) // a pointer to any function
-            return unknownCall(
-                {std::format("{}::{}", qualifiedName(cast<CXXMethodDecl>(callee)->getParent(), ctx_), policy.name)},
-                call);
-        if (isInStd(record) && library_.isSystem(record)) { // it calls operators, which can cost anything
-            isCovered = false;
-            return {};
-        }
-        std::vector<FunctionDecl const *> called;
-        Poly result = objectCost(record, called, call);
-        // If there is one function, its parameters are the keys, and it returns a number, then nothing else runs:
-        // another function, a conversion, a copy of a key or a default argument. The container can copy the object for
-        // each call.
-        auto const isKey = [&](ParmVarDecl const *parameter) {
-            QualType const type = parameter->getType();
-            return ctx_.hasSameUnqualifiedType(type.getNonReferenceType(), keys.front().getNonReferenceType()) &&
-                   (type->isReferenceType() || Library::isPlainValue(type));
-        };
-        bool const isSimple = library_.isCheapToCopy(policy.type) &&
-                              (record->isLambda() || record->getVisibleConversionFunctions().empty());
-        isCovered = isCovered && isSimple && keys.size() == 1 && called.size() == 1 &&
-                    !library_.isSystem(called.front()) &&
-                    called.front()->getNumParams() == (policy.name == "hasher" ? 1 : 2) &&
-                    std::ranges::all_of(called.front()->parameters(), isKey) &&
-                    called.front()->getReturnType()->isFundamentalType();
-        return result;
-    }
-
-    // What making a `type` from nothing costs, besides a constant. `isCovered` becomes false if that is not known: it
-    // is if only one constructor can be called without arguments, and that has no parameters.
-    Poly defaultCost(QualType type, bool &isCovered) {
-        if (Library::isPlainValue(type))
-            return {};
-        std::vector<NamedDecl const *> candidates;
-        if (auto const *record = type->getAsCXXRecordDecl(); record && record->hasDefinition())
-            for (auto const *member :
-                 record->lookup(ctx_.DeclarationNames.getCXXConstructorName(ctx_.getCanonicalType(type))))
-                if (auto const *fd = member->getUnderlyingDecl()->getAsFunction();
-                    fd && fd->getMinRequiredArguments() == 0)
-                    candidates.push_back(member);
-        auto const *constructor = candidates.size() == 1 ? dyn_cast<CXXConstructorDecl>(candidates.front()) : nullptr;
-        if (constructor && constructor->getNumParams() == 0)
-            return hiddenCallCost(constructor);
-        isCovered = false;
-        return {};
     }
 
     // `v` in `f(v.begin(), v.end())`, if both are known to be about the same object and no other argument can be where
