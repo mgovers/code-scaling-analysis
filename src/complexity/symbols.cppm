@@ -257,10 +257,10 @@ export bool isSelection(Expr const *e) {
 
 // `x` in `T n = x` and `T n(x)`. Null if there is none, or if it is not known which value `n` gets: in a template that
 // is not instantiated, `T n(x, y)` can construct anything, and Clang leaves the list of values as it is, without a
-// type.
+// type. If `x` makes temporary objects, a wrapper that destroys them is around the list, and has no type either.
 export Expr const *initialValue(VarDecl const *variable) {
     Expr const *init = variable->getInit();
-    if (auto const *list = dyn_cast_or_null<ParenListExpr>(init))
+    if (auto const *list = init ? dyn_cast<ParenListExpr>(init->IgnoreImplicit()) : nullptr)
         init = list->getNumExprs() == 1 && !isa<PackExpansionExpr>(list->getExpr(0)) ? list->getExpr(0) : nullptr;
     return init;
 }
