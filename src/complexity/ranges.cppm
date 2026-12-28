@@ -22,6 +22,7 @@ module;
 #include <initializer_list>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <string>
 #include <string_view>
@@ -800,6 +801,105 @@ Poly sizeOfDistance(std::vector<Expr const *> const &starts, Expr const *end, AS
         for (auto const &[term, coefficient] : value.distance(start, end).terms)
             result.terms[term] = std::max(result.terms[term], coefficient);
     return result;
+}
+
+// whether `record` is a class template of the standard library with one of these names
+bool isNamed(CXXRecordDecl const *record, std::initializer_list<StringRef> names) {
+    return isa_and_nonnull<ClassTemplateSpecializationDecl>(record) && record->isInStdNamespace() &&
+           std::ranges::contains(names, record->getName());
+}
+
+// also in a namespace inside `std`, and what libstdc++ has outside of it, such as iterators
+bool isOfLibrary(CXXRecordDecl const *record) {
+    DeclContext const *outermost = record;
+    while (!outermost->getParent()->isTranslationUnit())
+        outermost = outermost->getParent();
+    auto const *space = dyn_cast<NamespaceDecl>(outermost);
+    return space && (space->isStdNamespace() || space->getName().starts_with("__gnu_"));
+}
+
+// whether the pointer `e` is into a view: a text that starts there can go on after the end of it
+bool isIntoView(Expr const *e) {
+    auto const *container = e->getType()->isPointerType() ? iteratedContainer(e) : nullptr;
+    return container && isNamed(container->getType()->getAsCXXRecordDecl(), {"basic_string_view", "span"});
+}
+
+// Whether the standard library defines that an object of its class `made` has the sizes of one of `type`, or smaller
+// ones, if a constructor makes it from that. `isHeld`: it is what a pair or an `optional` holds.
+bool isMadeAlike(CXXRecordDecl const *made, QualType type, bool isHeld = false) {
+    ASTContext const &ctx = made->getASTContext();
+    auto const *source = type->getAsCXXRecordDecl();
+    auto const areSame = [&](QualType a, QualType b) {
+        return ctx.hasSameUnqualifiedType(a.getNonReferenceType(), b.getNonReferenceType());
+    };
+    auto const argument = [](CXXRecordDecl const *record, unsigned i) {
+        return cast<ClassTemplateSpecializationDecl>(record)->getTemplateArgs()[i].getAsType();
+    };
+    // whether what `made` holds is a copy, the same number or pointer, or made alike itself
+    auto const holdsAlike = [&](unsigned i, QualType given) {
+        QualType const held = argument(made, i).getNonReferenceType();
+        auto const *record = held->getAsCXXRecordDecl();
+        return areSame(held, given) || (held->isScalarType() && given->isScalarType()) ||
+               (record && isMadeAlike(record, given.getNonReferenceType(), true));
+    };
+    // It only accepts ranges, and shows all of them. If it is held, a class can also have converted itself to it.
+    if (isNamed(made, {"span"}))
+        return !isHeld || type->isArrayType() || (source && isOfLibrary(source));
+    if (isNamed(made, {"optional"}))
+        return holdsAlike(0, type) || (isNamed(source, {"optional"}) && holdsAlike(0, argument(source, 0)));
+    if (isNamed(made, {"pair"}))
+        return isNamed(source, {"pair"}) && holdsAlike(0, argument(source, 0)) && holdsAlike(1, argument(source, 1));
+    if (isNamed(made, {"reference_wrapper"})) // of the same object
+        return isNamed(source, {"reference_wrapper"}) || areSame(argument(made, 0), type);
+    if (isNamed(made, {"shared_ptr", "unique_ptr", "weak_ptr"})) // to the same object
+        return isNamed(source, {"shared_ptr", "unique_ptr", "weak_ptr"});
+    if (!isOfLibrary(made))
+        return false;
+    // the elements of a list or a text. A text at a pointer ends inside the array that it is in.
+    if (type->isPointerType() || type->isArrayType() ||
+        isNamed(source, {"initializer_list", "basic_string", "basic_string_view"}))
+        return isContainer(ctx.getCanonicalTagType(made));
+    // An iterator from another one, as a `const_iterator`, is at the same place. A reverse one is at the element
+    // before.
+    auto const isIterator = [&](CXXRecordDecl const *record) {
+        return isOfLibrary(record) && !record->lookup(ctx.DeclarationNames.getCXXOperatorName(OO_PlusPlus)).empty();
+    };
+    return source && isIterator(made) && isIterator(source) &&
+           isNamed(made, {"reverse_iterator"}) == isNamed(source, {"reverse_iterator"});
+}
+
+// Whether the argument `e` is proven to have the sizes of what it is named after. A copy has, but an object that is
+// converted to another class on the way to the parameter can have any size: a matrix that is made from its diagonal.
+// `T(x)` and `T{x}` have a name of their own.
+export bool keepsSizes(Expr const *e) {
+    while (true) {
+        e = e->IgnoreImplicit()->IgnoreParenImpCasts();
+        if (auto const *cast = dyn_cast<ExplicitCastExpr>(e); cast && !isa<CXXFunctionalCastExpr>(cast)) {
+            e = cast->getSubExpr();
+        } else if (auto const *construct = dyn_cast<CXXConstructExpr>(e)) {
+            bool const isConversion = construct->getNumArgs() > 0 && !isa<CXXTemporaryObjectExpr>(construct) &&
+                                      std::ranges::all_of(construct->arguments() | std::views::drop(1),
+                                                          [](Expr const *arg) { return isa<CXXDefaultArgExpr>(arg); });
+            if (!isConversion)
+                return true;
+            auto const *constructor = construct->getConstructor();
+            e = construct->getArg(0);
+            if (!constructor->isCopyOrMoveConstructor() &&
+                (isIntoView(e) || !isMadeAlike(constructor->getParent(), e->getType())))
+                return false;
+        } else if (auto const *call = dyn_cast<CXXMemberCallExpr>(e);
+                   call && isa_and_nonnull<CXXConversionDecl>(call->getMethodDecl())) {
+            QualType const type = call->getType();
+            e = call->getImplicitObjectArgument();
+            auto const *source = call->getMethodDecl()->getParent();
+            if ((type->isRecordType() || type->isObjectPointerType()) &&
+                !isNamed(source, {"reference_wrapper"}) && // to what it refers to
+                !(isNamed(source, {"basic_string"}) && isNamed(type->getAsCXXRecordDecl(), {"basic_string_view"})))
+                return false;
+        } else {
+            return !isa<CXXParenListInitExpr>(e); // of a class without constructor
+        }
+    }
 }
 
 // Whether `variable`, which starts with `value`, has the sizes of it. An object that is made from another one can have
