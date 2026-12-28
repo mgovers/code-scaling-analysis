@@ -325,6 +325,19 @@ if(out MATCHES "${escape}|${control}")
     message(FATAL_ERROR "a control character in the text output:\n${out}")
 endif()
 
+# the JSON output can end up in a terminal too; it still means the same name
+string(ASCII 127 delete)
+set(name "ö${escape}c${control}d${delete}.cpp")
+file(WRITE "${WORK_DIR}/escape/${name}" "void größe() {}\n")
+run(0 --json "escape/${name}" --)
+expect("${out}" "/ö\\u001bc\\u009bd\\u007f.cpp\"")
+expect("${out}" "\"größe\"")
+if(out MATCHES "${escape}|${control}|${delete}")
+    message(FATAL_ERROR "a control character in the JSON output:\n${out}")
+endif()
+string(JSON file GET "${out}" 0 file)
+expect("${file}" "/${name}")
+
 # --- exit status
 file(WRITE "${WORK_DIR}/good.cpp" "void good() {}\n")
 file(
