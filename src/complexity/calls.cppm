@@ -24,6 +24,7 @@ module;
 #include <ranges>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -452,7 +453,7 @@ export class CallAnalyzer {
     CallAnalyzer(ASTContext const &ctx, Symbols &symbols, LoopNest &loops, Overriders overriders,
                  CostEvaluator &evaluator)
         : ctx_(ctx), symbols_(symbols), loops_(loops), overriders_(std::move(overriders)), evaluator_(evaluator),
-          library_(ctx) {}
+          library_(ctx), libraryCode_(ctx, library_) {}
 
     // The cost of `s` if it runs a function, including its arguments and the function it calls. This is the only place
     // that decides what counts as a call. Only what looks like a call in the code adds a constant.
@@ -516,6 +517,7 @@ export class CallAnalyzer {
     Overriders overriders_;
     CostEvaluator &evaluator_;
     Library library_;
+    LibraryCode libraryCode_;
     std::map<VarDecl const *, Expr const *> fixedValues_;                  // see csa::fixedValue
     std::map<QualType, std::set<FunctionDecl const *>, TypeOrder> makers_; // see makersIn
     std::map<Symbol, bool> changes_;                                       // see isChanged
@@ -812,6 +814,12 @@ export class CallAnalyzer {
             }
         if (!record || Library::isTypeErased(record))
             return unknownCall(describeCallee(e), e);
+        return objectCost(record, called, e);
+    }
+
+    // What one call of an object of the class `record` costs, besides a constant: all its call operators, because it is
+    // not known which of them is called. `called` gets those. `at` is where it is used.
+    Poly objectCost(CXXRecordDecl const *record, std::vector<FunctionDecl const *> &called, Stmt const *at) {
         Poly result;
         bool found = false;
         auto addFunction = [&](FunctionDecl const *fd) {
@@ -819,14 +827,16 @@ export class CallAnalyzer {
             called.push_back(fd);
             result += passingCost(fd) + hiddenCallCost(fd);
         };
-        for (auto const *member : record->lookup(ctx_.DeclarationNames.getCXXOperatorName(OO_Call)))
-            if (auto const *pattern = dyn_cast<FunctionTemplateDecl>(member))
+        for (auto const *member : record->lookup(ctx_.DeclarationNames.getCXXOperatorName(OO_Call))) {
+            auto const *function = member->getUnderlyingDecl(); // also those from a `using`
+            if (auto const *pattern = dyn_cast<FunctionTemplateDecl>(function))
                 for (auto const *instance : pattern->specializations())
                     addFunction(instance);
-            else if (auto const *fd = dyn_cast<FunctionDecl>(member))
+            else if (auto const *fd = dyn_cast<FunctionDecl>(function))
                 addFunction(fd);
+        }
         // it is inherited, or a template that is not instantiated here
-        return found ? result : unknownCall(symbols_.nameOfCallee(record), e);
+        return found ? result : unknownCall(symbols_.nameOfCallee(record), at);
     }
 
     // What a call of `fd` by the library costs besides its body: making the parameters that are not references, and
@@ -996,6 +1006,8 @@ export class CallAnalyzer {
             return cost + Poly::constant(1); // also `count()` of a duration, which is not an algorithm
         if (auto const ofString = stringCost(call))
             return cost + Poly::constant(1) + *ofString;
+        if (auto const ofContainer = associativeCost(call))
+            return cost + Poly::constant(1) + *ofContainer;
         return cost + (isAlgorithm(call) ? algorithmCost(call, piped) : functionCallCost(call));
     }
 
@@ -1104,6 +1116,62 @@ export class CallAnalyzer {
         Poly const each = isSearch && !given.terms.empty() ? given : Poly::constant(1);
         Loop const loop = loops_.describeAlgorithm(call, describeRange(object), each, nullptr);
         return evaluator_.repeated(loop, {}) + (isSearch ? Poly{} : given);
+    }
+
+    // The cost of a member function of an associative container that finds, adds or removes one element or one key: the
+    // logarithm of the size for a tree, and a constant on average for a hash table. Nothing unless it is proven that
+    // the call is one of those, see Library::associativeCall: the function that it runs has to be resolved.
+    std::optional<Poly> associativeCost(Expr const *call) {
+        auto const *ce = dyn_cast<CallExpr>(call);
+        auto const *callee = ce ? ce->getDirectCallee() : nullptr;
+        auto const does = callee ? library_.associativeCall(callee) : std::nullopt;
+        Expr const *object = nullptr;
+        if (auto const *member = dyn_cast<CXXMemberCallExpr>(call))
+            object = member->getImplicitObjectArgument();
+        else if (auto const *op = dyn_cast<CXXOperatorCallExpr>(call))
+            object = op->getArg(0);
+        if (!does || !object)
+            return std::nullopt;
+
+        auto const *method = cast<CXXMethodDecl>(callee);
+        auto const &calls = libraryCode_.callsOf(method, does->made);
+        Poly each = Poly::constant(1); // what finding the place costs per element that it looks at
+        for (auto const *function : calls.perStep)
+            each += hiddenCallCost(function);
+        auto policyCost = [&](std::string_view policy) {
+            return unknownCall({std::format("{}::{}", qualifiedName(method->getParent(), ctx_), policy)}, call);
+        };
+        for (auto const policy : calls.unknownPerStep)
+            each += policyCost(policy);
+        object = withoutCopies(object);
+        if (auto const *arrow = dyn_cast<CXXOperatorCallExpr>(object); arrow && arrow->getOperator() == OO_Arrow)
+            object = withoutCopies(arrow->getArg(0));
+        auto const *member = dyn_cast<MemberExpr>(ce->getCallee()->IgnoreParens());
+        bool const isBehind = member && member->isArrow() && !isa<CXXThisExpr>(object->IgnoreParenImpCasts());
+        Name container = symbols_.name(object);
+        if (isBehind) // what a pointer or iterator is at, and not what that goes through: `*p`, as in a loop over it
+            container = Name{.text = "*p", .begin = 1, .length = 1}.withRoot(container);
+        Poly cost = each;
+        if (does->isTree && does->searches)
+            cost = logarithm(sizeOfContainer(object, container)) * each;
+        if (does->visitsEqual) {
+            // there is no name for how many elements are equal, except for the function that finds those
+            Name const range{.text = "c.equal_range(...)", .length = 1};
+            cost += Poly::symbol(Symbol{SizeKind::count, range.withRoot(container)}) * each;
+        }
+        for (auto const *function : calls.once)
+            cost += hiddenCallCost(function);
+        for (auto const policy : calls.unknownOnce)
+            cost += policyCost(policy);
+        // the rest is shown in the same way as for a function of which nothing is known
+        return calls.isKnown ? cost : cost + opaqueCallCost(callee, arguments(call));
+    }
+
+    // The size of the container that `object` is or points to, which is called `name`: in a loop, the largest of those.
+    Poly sizeOfContainer(Expr const *object, Name const &name) {
+        Poly const size = loops_.sizeOf({SizeKind::count, object}, LoopNest::PartRule::element).value;
+        Symbol const &symbol = size.terms.begin()->first.begin()->first;
+        return symbol.name() == symbols_.name(object) ? Poly::symbol(symbol.withName(name)) : size;
     }
 
     // `v` in `f(v.begin(), v.end())`, if both are known to be about the same object and no other argument can be where

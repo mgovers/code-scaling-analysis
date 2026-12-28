@@ -44,7 +44,6 @@
 // CHECK: ex::compares O(1) incomplete
 // CHECK: ex::steps_list O(1) incomplete
 // CHECK: ex::length_of_text O(1) incomplete
-// CHECK: ex::map_element O(1) incomplete
 // CHECK: ex::destroys_elements O(1) incomplete
 // CHECK: ex::sorts_strings O(count(v)*log(count(v))) incomplete
 // CHECK: ex::converts_elements O(count(v)) incomplete
@@ -63,6 +62,8 @@
 // CHECK: ex::optional_converted O(1) incomplete
 // making the filter is constant, but not going through it: `begin` and `++` search for the next element
 // CHECK: ex::filters O(count(v | views::filter(...))) incomplete
+// `m[1]` searches a tree of count(m) elements, from the top to a leaf
+// CHECK: ex::map_element O(log(count(m))) complete
 //
 // The same names, but not in the standard library.
 // CHECK: ex::own_size O(unknown(ex::Own::size)) incomplete

@@ -47,6 +47,7 @@ Put temporary files in `tmp/`, which git ignores.
   constant: show it as `unknown(...)`, or mark the result as incomplete.
 - **Only list what is constant.** `csa.library` has the functions that are known to be constant, with a rule per group. Do
   not add a function because it usually is, and never turn the list around: what is forgotten has to show up as unknown.
+  The same goes for the lookups in maps and sets that it recognizes.
 - **Derive first, hint second.** Prefer an analysis that derives a cost from the code. Hints such as `--bound` are for facts
   that are not in the code, for example what is known about the input.
 - **No special cases for one project.** Code in `src/` must not depend on the names or habits of a particular code base that
@@ -103,7 +104,7 @@ The modules in `src/complexity/` depend on each other in one direction only. Eac
 | `csa.ranges` | what an expression ranges over |
 | `csa.counters` | what a loop counts up to, if that is proven |
 | `csa.loops` | how often loops run, and partitions |
-| `csa.library` | which functions without analyzed code are constant |
+| `csa.library` | which functions without analyzed code are constant, and what a lookup in a map or set runs |
 | `csa.calls` | which function is called, and what a call costs |
 | `csa.cost` | the recursion over statements and functions |
 | `csa.flags` | which compiler flags are passed on; stands on its own |
