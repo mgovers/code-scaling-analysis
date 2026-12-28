@@ -120,6 +120,8 @@ And these are known gaps, which do not show in the result:
 - An overrider in another source file is not seen if there is one in this file.
 - A loop does not notice that a function that it calls makes a container or a bound larger, or changes the step to zero
   (`i += step`, or `i += block.size()` after reading an empty block).
+- In a template that is not instantiated, a loop may not notice that its body changes the counter, such as through a call,
+  and a start in braces (`for (T i{-first}; ...)`) is taken as zero.
 - Code that the compiler rejected can be missing altogether.
 - The cost of an own `get` for structured bindings, of catching an exception by value, of functions that a `cleanup`
   attribute names, and of constructing an array with a variable length (a compiler extension) is not counted.
