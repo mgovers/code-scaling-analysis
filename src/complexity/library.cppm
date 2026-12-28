@@ -457,34 +457,35 @@ export class Library {
 
     // How many containers are inside each other in `type`, if it is proven that copying one takes one step per element
     // at each level: 1 for a vector of numbers, 2 for a vector of strings. Otherwise 0. All code that runs has to be
-    // from the library, and not from a specialization or an allocator of the user, and copying what is at the lowest
-    // level has to be constant.
+    // from the library, and copying what is at the lowest level has to be constant.
     int copiedLevels(QualType type) const {
         auto const *record = standardClass(type);
-        auto const isFromLibrary = [&](CXXRecordDecl const *used) {
-            return used && ctx_.getSourceManager().isInSystemHeader(used->getLocation());
-        };
-        if (!isOneOf(record, copiedByElement) || !isFromLibrary(record))
+        if (!isOneOf(record, copiedByElement) || !isFromLibrary(type))
             return 0;
-        bool const isMap = record->getName().contains("map");
-        bool const arePoliciesKnown =
-            std::ranges::all_of(typeArguments(record) | std::views::drop(isMap ? 2 : 1), [&](QualType argument) {
+        // some libraries compare the elements when they copy a tree
+        bool const arePoliciesKnown = std::ranges::all_of(
+            typeArguments(record) | std::views::drop(record->getName().contains("map") ? 2 : 1), [](QualType argument) {
                 auto const *policy = standardClass(argument);
-                return isFromLibrary(policy) &&
-                       (isOneOf(policy, {"allocator"}) || (isOneOf(policy, {"char_traits", "less", "greater"}) &&
-                                                           std::ranges::all_of(typeArguments(policy), isPlain)));
+                return isOneOf(policy, {"allocator"}) || (isOneOf(policy, {"char_traits", "less", "greater"}) &&
+                                                          std::ranges::all_of(typeArguments(policy), isPlain));
             });
         QualType const element = elementType(type, ctx_);
         if (!arePoliciesKnown || element.isNull())
             return 0;
-        // A trivial copy may not be the one for a constant: `S(S &) = default` next to a template for the others
-        auto const *copied = element->getAsCXXRecordDecl();
-        bool const isTrivial = !copied || (copied->hasDefinition() && copied->hasCopyConstructorWithConstParam() &&
-                                           copied->hasCopyAssignmentWithConstParam());
-        if (isPlain(element) || (isTrivial && isCheapElement(element, false)))
+        if (isCheapElement(element, false))
             return 1;
         int const levels = copiedLevels(element);
         return levels == 0 ? 0 : levels + 1;
+    }
+
+    // whether `type` and all types that it is made with are numbers, pointers or classes of the library, and none is a
+    // class or a specialization of the user
+    bool isFromLibrary(QualType type) const {
+        type = withoutReference(type);
+        auto const *record = standardClass(type);
+        return type->isScalarType() ||
+               (record && ctx_.getSourceManager().isInSystemHeader(record->getLocation()) &&
+                std::ranges::all_of(typeArguments(record), [&](QualType argument) { return isFromLibrary(argument); }));
     }
 
     // whether adding an element to a container of this type is constant, unlike in a tree

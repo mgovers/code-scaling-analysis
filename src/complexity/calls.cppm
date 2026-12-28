@@ -699,17 +699,14 @@ export class CallAnalyzer {
             return constructor->isCopyConstructor() ? copiedSize(args.front(), type, levels) : std::nullopt;
         if (method->isCopyAssignmentOperator()) // it also destroys what was there
             return isDestroyedInOneStep(type) ? copiedSize(args.back(), type, levels) : std::nullopt;
-        // If the outer container has to grow, it moves the others. That is one step for each of these.
-        QualType const element = elementType(type, ctx_);
+        // Not `emplace_back`: that can call any constructor. If the outer container has to grow, it moves the others,
+        // which is one step for each.
         bool const isAdded =
-            method->getIdentifier() && (method->getName() == "push_back" || method->getName() == "push_front" ||
-                                        method->getName() == "emplace_back" || method->getName() == "emplace_front");
+            method->getIdentifier() && (method->getName() == "push_back" || method->getName() == "push_front");
+        QualType const element = elementType(type, ctx_);
         if (!isAdded || !isDestroyedInOneStep(element))
             return std::nullopt;
-        QualType const given = method->getParamDecl(0)->getType();
-        if (!ctx_.hasSameUnqualifiedType(given.getNonReferenceType(), element)) // it is made from something else
-            return std::nullopt;
-        bool const isMoved = given->isRValueReferenceType() && !given.getNonReferenceType().isConstQualified();
+        bool const isMoved = method->getParamDecl(0)->getType()->isRValueReferenceType();
         return isMoved ? Poly{} : copiedSize(args.front(), element, 1);
     }
 
@@ -723,14 +720,16 @@ export class CallAnalyzer {
     // is the same as for a loop over them. Nothing if there is no name for it, as in the copy constructor that the
     // compiler writes for a class, or for an object of another class that is converted: its size can be another one.
     std::optional<Poly> copiedSize(Expr const *source, QualType type, int levels) {
-        source = withoutCopies(source)->IgnoreParenCasts(); // names do not show casts
-        while (auto const *moved = movedFrom(source))       // a constant, which cannot be moved
-            source = withoutCopies(moved)->IgnoreParenCasts();
-        auto const *call = dyn_cast<CXXMemberCallExpr>(source);
-        bool const isConverted = !source->isGLValue() || !ctx_.hasSameUnqualifiedType(source->getType(), type) ||
-                                 (call && isa_and_nonnull<CXXConversionDecl>(call->getMethodDecl()));
-        if (isConverted)
-            return std::nullopt;
+        // names do not show casts, so each has to be to the same type
+        for (Expr const *next = source; next;) {
+            source = next->IgnoreImplicit()->IgnoreParenImpCasts();
+            auto const *call = dyn_cast<CXXMemberCallExpr>(source);
+            if (!source->isGLValue() || !ctx_.hasSameUnqualifiedType(source->getType(), type) ||
+                (call && isa_and_nonnull<CXXConversionDecl>(call->getMethodDecl())))
+                return std::nullopt;
+            auto const *cast = dyn_cast<ExplicitCastExpr>(source);
+            next = cast ? cast->getSubExpr() : movedFrom(source); // a constant, which cannot be moved
+        }
         auto const *root = rootVariable(source);
         Name name = symbols_.name(source);
         // the iterator in `for (auto row : rows)` is implicit
@@ -1320,7 +1319,7 @@ export class CallAnalyzer {
         bindArguments(bindings.arguments, summary, def, call);
         bindClosures(bindings, call);
         Poly cost = inCallerTerms(summary.cost, def, bindings);
-        if (!summary.copies.empty() && hasPart(cost))
+        if (hasPart(cost))
             for (auto const &function : summary.copies)
                 evaluator_.leaveOut(function);
         return cost;

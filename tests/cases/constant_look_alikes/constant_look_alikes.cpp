@@ -22,6 +22,7 @@
 // CHECK: ex::accumulates_text O(count(v)) incomplete
 // CHECK: ex::accumulates_container O(count(v)) incomplete
 // CHECK: ex::collects_in_tree O(count(v)) incomplete
+// CHECK: ex::emplaces_text O(1) incomplete
 // CHECK: ex::clears_texts O(1) incomplete
 // CHECK: ex::moves_texts O(1) incomplete
 // CHECK: ex::destroys_pointer O(1) incomplete
@@ -29,9 +30,6 @@
 // CHECK: ex::swaps_arrays O(1) incomplete
 // both texts are copied to make the list; comparing them, and copying the result, is not counted
 // CHECK: ex::smallest_text O(count(a) + count(b)) incomplete
-// this one says all that there is: the text is copied once
-// CHECK: ex::emplaces_text O(count(s)) complete
-//
 // CHECK: ex::smallest_rank O(1) incomplete
 // CHECK: ex::largest_text O(1) incomplete
 // CHECK: ex::compares_texts O(1) incomplete

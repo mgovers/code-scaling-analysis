@@ -99,11 +99,12 @@ checked. These are choices:
 
 - Allocating memory, taking a lock and adding to the end of a vector count as constant.
 - Copying a vector, string, deque, list, map or set costs its number of elements, and one in another one also the
-  elements in those. That is only so if all code that runs is from the library, and copying an element is constant. Any
-  other copy is left out and listed: of elements of an unknown class, with an own allocator, of a class that has a
-  container as a member, or of a container with a hash, of which the table can be much larger than what is in it. So is a
-  copy of the element that a loop is at, because the loop can swap each in turn with a large one. A copy that the compiler
-  leaves out, and a move, cost nothing. Destroying a container is listed too, unless that is constant.
+  elements in those. That is only so for a copy constructor, an assignment, `push_back` and `push_front`, if all code
+  that runs is from the library, and copying an element is constant. Any other copy is left out and listed. Examples are
+  `emplace_back`, elements of a class of your own, a class that has a container as a member, a map or set that is not
+  ordered by numbers or pointers, and a container with a hash, of which the table can be much larger than what is in it.
+  So is a copy of the element that a loop is at, because the loop can swap each in turn with a large one. A copy that the
+  compiler leaves out, and a move, cost nothing. Destroying a container is listed too, unless that is constant.
 - The size of a container that is copied has its name, also if the function makes it larger before.
 - Destroying a parameter that is passed by value belongs to the caller, and is not in the cost of the function itself.
 - The start of a loop is taken as not negative, unless the function shows that it can be.
