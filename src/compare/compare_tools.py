@@ -77,6 +77,7 @@ def run_tool(tool, item, limit):
             encoding="utf-8",
             errors="replace",
             timeout=limit,
+            check=False,
         )
     except subprocess.TimeoutExpired:
         return Run(time.monotonic() - start, f"exceeds the time limit of {limit:g} s", killed=True)
@@ -119,7 +120,7 @@ def run_both(base, new, items, jobs, limit):
         pairs = list(pool.map(run_pair, items))
     # What runs at the same time can make each of them look slow. In the base, that hides that the new one is. So
     # measure everything again, with nothing next to it, except what cannot be much slower or is so without a doubt
-    for item, (old_run, new_run) in zip(items, pairs):
+    for item, (old_run, new_run) in zip(items, pairs, strict=True):
         if old_run.problem or new_run.problem or new_run.seconds <= SLOWER_SECONDS:
             continue
         if is_slower(old_run, new_run, CERTAIN_SECONDS):
@@ -181,7 +182,7 @@ def matched(old, new):
                     result.append((a.pop(same), entry, counts))
             b = left
         both = min(len(a), len(b))
-        result += [(x, y, counts) for x, y in zip(a, b)]
+        result += [(x, y, counts) for x, y in zip(a, b, strict=False)]
         result += [(x, None, counts) for x in a[both:]] + [(None, y, counts) for y in b[both:]]
     return result
 
@@ -281,7 +282,7 @@ def compare(tools, items, jobs, limit):
     rest = Section("Everything else", folded=True)
     fields, not_complete, results, unchanged, failures, compared = set(), [], 0, 0, 0, 0
 
-    for item, (base, new) in zip(items, pairs):
+    for item, (base, new) in zip(items, pairs, strict=True):
         if base.problem or new.problem or base.messages != new.messages:
             # a base that rejects the input, such as an option that is new, does not excuse a crash
             only_new = bool(new.problem and not base.problem) or (new.killed and not base.killed)
@@ -344,7 +345,7 @@ def compare(tools, items, jobs, limit):
     lower = sum(len(row.where) for row in rest.rows if row.label.startswith("lower"))
     if lower:
         rest.title += f" ({lower} are lower, but still incomplete)"
-    seconds = [sum(run.seconds for run in runs) for runs in zip(*pairs)]
+    seconds = [sum(run.seconds for run in runs) for runs in zip(*pairs, strict=True)]
     intro = [
         f"{compared} of {len(items)} inputs compared, with {results} results of the base. {unchanged} did not change.",
         f"Time: {seconds[0]:.1f} s with the base, {seconds[1]:.1f} s with the new tool.",

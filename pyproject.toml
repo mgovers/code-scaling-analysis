@@ -19,6 +19,8 @@ lint = [
     "gersemi",                           # CMake linter
     "clang-format==23.*",                 # C/C++ formatter
     "reuse[charset-normalizer,chardet]", # license check
+    "ruff",                              # Python linter and formatter
+    "zizmor",                            # security of the GitHub workflows
 ]
 build = ["cmake>=4", "ninja"]
 dev = [{ include-group = "lint" }, { include-group = "build" }]
@@ -26,3 +28,18 @@ dev = [{ include-group = "lint" }, { include-group = "build" }]
 [tool.uv]
 package = false
 default-groups = ["dev"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+# rules that find mistakes and outdated Python. The formatter decides on the layout, and the rest of the style is free
+select = [
+    "B",    # bugbear: likely mistakes
+    "E722", # `except:` without a type
+    "F",    # pyflakes: names that are unused or do not exist
+    "PLE",  # pylint, errors
+    "PLW",  # pylint, warnings
+    "UP",   # outdated Python
+]
+ignore = ["PLW2901"] # a loop may give its variable a new value

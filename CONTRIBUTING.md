@@ -118,7 +118,8 @@ the same function.
 
 ## Code style
 
-The formatters in pre-commit decide on the layout. In addition, prefer the patterns of C++23 over older ones:
+The formatters in pre-commit decide on the layout. For Python, [ruff](pyproject.toml) also looks for mistakes and outdated
+code. For C++, prefer in addition the patterns of C++23 over older ones:
 
 - **Ranges and views** instead of loops with an index or iterators, where that is easier to read.
 - **Concepts** instead of `std::enable_if` or templates without constraints.
@@ -152,7 +153,8 @@ monadic operations and curly braces are for you and the reviewer.
 
 - One topic per commit, with a message that says what changes and why. Separate restructuring from changes in behavior.
 - The tests and `uv run pre-commit run --all-files` pass. Add new files with `git add` first:
-  the hooks skip files that git does not track. If they reformat a file, add it again and commit once more.
+  the hooks skip files that git does not track. If they reformat a file, add it again and commit once more. They also
+  refuse hidden characters, such as a no-break space: write an escape in code that needs one.
 - Every file has a copyright and license header ([REUSE](https://reuse.software/)). Contributions are licensed under the
   [MPL-2.0](LICENSE).
 - You may use AI tools, but none is needed. You are responsible for what you submit: understand it, and check the claims
