@@ -5,6 +5,7 @@
 #include <doctest/doctest.h>
 
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -207,6 +208,94 @@ TEST_CASE("Symbols") {
         CHECK(toString(csa::logarithm(csa::Poly::constant(8))) == "1");
         CHECK(toString(csa::logarithm(*csa::parsePoly("2*n^2*m + k"))) == "log(k) + log(m) + log(n)");
     }
+}
+
+TEST_CASE("Numbers that are too large") {
+    using csa::Poly, csa::Symbol, csa::SizeKind;
+    constexpr long most = std::numeric_limits<long>::max();  // 2^63 - 1
+    constexpr int highest = std::numeric_limits<int>::max(); // 2^31 - 1
+    static_assert(most == 9223372036854775807 && highest == 2147483647);
+    auto const n = Poly::symbol("n");
+    auto const m = Poly::symbol("m");
+    auto times = [](long coefficient, Poly const &p) { return Poly::constant(coefficient) * p; };
+    // the product of these factors
+    auto term = [](std::initializer_list<std::pair<char const *, int>> factors) {
+        Poly p;
+        p.terms[product(factors)] = 1;
+        return p;
+    };
+    auto parsed = [](char const *text) { return toString(csa::parsePoly(text).value()); };
+
+    SUBCASE("Coefficients") {
+        CHECK(toString(times(most - 1, n) + n) == "9223372036854775807*n");
+        CHECK(toString(times(most, n) + n) == "9223372036854775807*n");
+        // 2^62 - 1 and 2^62
+        CHECK(toString(times(2, times(4611686018427387903, n))) == "9223372036854775806*n");
+        CHECK(toString(times(2, times(4611686018427387904, n))) == "9223372036854775807*n");
+        // 2^64, which is 0 if it wraps
+        Poly const wrapped = times(4294967296, times(4294967296, n));
+        CHECK(toString(wrapped) == "9223372036854775807*n");
+        CHECK(bigO(wrapped + Poly::constant(1)) == "O(n)");
+        CHECK(complexityClass(wrapped) == "linear");
+        // (2^32*n)^2
+        CHECK(toString((n * n).substitute(replace("n", times(4294967296, n)))) == "9223372036854775807*n^2");
+        CHECK(toString((n * n).rewrite(product({{"n", 1}}), times(4294967296, m))) == "9223372036854775807*m^2");
+    }
+
+    SUBCASE("Exponents") {
+        CHECK(toString(term({{"n", highest - 1}}) * n) == "n^2147483647");
+        CHECK(toString(term({{"n", highest}}) * n) == "n^2147483647");
+        // (2^16)^2 = 2^32
+        CHECK(toString(term({{"n", 65536}}).substitute(replace("n", term({{"n", 65536}})))) == "n^2147483647");
+
+        // the degree of a product
+        Poly const product = term({{"n", highest}, {"m", 1}});
+        CHECK(complexityClass(product) == "polynomial");
+        CHECK(!product.isSmall());
+        CHECK(toString(product + m) == "m*n^2147483647 + m");
+    }
+
+    SUBCASE("A pattern that occurs too often") {
+        auto loop = [](int place) { return Symbol{SizeKind::iterations, {.text = "3", .place = csa::PlaceId{place}}}; };
+        Poly both;
+        both.terms[{{loop(1), highest}, {loop(2), 1}}] = 1;
+        // all that can be counted is replaced, and the rest is kept
+        CHECK(toString(both.rewrite(product({{"iter@3", 1}}), m)) == "iter@3*m^2147483647");
+    }
+
+    SUBCASE("Parsing") {
+        CHECK(parsed("9223372036854775807*n") == "9223372036854775807*n");
+        CHECK(parsed("9223372036854775808*n") == "9223372036854775807*n");
+        CHECK(parsed("18446744073709551616*n") == "9223372036854775807*n"); // 2^64
+        CHECK(parsed("n^2147483647 + 1") == "n^2147483647 + 1");
+        CHECK(parsed("n^2147483648 + 1") == "n^2147483647 + 1");
+        CHECK(parsed("n^4294967296 + 1") == "n^2147483647 + 1"); // 2^32
+        CHECK(parsed("2^62") == "4611686018427387904");
+        CHECK(parsed("2^63") == "9223372036854775807");
+        CHECK(parsed("n^0 + 007*m^03") == "7*m^3 + 1");
+    }
+
+    SUBCASE("Repeating the body of a loop") {
+        csa::LoopId const rows{1};
+        Symbol const part{SizeKind::part, {"X"}, rows};
+        Symbol const total{SizeKind::total, {"X"}, rows};
+        // both terms add up to total(X)
+        Poly const body = times(most, Poly::symbol(part)) + Poly::symbol(total);
+        CHECK(toString(csa::repeat(n, rows, std::nullopt, body)) == "9223372036854775807*total(X)");
+        // all but one of the parts are at most max(X), which is a factor already
+        Poly power;
+        power.terms[{{part, highest}, {Symbol::parse("max(X)"), highest}}] = 1;
+        CHECK(toString(csa::repeat(n, rows, std::nullopt, power)) == "max(X)^2147483647*total(X)");
+    }
+}
+
+TEST_CASE("Powers") {
+    auto const p = csa::Poly::symbol("n") + csa::Poly::constant(1);
+    CHECK(toString(p.power(0)) == "1");
+    CHECK(toString(p.power(1)) == "n + 1");
+    CHECK(toString((csa::Poly::constant(2) * csa::Poly::symbol("n")).power(5)) == "32*n^5");
+    CHECK(toString(csa::Poly{}.power(5)) == "0");
+    CHECK(toString(p.power(5)) == "n^5 + 5*n^4 + 10*n^3 + 10*n^2 + 5*n + 1");
 }
 
 TEST_CASE("Repeating the body of a loop") {

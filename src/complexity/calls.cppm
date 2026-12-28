@@ -1611,6 +1611,8 @@ export class CallAnalyzer {
                 arg, ctx_, [&](Range const &range) { return sizeOf(range).value; }, loops_.signs(),
                 loops_.signs().isNegated(symbols_.declaration(*size.variable())));
 
+        if (!keepsSizes(arg)) // another object, which is only known as the parameter
+            return std::nullopt;
         if (isParameter && size.kind() == SizeKind::count &&
             (isa<StringLiteral>(withoutConversions(arg)) || writtenCount(arg, ctx_)))
             return Poly::constant(1); // written in the code
