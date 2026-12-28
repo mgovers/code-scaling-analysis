@@ -267,11 +267,9 @@ TEST_CASE("Numbers that are too large") {
         CHECK(parsed("9223372036854775807*n") == "9223372036854775807*n");
         CHECK(parsed("9223372036854775808*n") == "9223372036854775807*n");
         CHECK(parsed("18446744073709551616*n") == "9223372036854775807*n"); // 2^64
-        CHECK(parsed("n^2147483647 + 1") == "n^2147483647 + 1");
-        CHECK(parsed("n^2147483648 + 1") == "n^2147483647 + 1");
-        CHECK(parsed("n^4294967296 + 1") == "n^2147483647 + 1"); // 2^32
         CHECK(parsed("2^62") == "4611686018427387904");
         CHECK(parsed("2^63") == "9223372036854775807");
+        CHECK(parsed("2^4294967296") == "9223372036854775807");
         CHECK(parsed("n^0 + 007*m^03") == "7*m^3 + 1");
     }
 
@@ -286,6 +284,44 @@ TEST_CASE("Numbers that are too large") {
         Poly power;
         power.terms[{{part, highest}, {Symbol::parse("max(X)"), highest}}] = 1;
         CHECK(toString(csa::repeat(n, rows, std::nullopt, power)) == "max(X)^2147483647*total(X)");
+    }
+}
+
+TEST_CASE("Hints that are too large") {
+    auto refused = [](std::string const &text, int position) {
+        CAPTURE(text);
+        auto const p = csa::parsePoly(text);
+        REQUIRE(!p.has_value());
+        CHECK(p.error() == "a degree above 32 or more than 256 terms at position " + std::to_string(position) +
+                               " in '" + text + "'");
+    };
+
+    SUBCASE("Degree") {
+        CHECK(toString(csa::parsePoly("n^32 + 1").value()) == "n^32 + 1");
+        refused("n^33 + 1", 2);
+        refused("n^4294967296", 2); // 2^32, which does not fit in an `int`
+
+        // the degree of the result counts, not the number that is written
+        CHECK(toString(csa::parsePoly("((n^2)^4)^4").value()) == "n^32");
+        refused("((n^2)^4)^5", 10);
+        CHECK(toString(csa::parsePoly("n^16*m^16").value()) == "m^16*n^16");
+        refused("n^16*m^17", 5);
+    }
+
+    SUBCASE("Terms") {
+        // (a + b + 1)^k has (k + 1)*(k + 2)/2 terms: 253 for 21, and 276 for 22
+        CHECK(csa::parsePoly("(a + b + 1)^21").value().terms.size() == 253);
+        refused("(a + b + 1)^22", 12);
+        refused("(a + 1)^4294967296", 8);
+        // 6^3 = 216 and 6^4 = 1296 terms
+        CHECK(csa::parsePoly("(a + 1)^5*(b + 1)^5*(c + 1)^5").value().terms.size() == 216);
+        refused("(a + 1)^5*(b + 1)^5*(c + 1)^5*(d + 1)^5", 30);
+    }
+
+    SUBCASE("Pattern") {
+        CHECK(csa::parseBound("n^32=m").value().first == product({{"n", 32}}));
+        CHECK(csa::parseBound("n^33=m").error() == "a degree above 32 or more than 256 terms at position 2 in 'n^33'");
+        CHECK(csa::parseBound("n=m^33").error() == "a degree above 32 or more than 256 terms at position 2 in 'm^33'");
     }
 }
 

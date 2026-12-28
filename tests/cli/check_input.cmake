@@ -362,6 +362,11 @@ expect("${err}" "not analyzed: missing.cpp")
 run(1 --hide-diagnostics good.cpp -- --target=nonsense)
 expect("${err}" "not analyzed: good.cpp")
 run(2 --bound=nonsense good.cpp --)
+run(2 --bound=n=m^4294967296 good.cpp --)
+expect(
+    "${err}"
+    "--bound: a degree above 32 or more than 256 terms at position 2"
+)
 run(2 --no-such-option good.cpp --)
 
 # a file without functions has no results, but the output is still complete

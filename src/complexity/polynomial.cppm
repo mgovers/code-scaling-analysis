@@ -13,6 +13,7 @@ module;
 #include <concepts>
 #include <cstddef>
 #include <expected>
+#include <format>
 #include <limits>
 #include <map>
 #include <optional>
@@ -270,20 +271,29 @@ export struct Poly {
     // the symbol that is printed as `text`
     static Poly symbol(std::string_view text) { return symbol(Symbol::parse(text)); }
 
-    // Whether a product of `degree` factors like this one stays small enough to be worth writing out. If not, it is
-    // better to give it a name.
-    bool isSmall(int degree = 1) const {
-        double coefficient = 0;
+    // What is still worth writing out
+    static constexpr std::size_t mostTerms = 256;
+    static constexpr int highestDegree = 32;
+
+    int degree() const {
         int highest = 0;
         for (auto const &[monomial, c] : terms) {
-            coefficient += static_cast<double>(c);
             int total = 0;
             for (auto const &[symbol, exponent] : monomial)
                 total = saturatingAdd(total, exponent);
             highest = std::max(highest, total);
         }
-        return std::pow(static_cast<double>(terms.size()), degree) <= 256 && std::pow(coefficient, degree) <= 1e15 &&
-               static_cast<double>(highest) * degree <= 32;
+        return highest;
+    }
+
+    // Whether a product of `factors` factors like this one stays small enough to be worth writing out. If not, it is
+    // better to give it a name.
+    bool isSmall(int factors = 1) const {
+        double coefficient = 0;
+        for (auto const &[monomial, c] : terms)
+            coefficient += static_cast<double>(c);
+        return std::pow(static_cast<double>(terms.size()), factors) <= mostTerms &&
+               std::pow(coefficient, factors) <= 1e15 && static_cast<double>(degree()) * factors <= highestDegree;
     }
 
     bool dependsOn(SizeKind kind) const {
@@ -451,7 +461,8 @@ export Poly repeat(Poly const &iterations, LoopId loop, std::optional<LoopId> pa
 // Parse a polynomial written as the results print it: sums of products of symbols and integers, with `^` powers and
 // grouping parentheses, e.g. `n_tree + n_cycle^2` or `2*(a + b)*total(row_indptr_[...])`. A symbol is any text up
 // to the next top-level ` `, `+`, `*` or `^`; brackets inside it are kept, so `count(x)` and `indptr[...]` are
-// symbols.
+// symbols. A product or power that is not worth writing out is an error: it could take forever, or reach the largest
+// exponent, where different powers look equal.
 export std::expected<Poly, std::string> parsePoly(std::string_view text) {
     std::size_t pos = 0;
     auto skip = [&] {
@@ -460,6 +471,18 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
     };
     auto fail = [&](std::string const &what) {
         return std::unexpected(what + " at position " + std::to_string(pos) + " in '" + std::string(text) + "'");
+    };
+    // `factor` is written at `start`
+    auto multiply = [&](Poly const &product, Poly const &factor,
+                        std::size_t start) -> std::expected<Poly, std::string> {
+        // a product has at least as many terms as both factors together, minus one: so it may be too long to start on
+        if (product.terms.size() + factor.terms.size() <= Poly::mostTerms + 1) {
+            Poly result = product * factor;
+            if (result.terms.size() <= Poly::mostTerms && result.degree() <= Poly::highestDegree)
+                return result;
+        }
+        pos = start;
+        return fail(std::format("a degree above {} or more than {} terms", Poly::highestDegree, Poly::mostTerms));
     };
     // the digits at `pos`
     auto parseNumber = [&]<std::signed_integral T>(T &value) {
@@ -513,8 +536,14 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
                 int e = 0;
                 if (pos >= text.size() || !std::isdigit(static_cast<unsigned char>(text[pos])))
                     return fail("expected an exponent");
+                std::size_t const start = pos;
                 parseNumber(e);
-                base = base.power(e);
+                if (base.degree() == 0) // a number
+                    return base.power(e);
+                std::expected<Poly, std::string> power = Poly::constant(1);
+                for (int k = 0; power && k < e; ++k) // the degree grows, so this ends soon
+                    power = multiply(*power, base, start);
+                return power;
             }
             return base;
         };
@@ -525,10 +554,12 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
                 if (pos >= text.size() || text[pos] != '*')
                     break;
                 ++pos;
+                skip();
+                std::size_t const start = pos;
                 auto factor = parseFactor();
                 if (!factor)
                     return factor;
-                product = *product * *factor;
+                product = multiply(*product, *factor, start);
             }
             return product;
         };
