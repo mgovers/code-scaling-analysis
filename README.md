@@ -107,8 +107,9 @@ checked. These are choices:
 - Copying a vector, string, deque, list, map or set costs its number of elements, and one in another one also the
   elements in those. That is only so for a copy constructor, an assignment, `push_back` and `push_front`, if all code
   that runs is from the library, and copying an element is constant. Any other copy is left out and listed. Examples are
-  `emplace_back`, elements of a class of your own, a class that has a container as a member, a map or set that is not
-  ordered by numbers or pointers, and a container with a hash, of which the table can be much larger than what is in it.
+  `emplace_back`, adding a container to a map or set, elements of a class of your own, a class that has a container as a
+  member, a map or set that is not ordered by numbers or pointers, and a container with a hash, of which the table can
+  be much larger than what is in it.
   So is a copy of the element that a loop is at, because the loop can swap each in turn with a large one, and one in the
   default value of a member or parameter, which can have the same names for other variables. A copy that the compiler
   leaves out, and a move, cost nothing. Destroying a container is listed too, unless that is constant.
@@ -116,6 +117,11 @@ checked. These are choices:
   and listed, because the function can change an argument before it copies it. An argument that is passed by value is
   copied by the caller. In a recursion, all copies are listed.
 - The size of a container that is copied has its name, also if the function makes it larger before.
+- Finding, adding or removing one key in an unordered container of the standard library (`std::unordered_map` and the
+  like) counts as constant. **That is the average, not the worst case**, which is linear in the size of the container: it
+  assumes that the hash spreads the keys well, and that the maximum load factor is not raised. In a `std::map` or
+  `std::set` it is `log(count(m))`, also in the worst case. Removing the element that an iterator is at is constant,
+  amortized. See [below](#lookups-in-maps-and-sets).
 - Destroying a parameter that is passed by value belongs to the caller, and is not in the cost of the function itself.
 - The start of a loop is taken as not negative, unless the function shows that it can be.
 - The size of a loop is what it is at the start. If the loop itself visibly makes it larger, the loop is `iter@N`. So is
@@ -132,6 +138,33 @@ And these are known gaps, which do not show in the result:
   attribute names, and of constructing an array with a variable length (a compiler extension) is not counted.
 
 The `XFAIL` lines in `tests/cases` have more, with the right answers.
+
+### Lookups in maps and sets
+
+For the associative containers of the standard library, a lookup by key costs `log(count(m))` if they are ordered, and a
+constant on average if not. So does adding or removing one element. `count(m)` is the size when the call runs: if a loop
+fills the container, it is the size that it gets.
+
+- **Equal elements.** Counting or removing a key in a `multi` container goes through all elements with that key, and so
+  does `count` with a key of another type. How many those are is printed as `count(m.equal_range(...))`, after the function
+  that finds them, also if the code does not call it. In an unordered one, that also goes for removing by iterator.
+- **What a key costs.** The tool follows what the code of the standard library runs for the types in question: the
+  comparator, hash and equality, and the operators that those use. What it finds is part of the cost, once per step for a
+  tree: `log(count(m))` for keys that are numbers, and `log(count(m))*unknown(ex::operator<)` if your own operator depends
+  on a size. This follows the version of C++ and of the standard library that you analyze with. If the library itself does
+  something that is not known to be constant, such as comparing the characters of a `std::string`, the result is
+  incomplete, and names the function under `not counted`.
+- **The element itself** is treated in the same way: a copy constructor, destructor or allocator of your own that runs is
+  part of the cost, and copying or destroying a container that is in an element is `not counted`. Removing by key counts
+  the destructor once per step of the search, which can be too high.
+- **On average** means that the hash spreads the keys, and that `max_load_factor` is not raised with the number of keys.
+- **Behind a pointer or iterator,** the container is named as in a loop over it: `count(*p)` for `p->find(key)`.
+- **Several elements at once** are not worked out, and also under `not counted`: inserting a range or a list, erasing a
+  range, `clear`, `merge`, and `equal_range` of an ordered container with a key of another type. So are `extract` and
+  inserting a node. What copying a whole container costs is described [above](#what-is-not-known).
+
+This is only used if it is known that the call is to one of these containers. In a template that is not instantiated, for
+example, `m.count(key)` counts as an algorithm that goes through all elements.
 
 ### Partitions (sparse structures)
 

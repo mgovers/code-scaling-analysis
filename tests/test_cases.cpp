@@ -19,7 +19,9 @@
 //
 // `// OPTION: partitioned=<substring>` passes a partition hint to the analysis, `// OPTION:
 // bound=<pattern>=<expression>` a bound hint (in order, like `--bound`), and `// OPTION: source=<file>` analyzes
-// another file of the case directory together with the main one. Functions without an expectation line are ignored.
+// another file of the case directory together with the main one. `// OPTION: std=<version>` is for another version of
+// C++ than c++23, and can be repeated: the expectations have to hold for each. Functions without an expectation line
+// are ignored.
 //
 // A case has to compile, because the analysis can miss code with errors. Those that must not are in `doNotCompile`.
 
@@ -159,6 +161,16 @@ std::vector<Expectation> parseExpectations(fs::path const &file) {
     return expected;
 }
 
+// the versions of C++ of a case: those named by `// OPTION: std=<version>`, or c++23
+std::vector<std::string> languageVersions(fs::path const &file) {
+    std::regex const version{R"(^// OPTION: std=(\S+)\s*$)"};
+    std::vector<std::string> versions;
+    for (auto const &line : linesOf(file))
+        if (std::smatch m; std::regex_match(line, m, version))
+            versions.push_back(m[1]);
+    return versions.empty() ? std::vector<std::string>{"c++23"} : versions;
+}
+
 // the files of a case: the main one and those named by `// OPTION: source=<file>`
 std::vector<std::string> sourceFiles(fs::path const &file) {
     std::regex const source{R"(^// OPTION: source=(\S+)\s*$)"};
@@ -267,8 +279,6 @@ TEST_CASE("Verification of expectations") {
 }
 
 TEST_CASE("Complexity of the test cases") {
-    clang::tooling::FixedCompilationDatabase const compilations(".", {"-std=c++23"});
-
     auto const files = testCaseFiles();
     REQUIRE(!files.empty());
 
@@ -279,17 +289,20 @@ TEST_CASE("Complexity of the test cases") {
             auto const expected = parseExpectations(file);
             REQUIRE_MESSAGE(!expected.empty(), name << " has no CHECK or XFAIL lines");
 
-            auto const [results, notAnalyzed, compileErrors, droppedFlags] =
-                csa::analyze(compilations, sourceFiles(file), parseOptions(file), true);
-            CHECK(notAnalyzed.empty());
-            if (doNotCompile.contains(name))
-                CHECK_MESSAGE(!compileErrors.empty(), name << " compiles: remove it from doNotCompile");
-            else
-                for (auto const &path : compileErrors)
-                    FAIL_CHECK(path << " has compile errors");
-            for (auto const &expectation : expected) {
-                auto const failure = verify(expectation, results);
-                CHECK_MESSAGE(!failure.has_value(), failure.value_or(""));
+            for (auto const &version : languageVersions(file)) {
+                clang::tooling::FixedCompilationDatabase const compilations(".", {"-std=" + version});
+                auto const [results, notAnalyzed, compileErrors, droppedFlags] =
+                    csa::analyze(compilations, sourceFiles(file), parseOptions(file), true);
+                CHECK(notAnalyzed.empty());
+                if (doNotCompile.contains(name))
+                    CHECK_MESSAGE(!compileErrors.empty(), name << " compiles: remove it from doNotCompile");
+                else
+                    for (auto const &path : compileErrors)
+                        FAIL_CHECK(path << " has compile errors");
+                for (auto const &expectation : expected) {
+                    auto const failure = verify(expectation, results);
+                    CHECK_MESSAGE(!failure.has_value(), version << ": " << failure.value_or(""));
+                }
             }
         }
     }
