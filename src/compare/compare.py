@@ -297,7 +297,7 @@ class Change:
     gone: list  # and those that are not there any more, which can be the same under another name
     length: int
     instances: int = 1
-    same_change: "Change | None" = None  # the smallest other function with the same change
+    same_change: Change | None = None  # the smallest other function with the same change
 
     def place(self):
         return f"{self.file}:{self.line}"
