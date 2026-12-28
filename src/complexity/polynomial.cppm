@@ -461,10 +461,10 @@ export Poly repeat(Poly const &iterations, LoopId loop, std::optional<LoopId> pa
 // Parse a polynomial written as the results print it: sums of products of symbols and integers, with `^` powers and
 // grouping parentheses, e.g. `n_tree + n_cycle^2` or `2*(a + b)*total(row_indptr_[...])`. A symbol is any text up
 // to the next top-level ` `, `+`, `*` or `^`; brackets inside it are kept, so `count(x)` and `indptr[...]` are
-// symbols. A product or power that is not worth writing out is an error: it could take forever, or reach the largest
+// symbols. A polynomial that is not worth writing out is an error: it could take forever, or reach the largest
 // exponent, where different powers look equal.
-// Known gap: both can still happen after parsing, if several bounds are applied after each other, or the analyzed code
-// raises a bound to a power.
+// Known gap: both can still happen after parsing, if several bounds are applied, or the analyzed code raises a bound to
+// a power.
 export std::expected<Poly, std::string> parsePoly(std::string_view text) {
     std::size_t pos = 0;
     auto skip = [&] {
@@ -474,15 +474,10 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
     auto fail = [&](std::string const &what) {
         return std::unexpected(what + " at position " + std::to_string(pos) + " in '" + std::string(text) + "'");
     };
-    // `factor` is written at `start`
-    auto multiply = [&](Poly const &product, Poly const &factor,
-                        std::size_t start) -> std::expected<Poly, std::string> {
-        // a product has at least as many terms as both factors together, minus one: so it may be too long to start on
-        if (product.terms.size() + factor.terms.size() <= Poly::mostTerms + 1) {
-            Poly result = product * factor;
-            if (result.terms.size() <= Poly::mostTerms && result.degree() <= Poly::highestDegree)
-                return result;
-        }
+    // `result`, unless it is too large: what made it so is written at `start`
+    auto limited = [&](Poly result, std::size_t start) -> std::expected<Poly, std::string> {
+        if (result.terms.size() <= Poly::mostTerms && result.degree() <= Poly::highestDegree)
+            return result;
         pos = start;
         return fail(std::format("a degree above {} or more than {} terms", Poly::highestDegree, Poly::mostTerms));
     };
@@ -544,7 +539,7 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
                     return base.power(e);
                 std::expected<Poly, std::string> power = Poly::constant(1);
                 for (int k = 0; power && k < e; ++k) // the degree grows, so this ends soon
-                    power = multiply(*power, base, start);
+                    power = limited(*power * base, start);
                 return power;
             }
             return base;
@@ -561,7 +556,7 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
                 auto factor = parseFactor();
                 if (!factor)
                     return factor;
-                product = multiply(*product, *factor, start);
+                product = limited(*product * *factor, start);
             }
             return product;
         };
@@ -571,10 +566,12 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
             if (pos >= text.size() || text[pos] != '+')
                 break;
             ++pos;
+            skip();
+            std::size_t const start = pos;
             auto term = parseProduct();
             if (!term)
                 return term;
-            *sum += *term;
+            sum = limited(*sum + *term, start);
         }
         return sum;
     };

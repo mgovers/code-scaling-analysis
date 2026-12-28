@@ -313,6 +313,8 @@ TEST_CASE("Hints that are too large") {
         CHECK(csa::parsePoly("(a + b + 1)^21").value().terms.size() == 253);
         refused("(a + b + 1)^22", 12);
         refused("(a + 1)^4294967296", 8);
+        CHECK(csa::parsePoly("(a + b + 1)^21 + x + y + z").value().terms.size() == 256);
+        refused("(a + b + 1)^21 + x + y + z + w", 29);
         // 6^3 = 216 and 6^4 = 1296 terms
         CHECK(csa::parsePoly("(a + 1)^5*(b + 1)^5*(c + 1)^5").value().terms.size() == 216);
         refused("(a + 1)^5*(b + 1)^5*(c + 1)^5*(d + 1)^5", 30);
