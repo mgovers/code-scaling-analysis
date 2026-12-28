@@ -2,26 +2,33 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// What is known about functions whose code is not analyzed: which ones are constant. This is a list of what is known,
-// with a rule for each group. Whatever it does not mention is not constant, as far as the analysis can tell.
+// What is known about functions whose code is not analyzed: which ones are constant, and which ones find an element of
+// an associative container. This is a list of what is known, with a rule for each group. Whatever it does not mention
+// is not constant, as far as the analysis can tell.
 module;
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/ExprConcepts.h"
+#include "clang/AST/StmtCXX.h"
 #include "clang/AST/Type.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/SourceManager.h"
 
 #include <algorithm>
 #include <cctype>
+#include <map>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 export module csa.library;
@@ -65,6 +72,9 @@ Names const containers{"vector",
                        "unordered_multiset",
                        "initializer_list",
                        "bitset"};
+// containers that find their elements by key: by comparing in a balanced tree, or in a table by a hash
+Names const trees{"map", "multimap", "set", "multiset"};
+Names const hashTables{"unordered_map", "unordered_multimap", "unordered_set", "unordered_multiset"};
 // one block of memory: elements are found by index, and freeing it takes one step if the elements need none
 Names const contiguous{"vector", "array", "basic_string", "basic_string_view", "span", "initializer_list", "bitset"};
 Names const views{"basic_string_view", "span"};
@@ -371,12 +381,20 @@ export QualType elementType(QualType type, ASTContext const &ctx) {
     return {};
 }
 
+// What one call of a member function of an associative container does, see Library::associativeCall.
+export struct AssociativeCall {
+    bool isTree = false;      // or else a hash table
+    bool searches = false;    // by key; or else it is given an iterator
+    bool visitsEqual = false; // it also goes through all elements that are equal to the key
+    QualType made = {};       // the type of what it makes from nothing, for a new key: `m[key]`
+};
+
 export class Library {
   public:
     explicit Library(ASTContext const &ctx) : ctx_(ctx) {}
 
-    // whether the body of `fd` belongs to the standard library or another system header
-    bool isSystem(FunctionDecl const *fd) const { return ctx_.getSourceManager().isInSystemHeader(fd->getLocation()); }
+    // whether `decl` belongs to the standard library or another system header
+    bool isSystem(Decl const *decl) const { return ctx_.getSourceManager().isInSystemHeader(decl->getLocation()); }
 
     // Whether a call to `fd` is known to take a constant time, whatever its arguments are. `arguments`: if they are
     // known.
@@ -407,6 +425,84 @@ export class Library {
         if (isa<CXXConstructorDecl, CXXDestructorDecl>(method))
             return isConstantLifetime(method, record, arguments);
         return isConstantMember(method, record);
+    }
+
+    // What `fd` does, if it is proven that it finds, adds or removes by one key, or adds or removes one element: it is
+    // a member of an associative container of the standard library, and one of the overloads below. All types that tell
+    // these apart are compared with those that the container itself declares. Nothing is known of any other function,
+    // such as those that are given a range, a list or a node.
+    std::optional<AssociativeCall> associativeCall(FunctionDecl const *fd) const {
+        auto const *method = dyn_cast<CXXMethodDecl>(fd);
+        auto const *record = method ? dyn_cast<ClassTemplateSpecializationDecl>(method->getParent()) : nullptr;
+        if (!record || !isSystem(fd) || !record->isInStdNamespace() || !isUnspecialized(record))
+            return std::nullopt;
+        // in the debug mode of libstdc++, what a change costs also depends on all iterators that are in use
+        if (auto const *space = dyn_cast<NamespaceDecl>(record->getDeclContext()->getEnclosingNamespaceContext());
+            !space || space->getDeclName().getAsString() == "__debug")
+            return std::nullopt;
+        bool const isTree = isOneOf(record, trees);
+        if (!isTree && !isOneOf(record, hashTables))
+            return std::nullopt;
+        QualType const key = memberType(record, "key_type");
+        QualType const value = memberType(record, "value_type");
+        if (key.isNull() || value.isNull())
+            return std::nullopt;
+        QualType const mapped = memberType(record, "mapped_type"); // null for a set
+
+        std::string const name = nameOf(fd);
+        std::vector<QualType> given;
+        for (auto const *parameter : fd->parameters())
+            given.push_back(parameter->getType());
+        auto isIteratorOf = [&](QualType type) {
+            return !isSame(type, key) &&
+                   (isSame(type, memberType(record, "iterator")) || isSame(type, memberType(record, "const_iterator")));
+        };
+        bool const isMulti = record->getName().contains("multi");
+        bool const isGeneric = fd->isTemplateInstantiation() && fd->getPrimaryTemplate(); // takes other types
+        AssociativeCall call{.isTree = isTree, .searches = true};
+
+        if (Names{"find", "contains", "count", "equal_range"}.contains(name) ||
+            (isTree && Names{"lower_bound", "upper_bound"}.contains(name))) {
+            if (given.size() != 1 || !(isGeneric || isSame(given[0], key)))
+                return std::nullopt;
+            // a key of another type can be equal to several elements, also if those are not equal to each other
+            if (isTree && isGeneric && name == "equal_range") // goes through those
+                return std::nullopt;
+            call.visitsEqual = (isMulti || isGeneric) && (name == "count" || (name == "equal_range" && !isTree));
+        } else if (name == "at") {
+            if (given.size() != 1 || !isSame(given[0], key))
+                return std::nullopt;
+        } else if (name == "operator[]") {
+            if (given.size() != 1 || !isSame(given[0], key) || mapped.isNull())
+                return std::nullopt;
+            call.made = mapped;
+        } else if (name == "erase") {
+            if (given.size() != 1 || !(isSame(given[0], key) || isIteratorOf(given[0])))
+                return std::nullopt;
+            call.searches = isSame(given[0], key);
+            // the table is only linked in one direction, so it looks for the element before this one
+            call.visitsEqual = isMulti && (call.searches || !isTree);
+        } else if (Names{"insert", "emplace", "emplace_hint", "try_emplace", "insert_or_assign"}.contains(name)) {
+            bool const canHaveHint = name != "emplace";
+            if (canHaveHint && !given.empty() && isIteratorOf(given[0])) // which can be wrong: then it searches
+                given.erase(given.begin());
+            else if (name == "emplace_hint")
+                return std::nullopt;
+            if (name == "insert") {
+                // A range or a list is not one element. The iterators of a range are given by value.
+                if (given.size() != 1 || !given[0]->isReferenceType() || fd->getReturnType()->isVoidType() ||
+                    !(isSame(given[0], value) || (!mapped.isNull() && isOneOf(standardClass(given[0]), {"pair"}))))
+                    return std::nullopt;
+            } else if (name == "try_emplace" || name == "insert_or_assign") {
+                if (given.empty() || !isSame(given[0], key) || mapped.isNull())
+                    return std::nullopt;
+                if (given.size() == 1)
+                    call.made = mapped;
+            }
+        } else {
+            return std::nullopt;
+        }
+        return call;
     }
 
     // Whether `fd` makes or reads a view, or asks a range for its begin, end or size: a member of a view or of its
@@ -471,6 +567,12 @@ export class Library {
         return record && isInStd(record) && (isOneOf(record, operatorObjects) || isOneOf(record, {"identity"}));
     }
 
+    // Whether an object of this class that is made from nothing holds nothing: destroying it is constant then.
+    static bool isEmptyAtFirst(CXXRecordDecl const *record) {
+        return record && isInStd(record) &&
+               ((isOneOf(record, containers) && !isOneOf(record, {"array"})) || isOneOf(record, pointers));
+    }
+
     // whether an object of this class only keeps what it is constructed with, without calling it
     static bool isStorage(CXXRecordDecl const *record) {
         return record && isInStd(record) &&
@@ -504,6 +606,14 @@ export class Library {
         return record && isInStd(record) && isOneOf(record, erased);
     }
 
+    // the type that `record` itself declares as `name`, or null
+    QualType memberType(CXXRecordDecl const *record, llvm::StringRef name) const {
+        for (auto const *member : record->lookup(DeclarationName(&ctx_.Idents.get(name))))
+            if (auto const *alias = dyn_cast<TypedefNameDecl>(member))
+                return alias->getUnderlyingType();
+        return {};
+    }
+
   private:
     ASTContext const &ctx_;
 
@@ -526,7 +636,18 @@ export class Library {
                });
     }
 
-    static bool isSame(QualType a, QualType b) { return withoutReference(a) == withoutReference(b); }
+    static bool isSame(QualType a, QualType b) {
+        return !a.isNull() && !b.isNull() && withoutReference(a) == withoutReference(b);
+    }
+
+    // whether the class is made from the template itself, and not from a specialization, which can be the user's
+    bool isUnspecialized(CXXRecordDecl const *record) const {
+        auto const *instance = dyn_cast<ClassTemplateSpecializationDecl>(record);
+        return instance && !instance->isExplicitSpecialization() &&
+               isa_and_nonnull<ClassTemplateDecl>(
+                   instance->getSpecializedTemplateOrPartial().dyn_cast<ClassTemplateDecl *>()) &&
+               ctx_.getSourceManager().isInSystemHeader(record->getLocation());
+    }
 
     // Whether making a `type` from the parameters of `fd` is constant. A number can say how large it has to be, unless
     // it is a number itself; a copy of another one is as large as its type says.
@@ -858,6 +979,424 @@ export class Library {
                (valueMembers.contains(name) || method->isOverloadedOperator() || isa<CXXConversionDecl>(method)) &&
                allParameters(method, isPlain);
     }
+};
+
+// The code that the library runs when a member function of an associative container is called: which functions that are
+// not from a system header it calls, such as a comparator, a copy constructor, or an operator that a standard
+// comparator uses. Clang has instantiated the code of the library for the types in question, so this follows the calls
+// in there instead of predicting them from the types. How often the loops of the container itself run is known from
+// what the function does, see AssociativeCall; everything else that is not known to be constant is reported. So for
+// another version of the library, a new helper makes the result incomplete, unless it is a loop of the container's own
+// classes that runs more often than AssociativeCall says.
+export class LibraryCode {
+  public:
+    struct Calls {
+        std::vector<FunctionDecl const *> once;    // these are called a constant number of times,
+        std::vector<FunctionDecl const *> perStep; // and these for each element that a loop of the container looks at
+        // The same for what the container is given to compare or hash keys, if that calls a function that is not known,
+        // such as through a pointer: the names of those types in the container.
+        std::set<std::string_view> unknownOnce;
+        std::set<std::string_view> unknownPerStep;
+        bool isKnown = true; // whether all else is constant, besides those loops
+    };
+
+    LibraryCode(ASTContext const &ctx, Library const &library) : ctx_(ctx), library_(library) {}
+
+    // `made`: see AssociativeCall
+    Calls const &callsOf(CXXMethodDecl const *member, QualType made) {
+        auto const [it, isNew] = calls_.try_emplace(member->getCanonicalDecl());
+        if (isNew) {
+            Walk walk{*this, member->getParent(), made.isNull() ? nullptr : made->getAsCXXRecordDecl()};
+            walk.collectOwn(member->getParent());
+            walk.call(member, {.isOwn = true});
+            it->second = std::move(walk.calls);
+        }
+        return it->second;
+    }
+
+  private:
+    // Where code runs. The loops of the container are trusted only as long as all functions around them are its own:
+    // an element can be a container too, even one of the same class.
+    struct Place {
+        bool isOwn = false;
+        bool inLoop = false;
+        // the name of the type in the container that compares or hashes, if that is running
+        std::string_view policy = {};
+        bool isUndone = false; // the new element is destroyed, because making it has failed
+        auto operator<=>(Place const &) const = default;
+    };
+
+    struct Walk {
+        LibraryCode const &code;
+        CXXRecordDecl const *container;
+        CXXRecordDecl const *made;
+        Calls calls = {};
+        std::set<CXXRecordDecl const *> own = {};                            // the classes that implement the container
+        std::map<std::pair<FunctionDecl const *, Place>, bool> visited = {}; // true while the function runs
+
+        void collectOwn(CXXRecordDecl const *record) {
+            if (!record || !record->hasDefinition() || !isInStd(record) ||
+                !own.insert(record->getCanonicalDecl()).second)
+                return;
+            for (auto const &base : record->getDefinition()->bases())
+                collectOwn(base.getType()->getAsCXXRecordDecl());
+            for (auto const *field : record->getDefinition()->fields())
+                collectOwn(field->getType()->getAsCXXRecordDecl());
+        }
+
+        // Whether `fd`, called by the container's own code, is that too. Making, copying and destroying a container, or
+        // calling an object, is something else. `count` of a tree measures the distance between two of its iterators.
+        bool isOwn(FunctionDecl const *fd) const {
+            auto const *method = dyn_cast<CXXMethodDecl>(fd);
+            if (!method)
+                return isInStd(fd) && fd->getIdentifier() && Names{"distance", "__distance"}.contains(fd->getName());
+            auto const *record = method->getParent();
+            while (!own.contains(record->getCanonicalDecl())) { // such as what holds a new node, in a tree
+                record = dyn_cast<CXXRecordDecl>(record->getDeclContext());
+                if (!record)
+                    return false;
+            }
+            return !isa<CXXConstructorDecl, CXXDestructorDecl>(method) && method->getOverloadedOperator() != OO_Equal &&
+                   method->getOverloadedOperator() != OO_Call;
+        }
+
+        // the function `fd` is called at `place`
+        void call(FunctionDecl const *fd, Place place) {
+            for (auto const *parameter : fd->parameters())
+                destroy(parameter->getType(), place);
+            if (fd->isTrivial() || fd->isConsteval())
+                return;
+            auto const *method = dyn_cast<CXXMethodDecl>(fd);
+            if (method && made && place.policy.empty() &&
+                method->getParent()->getCanonicalDecl() == made->getCanonicalDecl() &&
+                isDestructorOfMade(method, place))
+                return;
+            if (fd->isReplaceableGlobalAllocationFunction() && isReplaced(fd->getDeclName(), place))
+                return;
+            // what the compiler writes for a class of the user only runs the same for its parts
+            bool const isGenerated = method && method->isDefaulted() && !method->isUserProvided();
+            if (!code.library_.isSystem(fd) && !isGenerated)
+                return use(fd, place);
+            if ((fd->isNoReturn() && isInStd(fd) && !fd->isTemplateInstantiation()) ||
+                isKnown(fd)) // the first: it fails
+                return;
+            place.isOwn = place.isOwn && isOwn(fd);
+            auto const [it, isNew] = visited.try_emplace({fd->getCanonicalDecl(), place}, true);
+            if (isNew) {
+                body(fd, place);
+                visited[{fd->getCanonicalDecl(), place}] = false;
+            } else if (it->second && !place.isOwn) { // it calls itself
+                calls.isKnown = false;
+            }
+        }
+
+        // Whether the program has its own `operator new` or `delete`, which then runs at `place`. The one for another
+        // set of parameters counts too: those of the library call each other. It can be defined in another file.
+        bool isReplaced(DeclarationName name, Place const &place) {
+            bool result = false;
+            for (auto const *found : code.ctx_.getTranslationUnitDecl()->lookup(name)) {
+                auto const *function = dyn_cast<FunctionDecl>(found);
+                if (!function || !function->isReplaceableGlobalAllocationFunction())
+                    continue;
+                FunctionDecl const *own = nullptr;
+                for (auto const *declared : function->redecls())
+                    if (!declared->isImplicit() && !code.library_.isSystem(declared) &&
+                        (!own || declared->isThisDeclarationADefinition()))
+                        own = declared;
+                if (own && own->isDefined())
+                    use(own, place);
+                else if (own || function->isDefined()) // in another file, or in the header of another library
+                    calls.isKnown = false;
+                result = result || own || function->isDefined();
+            }
+            return result;
+        }
+
+        // the function `fd` of the user is called at `place`
+        void use(FunctionDecl const *fd, Place const &place) {
+            auto &called = place.inLoop ? calls.perStep : calls.once;
+            if (!std::ranges::contains(called, fd))
+                called.push_back(fd);
+        }
+
+        // functions of the library without a body, or for which it does not show that they are constant
+        bool isKnown(FunctionDecl const *fd) const {
+            if (fd->isReplaceableGlobalAllocationFunction() || fd->isReservedGlobalPlacementOperator())
+                return code.library_.isConstant(fd);
+            if (!isInStd(fd))
+                return false;
+            // one step in a tree, on average, and choosing the number of buckets
+            static Names const steps{
+                "_Rb_tree_increment",           "_Rb_tree_decrement", "_Rb_tree_insert_and_rebalance",
+                "_Rb_tree_rebalance_for_erase", "_M_next_bkt",        "_M_need_rehash"};
+            if (fd->getIdentifier() && steps.contains(fd->getName()))
+                return true;
+            // the hash of a number goes through its bytes; only the library can define it
+            auto const *method = dyn_cast<CXXMethodDecl>(fd);
+            auto const *record = method ? dyn_cast<ClassTemplateSpecializationDecl>(method->getParent()) : nullptr;
+            return record && method->getOverloadedOperator() == OO_Call && isOneOf(record, {"hash"}) &&
+                   std::ranges::all_of(typeArguments(record), [](QualType type) { return type->isFundamentalType(); });
+        }
+
+        // Whether this function is the destructor of the value that is made from nothing, and does not run or is
+        // constant for such a value. Since C++11 the value is made in place, and before that it is copied and
+        // destroyed.
+        bool isDestructorOfMade(CXXMethodDecl const *method, Place const &place) const {
+            return isa<CXXDestructorDecl>(method) &&
+                   (place.isUndone || (!code.ctx_.getLangOpts().CPlusPlus11 && Library::isEmptyAtFirst(made)));
+        }
+
+        void body(FunctionDecl const *fd, Place place) {
+            FunctionDecl const *defined = nullptr;
+            if (!fd->hasBody(defined) || defined->isDependentContext()) {
+                calls.isKnown = false;
+                return;
+            }
+            if (auto const *constructor = dyn_cast<CXXConstructorDecl>(defined))
+                for (auto const *init : constructor->inits())
+                    run(init->getInit(), place);
+            run(defined->getBody(), place);
+            if (auto const *destructor = dyn_cast<CXXDestructorDecl>(defined)) {
+                auto const *record = destructor->getParent();
+                for (auto const *field : record->fields())
+                    destroy(field->getType(), place);
+                for (auto const &base : record->bases())
+                    destroy(base.getType(), place);
+                calls.isKnown = calls.isKnown && record->getNumVBases() == 0;
+            }
+        }
+
+        void destroy(QualType type, Place place) {
+            if (type.isDestructedType() == QualType::DK_none)
+                return;
+            auto const *record = type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+            if (auto const *destructor = record && record->hasDefinition() ? record->getDestructor() : nullptr)
+                call(destructor, place);
+            else
+                calls.isKnown = false;
+        }
+
+        // The statement or expression `s` runs. Only what is listed here is understood: anything else can run code that
+        // is not visible in its parts.
+        void run(Stmt const *s, Place place) {
+            if (!s)
+                return;
+            switch (s->getStmtClass()) {
+            // not evaluated, or evaluated by the compiler
+            case Stmt::UnaryExprOrTypeTraitExprClass:
+            case Stmt::CXXNoexceptExprClass:
+            case Stmt::TypeTraitExprClass:
+            case Stmt::ConceptSpecializationExprClass:
+            case Stmt::RequiresExprClass:
+            case Stmt::ConstantExprClass:
+                return;
+            case Stmt::CXXThrowExprClass: // making what is thrown can cost something, and it can be caught
+                calls.isKnown = calls.isKnown && !cast<CXXThrowExpr>(s)->getSubExpr();
+                return;
+            case Stmt::ForStmtClass:
+            case Stmt::WhileStmtClass:
+            case Stmt::CXXForRangeStmtClass:
+                loop(place);
+                break;
+            case Stmt::DoStmtClass: {
+                auto const *condition = cast<DoStmt>(s)->getCond(); // `do { ... } while (false)`, in a macro
+                bool again = true;
+                if (condition->isValueDependent() || !condition->EvaluateAsBooleanCondition(again, code.ctx_) || again)
+                    loop(place);
+                break;
+            }
+            case Stmt::IfStmtClass:
+                if (auto const *choice = cast<IfStmt>(s); choice->isConsteval())
+                    return run(choice->isNegatedConsteval() ? choice->getThen() : choice->getElse(), place);
+                if (auto const *choice = cast<IfStmt>(s); !choice->getInit() && asksForCompiler(choice->getCond()))
+                    return run(choice->getElse(), place);
+                break;
+            case Stmt::DeclStmtClass:
+                for (auto const *decl : cast<DeclStmt>(s)->decls())
+                    declare(decl, place);
+                break;
+            case Stmt::CXXCatchStmtClass: // which can copy what it catches
+                if (auto const *caught = cast<CXXCatchStmt>(s)->getExceptionDecl();
+                    caught && !caught->getType()->isReferenceType())
+                    calls.isKnown = false;
+                break;
+            case Stmt::CXXDefaultArgExprClass:
+                return run(cast<CXXDefaultArgExpr>(s)->getExpr(), place);
+            case Stmt::CXXDefaultInitExprClass:
+                return run(cast<CXXDefaultInitExpr>(s)->getExpr(), place);
+            case Stmt::InitListExprClass: // the elements of an array that are not written
+                run(cast<InitListExpr>(s)->getArrayFiller(), place);
+                break;
+            case Stmt::CXXBindTemporaryExprClass:
+                call(cast<CXXBindTemporaryExpr>(s)->getTemporary()->getDestructor(), place);
+                break;
+            case Stmt::CXXConstructExprClass:
+            case Stmt::CXXTemporaryObjectExprClass:
+                call(cast<CXXConstructExpr>(s)->getConstructor(), place);
+                break;
+            case Stmt::CXXInheritedCtorInitExprClass:
+                call(cast<CXXInheritedCtorInitExpr>(s)->getConstructor(), place);
+                break;
+            case Stmt::CXXNewExprClass:
+                calls.isKnown = calls.isKnown && !cast<CXXNewExpr>(s)->isArray();
+                call(cast<CXXNewExpr>(s)->getOperatorNew(), place);
+                break;
+            case Stmt::CXXDeleteExprClass: {
+                auto const *deletion = cast<CXXDeleteExpr>(s);
+                auto const *record = deletion->getDestroyedType()->getAsCXXRecordDecl();
+                auto const *destructor = record && record->hasDefinition() ? record->getDestructor() : nullptr;
+                calls.isKnown = calls.isKnown && !deletion->isArrayForm() && !(destructor && destructor->isVirtual());
+                destroy(deletion->getDestroyedType(), place);
+                call(deletion->getOperatorDelete(), place);
+                break;
+            }
+            case Stmt::CallExprClass:
+            case Stmt::CXXMemberCallExprClass:
+            case Stmt::CXXOperatorCallExprClass:
+                if (place.isOwn) // also for its arguments, which can be converted
+                    place.policy = policyOf(cast<CallExpr>(s));
+                called(cast<CallExpr>(s), place);
+                break;
+            // these only run their parts
+            case Stmt::AttributedStmtClass:
+            case Stmt::BreakStmtClass:
+            case Stmt::CaseStmtClass:
+            case Stmt::CompoundStmtClass:
+            case Stmt::ContinueStmtClass:
+            case Stmt::CXXTryStmtClass:
+            case Stmt::DefaultStmtClass:
+            case Stmt::NullStmtClass:
+            case Stmt::ReturnStmtClass:
+            case Stmt::SwitchStmtClass:
+            case Stmt::ArrayInitIndexExprClass: // copying an array has a fixed size
+            case Stmt::ArrayInitLoopExprClass:
+            case Stmt::ArraySubscriptExprClass:
+            case Stmt::BinaryOperatorClass:
+            case Stmt::CharacterLiteralClass:
+            case Stmt::CompoundAssignOperatorClass:
+            case Stmt::ConditionalOperatorClass:
+            case Stmt::CStyleCastExprClass:
+            case Stmt::CXXBoolLiteralExprClass:
+            case Stmt::CXXConstCastExprClass:
+            case Stmt::CXXFunctionalCastExprClass:
+            case Stmt::CXXNullPtrLiteralExprClass:
+            case Stmt::CXXPseudoDestructorExprClass:
+            case Stmt::CXXReinterpretCastExprClass:
+            case Stmt::CXXRewrittenBinaryOperatorClass:
+            case Stmt::CXXScalarValueInitExprClass:
+            case Stmt::CXXStaticCastExprClass:
+            case Stmt::CXXThisExprClass:
+            case Stmt::DeclRefExprClass:
+            case Stmt::ExprWithCleanupsClass:
+            case Stmt::FloatingLiteralClass:
+            case Stmt::ImplicitCastExprClass:
+            case Stmt::ImplicitValueInitExprClass:
+            case Stmt::IntegerLiteralClass:
+            case Stmt::LambdaExprClass: // the parts are what it captures
+            case Stmt::MaterializeTemporaryExprClass:
+            case Stmt::MemberExprClass:
+            case Stmt::OpaqueValueExprClass:
+            case Stmt::ParenExprClass:
+            case Stmt::PredefinedExprClass:
+            case Stmt::StringLiteralClass:
+            case Stmt::SubstNonTypeTemplateParmExprClass:
+            case Stmt::UnaryOperatorClass:
+                break;
+            default:
+                calls.isKnown = false;
+            }
+            if (auto const *lambda = dyn_cast<LambdaExpr>(s)) {
+                for (auto const *captured : lambda->capture_inits())
+                    run(captured, place);
+                return;
+            }
+            for (auto const *part : s->children())
+                run(part, place);
+        }
+
+        // whether `condition` is `std::is_constant_evaluated()`, or a function of the library that only returns that
+        static bool asksForCompiler(Expr const *condition) {
+            auto const *called = dyn_cast<CallExpr>(condition->IgnoreParenImpCasts());
+            auto const *fd = called ? called->getDirectCallee() : nullptr;
+            return fd && ((isInStd(fd) && Names{"is_constant_evaluated", "__is_constant_evaluated"}.contains(
+                                              fd->getDeclName().getAsString())) ||
+                          fd->getBuiltinID() == Builtin::BI__builtin_is_constant_evaluated);
+        }
+
+        void loop(Place &place) {
+            calls.isKnown = calls.isKnown && place.isOwn;
+            place.inLoop = true;
+        }
+
+        void declare(Decl const *decl, Place place) {
+            if (isa<TypedefNameDecl, UsingDecl, StaticAssertDecl, TagDecl>(decl))
+                return;
+            auto const *variable = dyn_cast<VarDecl>(decl);
+            if (!variable || variable->hasAttr<CleanupAttr>()) {
+                calls.isKnown = false;
+                return;
+            }
+            destroy(variable->getType(), place);
+            if (auto const *parts = dyn_cast<DecompositionDecl>(variable))
+                for (auto const *part : parts->bindings())
+                    if (auto const *held = part->getHoldingVar()) { // made by a function `get`
+                        run(held->getInit(), place);
+                        destroy(held->getType(), place);
+                    }
+        }
+
+        // the name in the container of the type of the object or pointer that is called, if that compares or hashes
+        std::string_view policyOf(CallExpr const *expression) const {
+            auto const *op = dyn_cast<CXXOperatorCallExpr>(expression);
+            QualType const type =
+                (op && op->getOperator() == OO_Call ? op->getArg(0) : expression->getCallee())->getType();
+            for (std::string_view const name : {"key_compare", "key_equal", "hasher"})
+                if (QualType const policy = code.library_.memberType(container, name);
+                    !policy.isNull() && code.ctx_.hasSameUnqualifiedType(policy, type))
+                    return name;
+            return {};
+        }
+
+        // Whether `record` is the type of the elements. Those are destroyed with an explicit call, unlike a temporary.
+        bool isElement(CXXRecordDecl const *record) const {
+            QualType const value = code.library_.memberType(container, "value_type");
+            auto const *element = value.isNull() ? nullptr : value->getAsCXXRecordDecl();
+            return element && element->getCanonicalDecl() == record->getCanonicalDecl();
+        }
+
+        void called(CallExpr const *expression, Place place) {
+            if (isa<CXXPseudoDestructorExpr>(expression->getCallee()->IgnoreParens())) // of a number
+                return;
+            auto const *fd = expression->getDirectCallee();
+            auto const *method = dyn_cast_or_null<CXXMethodDecl>(fd);
+            if (auto const *destructor = dyn_cast_or_null<CXXDestructorDecl>(fd); destructor && place.policy.empty())
+                place.isUndone = place.isUndone || isElement(destructor->getParent());
+            if (!fd || (method && method->isVirtual())) {
+                if (place.policy.empty())
+                    calls.isKnown = false;
+                else
+                    (place.inLoop ? calls.unknownPerStep : calls.unknownOnce).insert(place.policy);
+                return;
+            }
+            if (fd->getBuiltinID() == 0)
+                return call(fd, place);
+            if (fd->getBuiltinID() == Builtin::BI__builtin_operator_new ||
+                fd->getBuiltinID() == Builtin::BI__builtin_operator_delete) {
+                bool const isNew = fd->getBuiltinID() == Builtin::BI__builtin_operator_new;
+                isReplaced(code.ctx_.DeclarationNames.getCXXOperatorName(isNew ? OO_New : OO_Delete), place);
+                return;
+            }
+            // The container clears its buckets when it gets more of them, which is constant on average.
+            std::vector<Expr const *> const arguments{expression->arg_begin(), expression->arg_end()};
+            if (!place.isOwn && !code.library_.isConstant(fd, arguments) &&
+                fd->getName() != "__builtin_is_constant_evaluated")
+                calls.isKnown = false;
+        }
+    };
+
+    ASTContext const &ctx_;
+    Library const &library_;
+    std::map<CXXMethodDecl const *, Calls> calls_;
 };
 
 } // namespace csa

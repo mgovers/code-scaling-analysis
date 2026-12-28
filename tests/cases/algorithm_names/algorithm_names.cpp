@@ -2,12 +2,12 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap: standard algorithms are matched by name only, so a member function with the same name counts as linear.
+// Standard algorithms are matched by name, but a member function with the same name can be something else.
 //
 // a tree lookup is logarithmic, a hash lookup constant (on average)
-// XFAIL: ex::set_find O(log(count(s)))
-// XFAIL: ex::map_count O(log(count(m)))
-// XFAIL: ex::unordered_find O(1)
+// CHECK: ex::set_find O(log(count(s))) complete
+// CHECK: ex::map_count O(log(count(m))) complete
+// CHECK: ex::unordered_find O(1) complete
 // a user's own `count` is what its body says, also when the call is in a template
 // CHECK: ex::user_count O(1)
 // CHECK: ex::template_user_count O(1)
