@@ -700,11 +700,11 @@ export class CallAnalyzer {
         if (method->isCopyAssignmentOperator()) // it also destroys what was there
             return isDestroyedInOneStep(type) ? copiedSize(args.back(), type, levels) : std::nullopt;
         // Not `emplace_back`: that can call any constructor. If the outer container has to grow, it moves the others,
-        // which is one step for each.
+        // which is one step for each. Before C++11, a vector copies them, with all that is in them.
         bool const isAdded =
             method->getIdentifier() && (method->getName() == "push_back" || method->getName() == "push_front");
         QualType const element = elementType(type, ctx_);
-        if (!isAdded || !isDestroyedInOneStep(element))
+        if (!isAdded || !ctx_.getLangOpts().CPlusPlus11 || !isDestroyedInOneStep(element))
             return std::nullopt;
         bool const isMoved = method->getParamDecl(0)->getType()->isRValueReferenceType();
         return isMoved ? Poly{} : copiedSize(args.front(), element, 1);

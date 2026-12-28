@@ -26,7 +26,7 @@ tmp/build/src/complexity/csa-complexity tests/cli/unknown.cpp -- -std=c++23
     cost  = n*unknown(lib::solve) + 4*n + 1
     class = at least linear O(n*unknown(lib::solve))
 .../tests/cli/unknown.cpp:18: copy
-    cost  = 1
+    cost  = 3
     class = at least constant O(1)
     not counted = std::vector::vector
 .../tests/cli/unknown.cpp:20: sum
@@ -105,14 +105,19 @@ checked. These are choices:
 
 - Allocating memory, taking a lock and adding to the end of a vector count as constant.
 - Copying a vector, string, deque, list, map or set costs its number of elements, and one in another one also the
-  elements in those. That is only so for a copy constructor, an assignment, `push_back` and `push_front`, if all code
-  that runs is from the library, and copying an element is constant. Any other copy is left out and listed. Examples are
-  `emplace_back`, adding a container to a map or set, elements of a class of your own, a class that has a container as a
-  member, a map or set that is not ordered by numbers or pointers, and a container with a hash, of which the table can
-  be much larger than what is in it.
-  So is a copy of the element that a loop is at, because the loop can swap each in turn with a large one, and one in the
-  default value of a member or parameter, which can have the same names for other variables. A copy that the compiler
-  leaves out, and a move, cost nothing. Destroying a container is listed too, unless that is constant.
+  elements in those. That is only so if all code that runs is from the library, and copying an element is constant, and
+  only for these:
+  - a copy constructor;
+  - an assignment to a vector or string, unless its elements have to be destroyed, as in a vector of strings;
+  - `push_back` and `push_front` of such a vector or string, from C++11 on. Before that, a vector that grows copies all
+    that is in it.
+
+  Any other copy is left out and listed. Examples are assigning a map, set, list or deque, `emplace_back`, adding a
+  container to a map or set, elements of a class of your own, a class that has a container as a member, a map or set that
+  is not ordered by numbers or pointers, and a container with a hash, of which the table can be much larger than what is
+  in it. So is a copy of the element that a loop is at, because the loop can swap each in turn with a large one, and one
+  in the default value of a member or parameter, which can have the same names for other variables. A copy that the
+  compiler leaves out, and a move, cost nothing. Destroying a container is listed too, unless that is constant.
 - Only the function that makes a copy counts it. In every function that calls it, directly or not, the copy is left out
   and listed, because the function can change an argument before it copies it. An argument that is passed by value is
   copied by the caller. In a recursion, all copies are listed.
@@ -165,8 +170,8 @@ fills the container, it is the size that it gets.
 - **On average** means that the hash spreads the keys, and that `max_load_factor` is not raised with the number of keys.
 - **Behind a pointer or iterator,** the container is named as in a loop over it: `count(*p)` for `p->find(key)`.
 - **Several elements at once** are not worked out, and also under `not counted`: inserting a range or a list, erasing a
-  range, `clear`, `merge`, and `equal_range` of an ordered container with a key of another type. So are `extract` and
-  inserting a node. What copying a whole container costs is described [above](#what-is-not-known).
+  range, `clear`, `merge`, assigning, and `equal_range` of an ordered container with a key of another type. So are
+  `extract` and inserting a node. What copying a whole container costs is described [above](#what-is-not-known).
 
 This is only used if it is known that the call is to one of these containers. In a template that is not instantiated, for
 example, `m.count(key)` counts as an algorithm that goes through all elements.
