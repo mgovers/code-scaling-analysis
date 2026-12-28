@@ -41,8 +41,18 @@ export class CostAnalyzer final : private CostEvaluator {
     CostAnalyzer(CostAnalyzer const &) = delete;
     CostAnalyzer &operator=(CostAnalyzer const &) = delete;
 
-    // the summary lives as long as the analyzer
-    FunctionSummary const &analyze(FunctionDecl const *fd) { return summary(fd); }
+    // What is reported for a function: its summary, and the cost of the copies of containers that it makes itself.
+    // Callers list those, because the size of what is copied depends on more than on what they pass. The result lives
+    // as long as the analyzer.
+    FunctionSummary const &analyze(FunctionDecl const *fd) {
+        FunctionSummary const &called = summary(fd);
+        if (!called.hasCopies || called.recursive) // a recursion is only known while the functions in it are visited
+            return called;
+        auto const [it, isNew] = reports_.try_emplace(fd->getCanonicalDecl(), called);
+        if (isNew)
+            visit(it->second, fd, true);
+        return it->second;
+    }
     std::string const &placeName(PlaceId id) const { return symbols_.placeName(id); }
 
   private:
@@ -50,13 +60,17 @@ export class CostAnalyzer final : private CostEvaluator {
     Symbols symbols_;
     LoopNest loops_;
     CallAnalyzer calls_;
-    std::map<FunctionDecl const *, FunctionSummary> summaries_; // by canonical declaration
+    std::map<FunctionDecl const *, FunctionSummary> summaries_; // for callers, by canonical declaration
+    std::map<FunctionDecl const *, FunctionSummary> reports_;   // of functions that copy containers
 
     // the functions whose bodies are being visited, each called by the one before it
     struct Visit {
         FunctionDecl const *function;
         bool recursive = false; // whether a call to a recursive function was found so far
         std::set<std::string> notCounted = {};
+        bool isReport = false;    // whether copies are counted, see analyze
+        bool hasCopies = false;   // see FunctionSummary
+        bool isInDefault = false; // in a default value: a name in it can be that of another variable here
         // how often its code is repeated by jumping back; these loops can be anywhere, so they count for all of it
         Poly jumps = Poly::constant(1);
     };
@@ -64,6 +78,18 @@ export class CostAnalyzer final : private CostEvaluator {
 
     FunctionDecl const *currentFunction() const override { return visits_.back().function; }
     void leaveOut(std::string what) override { visits_.back().notCounted.insert(std::move(what)); }
+    bool countsCopy() override {
+        Visit &visit = visits_.back();
+        visit.hasCopies = visit.hasCopies || !visit.isInDefault;
+        return visit.isReport && !visit.isInDefault;
+    }
+
+    Poly defaultCost(Expr const *value) {
+        bool const wasInDefault = std::exchange(visits_.back().isInDefault, true);
+        Poly result = cost(value).withoutConstant();
+        visits_.back().isInDefault = wasInDefault;
+        return result;
+    }
 
     FunctionSummary const &summary(FunctionDecl const *fd) override {
         auto const [it, isNew] = summaries_.try_emplace(fd->getCanonicalDecl());
@@ -78,25 +104,30 @@ export class CostAnalyzer final : private CostEvaluator {
             Name name{.text = fd->getNameAsString(), .place = symbols_.place((def ? def : fd)->getLocation())};
             result.cost = Poly::symbol(Symbol{SizeKind::depth, std::move(name)});
             result.recursive = true;
-
-            visits_.push_back({def ? def : fd});
-            Poly cost = Poly::constant(1);
-            if (def) {
-                auto const scope = loops_.enterFunction(def);
-                cost += this->cost(def->getBody()) + calls_.memberCost(def);
-                if (def->isDependentContext())
-                    leaveOut(templateDependent);
-            }
-            result.cost = cost * visits_.back().jumps;
-            result.recursive = visits_.back().recursive;
-            result.notCounted = std::move(visits_.back().notCounted);
-            visits_.pop_back();
+            visit(result, fd, false);
         }
         if (!visits_.empty()) {
             visits_.back().recursive = visits_.back().recursive || result.recursive;
             visits_.back().notCounted.insert_range(result.notCounted);
         }
         return result;
+    }
+
+    void visit(FunctionSummary &result, FunctionDecl const *fd, bool isReport) {
+        auto const *def = definition(fd);
+        visits_.push_back({.function = def ? def : fd, .isReport = isReport});
+        Poly cost = Poly::constant(1);
+        if (def) {
+            auto const scope = loops_.enterFunction(def);
+            cost += this->cost(def->getBody()) + calls_.memberCost(def);
+            if (def->isDependentContext())
+                leaveOut(templateDependent);
+        }
+        result.cost = cost * visits_.back().jumps;
+        result.recursive = visits_.back().recursive;
+        result.notCounted = std::move(visits_.back().notCounted);
+        result.hasCopies = visits_.back().hasCopies;
+        visits_.pop_back();
     }
 
     bool isDerivedConstant(FunctionDecl const *fd) override {
@@ -149,9 +180,9 @@ export class CostAnalyzer final : private CostEvaluator {
         case Stmt::CXXParenListInitExprClass:
             return children(s) + cost(cast<CXXParenListInitExpr>(s)->getArrayFiller()).withoutConstant();
         case Stmt::CXXDefaultArgExprClass:
-            return cost(cast<CXXDefaultArgExpr>(s)->getExpr()).withoutConstant();
+            return defaultCost(cast<CXXDefaultArgExpr>(s)->getExpr());
         case Stmt::CXXDefaultInitExprClass:
-            return cost(cast<CXXDefaultInitExpr>(s)->getExpr()).withoutConstant();
+            return defaultCost(cast<CXXDefaultInitExpr>(s)->getExpr());
         case Stmt::UnaryExprOrTypeTraitExprClass: // not evaluated
         case Stmt::CXXNoexceptExprClass:
         case Stmt::RequiresExprClass:

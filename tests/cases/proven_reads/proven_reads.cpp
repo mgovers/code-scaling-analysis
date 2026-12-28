@@ -40,17 +40,18 @@
 // CHECK: ex::call_constant_c_cast O(constant_c_cast::n)
 // CHECK: ex::call_constant_object O(constant_object::s.size)
 //
-// a copied container that gets another size is not the caller's any more
+// a copied container that gets another size is not the caller's any more; making the copy takes count(small), and
+// count(w) if there are two
 //
-// CHECK: ex::call_resized O(count(resized::v))
-// CHECK: ex::call_swapped O(count(swapped::v))
-// CHECK: ex::call_swapped_member O(count(swapped_member::v))
-// CHECK: ex::call_appended O(count(appended::v))
-// CHECK: ex::call_resized_in_lambda O(count(resized_in_lambda::v))
+// CHECK: ex::call_resized O(count(resized::v) + count(small))
+// CHECK: ex::call_swapped O(count(small) + count(swapped::v) + count(w))
+// CHECK: ex::call_swapped_member O(count(small) + count(swapped_member::v) + count(w))
+// CHECK: ex::call_appended O(count(appended::v) + count(small))
+// CHECK: ex::call_resized_in_lambda O(count(resized_in_lambda::v) + count(small))
 //
-// nor are the rows of a copy, when one of them gets another size
+// nor are the rows of a copy, when one of them gets another size; the copy takes count(small) + total(small)
 //
-// CHECK: ex::call_resized_row O(count(small) + total(resized_row::v))
+// CHECK: ex::call_resized_row O(count(small) + total(resized_row::v) + total(small))
 //
 // another element of a copy, or the elements of a copy that are written through an iterator
 //

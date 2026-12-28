@@ -4,7 +4,7 @@
 
 // The new version of the example in the README. Compared with tests/compare/old:
 //  - `solve` adds up the loads for every node: worse;
-//  - `report` copies a vector, which is not counted: a new unknown cost;
+//  - `report` copies a vector from two iterators, which is not counted: a new unknown cost;
 //  - `update` only has another name for its parameter, and everything is on another line: nothing.
 #include <vector>
 
@@ -27,7 +27,7 @@ void solve(std::vector<double> &voltage, std::vector<double> const &loads) {
 }
 
 void report(std::vector<double> const &voltage, std::vector<double> &out) {
-    std::vector<double> const copy = voltage;
+    std::vector<double> const copy(voltage.begin(), voltage.end());
     for_each_node(3, [&](int node) { out[node] = copy[node]; });
 }
 

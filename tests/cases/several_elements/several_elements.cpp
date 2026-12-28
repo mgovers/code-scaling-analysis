@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Several elements of an associative container at once. These are not constant or logarithmic: a range of m elements
-// takes at least m steps to insert, and removing, copying or merging go through all elements. The tool does not work
+// takes at least m steps to insert, and removing, assigning or merging go through all elements. The tool does not work
 // out those costs, so the result has to say that they are missing.
 //
 // CHECK: ex::inserts_range O(1) incomplete
@@ -14,9 +14,12 @@
 // CHECK: ex::erases_hashed_range O(1) incomplete
 // CHECK: ex::clears O(1) incomplete
 // CHECK: ex::clears_hashed O(1) incomplete
-// CHECK: ex::copies O(1) incomplete
 // CHECK: ex::assigns O(1) incomplete
 // CHECK: ex::merges O(1) incomplete
+//
+// Copying is worked out: it makes each of the elements once. Destroying the copy goes through them too, and is listed.
+//
+// CHECK: ex::copies O(count(s)) incomplete
 //
 // All elements that are equal to a key of another type. For such a key, the tree goes through them to find the last
 // one.

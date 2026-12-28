@@ -37,8 +37,10 @@
 // CHECK: ex::runs_in_compiler O(count(views::iota(...))) complete
 // CHECK: ex::walks_two O(count(views::zip(...))) complete
 //
+// A copy is not constant either, but its size is known.
+// CHECK: ex::copies O(count(v)) complete
+//
 // These look alike, but are not constant: for each there is a size that the result does not show.
-// CHECK: ex::copies O(1) incomplete
 // CHECK: ex::copies_strings O(count(v)) incomplete
 // CHECK: ex::resizes O(1) incomplete
 // CHECK: ex::compares O(1) incomplete

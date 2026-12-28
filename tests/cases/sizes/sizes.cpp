@@ -22,8 +22,10 @@
 // CHECK: ex::sort_locals O(count(a) + count(left)*log(count(left)) + count(right)*log(count(right)))
 // CHECK: ex::local_iterators O(count(a))
 //
-// that includes a copy of another container, which can grow; a reference is still the other one
-// CHECK: ex::grown_copy O(count(copy))
+// that includes a copy of another container, which can grow; a reference is still the other one. Making the copy takes
+// the size of what `data()` returns.
+//
+// CHECK: ex::grown_copy O(count(copy) + count(table.data(...)))
 // CHECK: ex::reference_to_other O(count(table))
 
 #include <algorithm>

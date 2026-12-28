@@ -78,6 +78,10 @@ Names const hashTables{"unordered_map", "unordered_multimap", "unordered_set", "
 // one block of memory: elements are found by index, and freeing it takes one step if the elements need none
 Names const contiguous{"vector", "array", "basic_string", "basic_string_view", "span", "initializer_list", "bitset"};
 Names const views{"basic_string_view", "span"};
+// Copying one of these goes through its elements and nothing else. Not the ones with a hash: they also copy a table
+// that can be much larger than the number of elements.
+Names const copiedByElement{"vector", "basic_string", "deque",    "list", "forward_list",
+                            "map",    "multimap",     "multiset", "set"};
 // these can add an element at the end, and use one of those
 Names const growing{"vector", "basic_string", "deque", "list"};
 Names const adaptors{"stack", "queue"};
@@ -545,6 +549,39 @@ export class Library {
         type = withoutReference(type);
         return type->isArrayType() || isIterator(type) || isInserter(type) ||
                (isOneOf(standardClass(type), containers) && hasStandardPolicies(standardClass(type)));
+    }
+
+    // How many containers are inside each other in `type`, if it is proven that copying one takes one step per element
+    // at each level: 1 for a vector of numbers, 2 for a vector of strings. Otherwise 0. All code that runs has to be
+    // from the library, and copying what is at the lowest level has to be constant.
+    int copiedLevels(QualType type) const {
+        auto const *record = standardClass(type);
+        if (!isOneOf(record, copiedByElement) || !isFromLibrary(type))
+            return 0;
+        // some libraries compare the elements when they copy a tree
+        bool const arePoliciesKnown = std::ranges::all_of(
+            typeArguments(record) | std::views::drop(record->getName().contains("map") ? 2 : 1), [](QualType argument) {
+                auto const *policy = standardClass(argument);
+                return isOneOf(policy, {"allocator"}) || (isOneOf(policy, {"char_traits", "less", "greater"}) &&
+                                                          std::ranges::all_of(typeArguments(policy), isPlain));
+            });
+        QualType const element = elementType(type, ctx_);
+        if (!arePoliciesKnown || element.isNull())
+            return 0;
+        if (isCheapElement(element, false))
+            return 1;
+        int const levels = copiedLevels(element);
+        return levels == 0 ? 0 : levels + 1;
+    }
+
+    // whether `type` and all types that it is made with are numbers, pointers or classes of the library, and none is a
+    // class or a specialization of the user
+    bool isFromLibrary(QualType type) const {
+        type = withoutReference(type);
+        auto const *record = standardClass(type);
+        return type->isScalarType() ||
+               (record && ctx_.getSourceManager().isInSystemHeader(record->getLocation()) &&
+                std::ranges::all_of(typeArguments(record), [&](QualType argument) { return isFromLibrary(argument); }));
     }
 
     // whether adding an element to a container of this type is constant, unlike in a tree

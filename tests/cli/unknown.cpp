@@ -15,7 +15,7 @@ void solve_all(int n) {
     }
 }
 
-void copy(std::vector<int> const &values) { std::vector<int> result = values; }
+void copy(std::vector<int> const &values) { std::vector<int> result(values.begin(), values.end()); }
 
 int sum(std::vector<int> const &values, int n) {
     int result = 0;
