@@ -11,19 +11,41 @@
 // CHECK: ex::one_back O(iter@N*ptr[...]) incomplete
 // CHECK: ex::stays O(iter@N*ptr[...]) incomplete
 //
-// The same row for several counters, or for several elements of `order`
+// The same row for several counters, or for several elements of `order`. Every row twice is still at most twice all of
+// them, but the analysis does not count how often it comes back to one.
 //
+// XFAIL: ex::every_row_twice O(n + total(ptr[...]))
 // CHECK: ex::every_row_twice O(n*ptr[...]) complete
 // CHECK: ex::short_index O(n*ptr[...]) complete
+// CHECK: ex::short_parameter O(iter@N*n) incomplete
 // CHECK: ex::in_order O(count(order)*ptr[...]) complete
 //
 // Every i starts again at the first rows of `b`: together at most all of `a` times the longest row of `b`
 //
 // CHECK: ex::first_rows O(b[...]*total(a[...]) + n) complete
 //
-// The loop makes every row n long itself
+// The same with other ways to come back to the first rows: the first a[i] items, windows of them that overlap, and an
+// index that starts at 0 again for each row
+//
+// CHECK: ex::first_items O(count(p->own)*total(first + a[...]) + n) complete
+// CHECK: ex::overlapping O(count(row)*total(rows.subspan(...)) + n) complete
+// CHECK: ex::moving_start O(count(p->own)*total(first + ptr[...]) + n) complete
+// CHECK: ex::within_row O(len[...]*total(ptr[...]) + n) complete
+//
+// What is added to the index goes down as fast as the counter goes up: always the same row
+//
+// CHECK: ex::same_place O(n*ptr[...]) complete
+// CHECK: ex::same_sum O(n*ptr[...]) complete
+//
+// The loop makes every row n long itself, in the last one through a member that a function reads
 //
 // CHECK: ex::written O(a[...]*n) complete
+// CHECK: ex::written_by_name O(a[...]*n) complete
+// CHECK: ex::written_member O(iter@N*n) incomplete
+//
+// A constant that is defined by its own size, as an offset
+//
+// CHECK: ex::own_size O(n + total(a[...])) complete
 //
 // Ranges that are computed: the first i elements, windows of `size` elements, and n times the same
 //
@@ -35,6 +57,16 @@
 // a class with a `[]` that computes, and a member that all elements share
 // CHECK: ex::computed O(iter@N*n) incomplete
 // CHECK: ex::shared O(count(item.shared)*count(items)) complete
+//
+// Parts that are each walked once, which is not seen: the pairs `ends[2 * i]` and `ends[2 * i + 1]`, a view that pairs
+// every row with something else, and a function that does more than select an element
+//
+// XFAIL: ex::pairs O(n + total(ends[...]))
+// CHECK: ex::pairs O(ends[...]*n) complete
+// XFAIL: ex::zipped O(count(views::zip(...)) + total(row))
+// CHECK: ex::zipped O(count(row)*count(views::zip(...))) complete
+// XFAIL: ex::checked O(n + total(ends[...]))
+// CHECK: ex::checked O(iter@N*n) incomplete
 //
 // controls: rows that are each walked once. Counting down does not change that.
 //
@@ -52,9 +84,14 @@
 // CHECK: ex::by_number O(count(views::iota(...)) + total(ptr[...])) complete
 // rows of rows: `outer[i]` to `outer[i + 1]` are other numbers for every i
 // CHECK: ex::two_levels O(n + total(inner[...]) + total(outer[...])) complete
+// CHECK: ex::two_levels_of_numbers O(n + total(inner[...]) + total(views::iota(...))) complete
+// the loop may change the elements of a row, and other members of an item
+// CHECK: ex::cleared O(count(rows) + total(rows[...])) complete
+// CHECK: ex::marked O(n + total(items[...].degree)) complete
 // CHECK: ex::three_indices O(count(planes) + total(planes[...]) + total(planes[...][...])) complete
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <map>
 #include <ranges>
@@ -105,6 +142,16 @@ void short_index(int const *ptr, int n) {
         }
     }
 }
+struct Short {
+    int const *ptr;
+    int end(unsigned char row) const { return ptr[row]; }
+};
+void short_parameter(Short const &ends, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int k = 0; k < ends.end(i); ++k) {
+        }
+    }
+}
 void in_order(int const *ptr, std::vector<int> const &order) {
     for (int row : order) {
         for (int k = ptr[row]; k < ptr[row + 1]; ++k) {
@@ -123,6 +170,55 @@ void written(int *a, int n) {
     for (int i = 0; i < n; ++i) {
         a[i] = n;
         for (int j = 0; j < a[i]; ++j) {
+        }
+    }
+}
+
+void written_by_name(std::vector<int> &a, int n) {
+    for (int i = 0; i < n; ++i) {
+        int &length = a[i];
+        length = n;
+        for (int j = 0; j < a[i]; ++j) {
+        }
+    }
+}
+struct Lengths {
+    std::vector<int> all;
+    int length(int i) const { return all[i]; }
+};
+void written_member(Lengths &lengths, int n) {
+    for (int i = 0; i < n; ++i) {
+        lengths.all[i] = n;
+        for (int j = 0; j < lengths.length(i); ++j) {
+        }
+    }
+}
+void own_size(int const *a, int n) {
+    for (int i = 0; i < n; ++i) {
+        int const m = sizeof(m);
+        for (int j = 0; j < a[i + m]; ++j) {
+        }
+    }
+}
+void within_row(int const *ptr, int const *len, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int k = ptr[i]; k < ptr[i + 1]; ++k) {
+            for (int j = 0; j < len[k - ptr[i]]; ++j) {
+            }
+        }
+    }
+}
+void same_place(int const *ptr, std::vector<int> stack, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int k = 0; k < ptr[i + stack.size()]; ++k) {
+        }
+        stack.pop_back();
+    }
+}
+void same_sum(int const *ptr, int n) {
+    for (int i = 0; i < n; ++i) {
+        int const back = -i;
+        for (int k = 0; k < ptr[i + back]; ++k) {
         }
     }
 }
@@ -175,6 +271,40 @@ struct Item {
     static Row shared;
     Row own;
 };
+int first_items(Item const *first, int const *a, int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        for (Item const *p = first; p != first + a[i]; ++p) {
+            for (int x : p->own) {
+                sum += x;
+            }
+        }
+    }
+    return sum;
+}
+int moving_start(Item const *first, int const *ptr, int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        for (Item const *p = first + ptr[i]; p != first + ptr[i + 1]; ++p) {
+            for (int x : p->own) {
+                sum += x;
+            }
+        }
+        first -= ptr[1];
+    }
+    return sum;
+}
+int overlapping(std::span<Row const> rows, int const *from, int const *length, int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        for (Row const &row : rows.subspan(from[i], length[i])) {
+            for (int x : row) {
+                sum += x;
+            }
+        }
+    }
+    return sum;
+}
 int shared(std::vector<Item> const &items) {
     int sum = 0;
     for (auto const &item : items) {
@@ -183,6 +313,36 @@ int shared(std::vector<Item> const &items) {
         }
     }
     return sum;
+}
+
+void pairs(int const *ends, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int k = ends[2 * i]; k < ends[2 * i + 1]; ++k) {
+        }
+    }
+}
+int zipped(Rows const &rows, Row const &weights) {
+    int sum = 0;
+    for (auto const &[row, weight] : std::views::zip(rows, weights)) {
+        for (int x : row) {
+            sum += x * weight;
+        }
+    }
+    return sum;
+}
+struct Checked {
+    int const *data;
+    int size;
+    int operator[](int i) const {
+        assert(i < size);
+        return data[i];
+    }
+};
+void checked(Checked const &ends, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int k = ends[i]; k < ends[i + 1]; ++k) {
+        }
+    }
 }
 
 void rows_down(int const *ptr, int n) {
@@ -291,6 +451,32 @@ void two_levels(int const *outer, int const *inner, int n) {
         for (int j = outer[i]; j < outer[i + 1]; ++j) {
             for (int k = inner[j]; k < inner[j + 1]; ++k) {
             }
+        }
+    }
+}
+void two_levels_of_numbers(int const *outer, int const *inner, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int j : std::views::iota(outer[i], outer[i + 1])) {
+            for (int k = inner[j]; k < inner[j + 1]; ++k) {
+            }
+        }
+    }
+}
+void cleared(Rows &rows) {
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        for (std::size_t j = 0; j < rows[i].size(); ++j) {
+            rows[i][j] = 0;
+        }
+    }
+}
+struct Node {
+    int degree;
+    bool isSeen;
+};
+void marked(Node *items, int n) {
+    for (int i = 0; i < n; ++i) {
+        items[i].isSeen = true;
+        for (int j = 0; j < items[i].degree; ++j) {
         }
     }
 }

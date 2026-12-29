@@ -22,7 +22,9 @@ module;
 #include <algorithm>
 #include <cstddef>
 #include <initializer_list>
+#include <iterator>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -59,6 +61,15 @@ export Expr const *movedFrom(Expr const *e) {
     StringRef const name = callee->getName();
     return name == "move" || name == "forward" || name == "as_const" ? call->getArg(0) : nullptr;
 }
+
+// Where a number, or a container with a size, is stored: from a variable, or the current object if that is null,
+// through members, elements ("[]", whichever one it is) and pointers ("*").
+export struct Place {
+    ValueDecl const *variable = nullptr;
+    std::vector<std::string> steps = {};
+    bool isContainer = false; // what matters is how many elements it has, and not what they are
+    bool isCursor = false;    // the variable is a pointer or iterator that goes along the elements
+};
 
 namespace {
 
@@ -162,6 +173,16 @@ class Uses {
             }
     }
 
+    // `place` must exist as long as this does
+    Uses(Place const &place, Stmt const *function)
+        : variable_(place.variable), type_(variable_ ? typeOf(variable_) : QualType{}), function_(function),
+          subject_(Subject::content), isVariable_(false), place_(&place) {
+        if (place.steps.empty() && variable_ && !place.isCursor && type_.getNonReferenceType()->isScalarType())
+            subject_ = Subject::number; // of a pointer, only where it is matters
+        std::ranges::copy(place.steps | std::views::take_while([](auto const &step) { return isMember(step); }),
+                          std::back_inserter(members_));
+    }
+
     // whether all uses of the variable in `s` leave the size alone
     bool areReads(Stmt const *s) {
         if (!s)
@@ -206,6 +227,7 @@ class Uses {
     bool isVariable_;                   // the size is that of the variable itself
     std::vector<std::string> members_;  // or else that of this member
     std::vector<Stmt const *> parents_; // of the statement that is looked at, the nearest last
+    Place const *place_ = nullptr;      // if it is known what the size is of
 
     // a structured binding of a reference is a reference too, although its type does not say so
     static QualType typeOf(ValueDecl const *variable) {
@@ -220,11 +242,44 @@ class Uses {
     // the part of the variable that is looked at, while following an expression from the variable outwards
     struct Part {
         std::vector<std::string> members = {};
-        bool isKnown = true;    // whether `members` is all there is to know
-        bool isBehind = false;  // behind a pointer
-        bool isElement = false; // of a standard container
-        bool isPointer = false; // `this`: a pointer to all of it
+        bool isKnown = true;                 // whether `members` is all there is to know
+        bool isBehind = false;               // behind a pointer
+        bool isElement = false;              // of a standard container
+        bool isPointer = false;              // `this`: a pointer to all of it
+        std::vector<std::string> steps = {}; // see Place
+        bool isInUnion = false;
     };
+
+    static bool isMember(std::string_view step) { return step != "[]" && step != "*"; }
+
+    // Whether nothing that is done with `part` changes what is stored at the place: it is an element of the container,
+    // or it is in another member of the same object. A pointer in that member can lead back to the place. `type`: that
+    // of the part.
+    bool isBesidePlace(Part const &part, QualType type) const {
+        if (!place_ || part.isInUnion)
+            return false;
+        auto const [mine, other] = std::ranges::mismatch(place_->steps, part.steps);
+        if (other == part.steps.end())
+            return false;
+        if (mine == place_->steps.end())
+            return place_->isContainer && *other == "[]";
+        bool const isPointer = type->isPointerType() && type->getPointeeType()->isRecordType();
+        return isMember(*mine) && isMember(*other) && !isPointer &&
+               std::ranges::find(other, part.steps.end(), "*") == part.steps.end();
+    }
+
+    // whether a member function of a standard class only reads a size, or cannot add elements to the container
+    bool isHarmlessCall(CXXMethodDecl const *method, Part const &part) const {
+        if (!place_ || !method || !method->getParent()->isInStdNamespace())
+            return false;
+        return isOneOf(method, {"size", "length", "empty"}) ||
+               (place_->isContainer && part.steps == place_->steps &&
+                isOneOf(method,
+                        {"begin", "end", "cbegin", "cend", "rbegin", "rend", "data", "clear", "pop_back", "sort"}));
+    }
+
+    // whether the variable may move to another element
+    bool mayMove() const { return place_ ? place_->isCursor : subject_ == Subject::container && isIterator(); }
 
     bool isIterator() const {
         return isVariable_ && (type_->isPointerType() || (type_->isRecordType() && !isContainer(type_)));
@@ -276,7 +331,7 @@ class Uses {
             return !isCast && object.isConstQualified() && (isHarmless(object) || isConstantMember(object)) &&
                    !isCastAway(object);
         }
-        if (isElsewhere(part))
+        if (isElsewhere(part) || isBesidePlace(part, e->getType()))
             return true;
         if (subject_ == Subject::number && part.isBehind)
             return true;
@@ -287,7 +342,9 @@ class Uses {
         bool const isCast = parents > 0 && isa<ExplicitCastExpr>(parents_[parents - 1]); // can remove a `const`
         if (!e->isGLValue())
             return isHarmless(e->getType()) && !(isCast && e->getType()->isPointerType());
-        return e->getType().isConstQualified() && !isCast && isHarmless(e->getType()) && !isCastAway(e->getType());
+        bool const isKept =
+            isHarmless(e->getType()) || (place_ && part.steps.empty() && isConstantMember(e->getType()));
+        return e->getType().isConstQualified() && !isCast && isKept && !isCastAway(e->getType());
     }
 
     // Whether the use `e` of the variable leaves the size alone: follow what becomes of it.
@@ -303,7 +360,7 @@ class Uses {
             if (isa<CompoundStmt>(parent)) // not used
                 return true;
             if (auto const *loop = dyn_cast<CXXForRangeStmt>(parent))
-                return isReadByLoop(loop, e);
+                return isReadByLoop(loop, e, part);
             auto const *outer = dyn_cast<Expr>(parent);
             if (!outer)
                 return false;
@@ -311,15 +368,27 @@ class Uses {
                 auto const *field = dyn_cast<FieldDecl>(member->getMemberDecl());
                 if (!field) {
                     auto const *call = i > 1 ? dyn_cast<CXXMemberCallExpr>(parents_[i - 2]) : nullptr;
+                    if (member->isArrow() && !part.isPointer)
+                        part.steps.emplace_back("*");
+                    if (call && isHarmlessCall(call->getMethodDecl(), part))
+                        return true;
                     if (!call || !onlySelects(call->getMethodDecl()))
                         return false;
+                    if (isOneOf(call->getMethodDecl(), {"at", "front", "back"}))
+                        part.steps.emplace_back("[]");
+                    else if (isOneOf(call->getMethodDecl(), {"value"}))
+                        part.steps.emplace_back("*");
                     part.isElement = true;
                     e = call;
                     --i;
                     continue;
                 }
-                if (member->isArrow() && !std::exchange(part.isPointer, false))
+                if (member->isArrow() && !std::exchange(part.isPointer, false)) {
                     part.isBehind = true;
+                    part.steps.emplace_back("*");
+                }
+                part.steps.push_back(field->getNameAsString());
+                part.isInUnion = part.isInUnion || field->getParent()->isUnion();
                 if (field->getParent()->isUnion() || !field->getIdentifier())
                     part.isKnown = false;
                 if (part.isKnown && !part.isBehind && !part.isElement)
@@ -329,23 +398,29 @@ class Uses {
                 if (isReadByCall(call, e))
                     return true;
                 auto const *op = dyn_cast<CXXOperatorCallExpr>(call);
-                if (op && op->getArg(0) == e && onlySelects(dyn_cast_or_null<CXXMethodDecl>(op->getDirectCallee())))
+                bool const isAtElement = op && place_ && place_->isCursor && part.steps.empty() &&
+                                         llvm::is_contained({OO_Star, OO_Arrow, OO_Subscript}, op->getOperator());
+                if (op && op->getArg(0) == e &&
+                    (isAtElement || onlySelects(dyn_cast_or_null<CXXMethodDecl>(op->getDirectCallee())))) {
                     part.isElement = true;
-                else if (movedFrom(call) != e)
+                    if (op->getOperator() != OO_Arrow) // which is followed by a member
+                        part.steps.emplace_back(op->getOperator() == OO_Star ? "*" : "[]");
+                } else if (movedFrom(call) != e)
                     return false;
             } else if (auto const *unary = dyn_cast<UnaryOperator>(outer)) {
                 if (unary->isIncrementDecrementOp())
-                    return subject_ == Subject::container && isIterator();
+                    return mayMove() && part.steps.empty();
                 if (unary->getOpcode() == UO_AddrOf)
                     return isAddressOfConstant(i - 1);
                 if (unary->getOpcode() != UO_Deref)
                     return false;
-                if (!std::exchange(part.isPointer, false))
+                if (!std::exchange(part.isPointer, false)) {
                     part.isBehind = true;
+                    part.steps.emplace_back("*");
+                }
             } else if (auto const *binary = dyn_cast<BinaryOperator>(outer)) {
                 if (binary->isAssignmentOp()) // an iterator that moves stays in its container
-                    return binary->isCompoundAssignmentOp() && subject_ == Subject::container && isIterator() &&
-                           binary->getLHS() == e;
+                    return binary->isCompoundAssignmentOp() && mayMove() && part.steps.empty() && binary->getLHS() == e;
                 if (e->isGLValue() && !e->isTypeDependent()) // in a template, it is not known yet that it is read
                     return false;
                 if (binary->isComparisonOp() || (binary->isAdditiveOp() && !binary->getType()->isPointerType()))
@@ -354,6 +429,7 @@ class Uses {
                     return false;
             } else if (isa<ArraySubscriptExpr>(outer)) {
                 part.isBehind = true;
+                part.steps.emplace_back("[]");
             } else if (auto const *conditional = dyn_cast<ConditionalOperator>(outer)) {
                 if (conditional->getCond() == e)
                     return false;
@@ -384,7 +460,10 @@ class Uses {
     }
 
     // whether a loop over `e` only reads its elements, if they matter
-    bool isReadByLoop(CXXForRangeStmt const *loop, Expr const *e) const {
+    bool isReadByLoop(CXXForRangeStmt const *loop, Expr const *e, Part part) const {
+        part.steps.emplace_back("[]");
+        if (isBesidePlace(part, loop->getLoopVariable()->getType().getNonReferenceType()))
+            return true;
         if (subject_ == Subject::container)
             return true;
         auto const *record = e->getType()->getAsCXXRecordDecl();
@@ -411,8 +490,11 @@ class Uses {
 
     // whether `call` takes `e` without changing the size
     bool isReadByCall(CallExpr const *call, Expr const *e) const {
-        if (subject_ == Subject::container && isIterator()) {
-            if (auto const *op = dyn_cast<CXXOperatorCallExpr>(call); op && op->getArg(0) == e)
+        if (mayMove() && (!place_ || isa<DeclRefExpr>(e->IgnoreParenImpCasts()))) {
+            auto const *op = dyn_cast<CXXOperatorCallExpr>(call);
+            if (op && place_ && op->isComparisonOp())
+                return true;
+            if (op && op->getArg(0) == e)
                 return op->getOperator() == OO_PlusPlus || op->getOperator() == OO_MinusMinus ||
                        op->getOperator() == OO_PlusEqual || op->getOperator() == OO_MinusEqual;
             if (movedFrom(call) == e) // moving from an iterator is copying it
@@ -480,6 +562,11 @@ class Uses {
 // the whole body of a function, `function` is. Without `variable`, `size` is a number in the current object.
 export bool mayChange(Symbol const &size, ValueDecl const *variable, Stmt const *body, Stmt const *function = nullptr) {
     return !Uses{size, variable, function ? function : body}.areReads(body);
+}
+
+// The same for what is stored at `place`. If the variable is a cursor, for the elements that it goes along.
+export bool mayChange(Place const &place, Stmt const *body, Stmt const *function) {
+    return !Uses{place, function}.areReads(body);
 }
 
 } // namespace csa

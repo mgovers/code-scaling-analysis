@@ -140,8 +140,9 @@ checked. These are choices:
 And these are known gaps, which do not show in the result:
 
 - An overrider in another source file is not seen if there is one in this file.
-- A loop does not notice that a function that it calls makes a container, a bound or a row larger, or changes the step to
-  zero (`i += step`, or `i += block.size()` after reading an empty block).
+- A loop does not notice that a function that it calls makes a container, a bound or a row larger, or that this happens
+  through another name for it. It also does not notice if the step becomes zero (`i += step`, or `i += block.size()`
+  after reading an empty block).
 - In a template that is not instantiated, a loop may not notice that its body changes the counter, such as through a call,
   and a start in braces (`for (T i{-first}; ...)`) is taken as zero.
 - Names leave out casts and `this->`, so two objects can get the same name, in loops and in copies. Examples are a
@@ -194,10 +195,17 @@ once. The analysis decodes this from the code:
 That is only so if both of these are proven:
 
 - **The enclosing loop never comes back to a part.** It only counts up, or only down, with a step in every iteration, and
-  the index is its counter, plus or minus something that stays the same. Or it goes through a container of the standard
-  library, an array, or a class with the iterators of one.
-- **The part is stored, not computed.** It is an element of a container or array that the loop does not visibly write, a
-  member of one, what is between two of them, or what a function returns that does nothing else than select it.
+  the index is its counter, plus or minus constants and variables that stay the same. Or it goes through a container of
+  the standard library, an array, or a class with the iterators of one. With more than two levels, the loops in between
+  go from `row[i]` to `row[i + 1]`, or over a stored element: the first `a[i]` rows are the same ones for every `i`.
+- **The part is stored, not computed, and stays as it is.** It is an element of a container or array, a member of one,
+  what is between two of them, or what a function returns that does nothing else than select it. Everything that the loop
+  does with the container is known to leave the sizes alone, such as reading it or writing the elements of a row.
+
+`total` is therefore also missing for some loops that do walk each part once: rows in pairs (`ends[2 * i]` to
+`ends[2 * i + 1]`), the views `enumerate`, `zip` and `chunk`, iterators of your own, a function that does more than select
+an element (such as an `assert`), and a container that the loop passes to something that could change it, which includes
+calling a member function that is not `const` on the object that has it. The result is then higher, or `iter@N`.
 
 `total(a[...])` is then the sum of all parts: of the lengths of the rows from `a[i]` to `a[i + 1]`, but of the numbers in
 `a` themselves for a loop from 0 to `a[i]`. If `a` has the ends of rows, that is much more.

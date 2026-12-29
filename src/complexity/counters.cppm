@@ -268,10 +268,8 @@ class Moves {
     }
 };
 
-} // namespace
-
-// what a loop changes, as far as it is written in the loop itself
-export class Changed {
+// what a loop changes other than its counter, as far as it is written in the loop itself
+class Changed {
   public:
     Changed(std::vector<Stmt const *> const &parts, Symbols const &symbols) : symbols_(symbols) {
         for (auto const *part : parts)
@@ -284,18 +282,13 @@ export class Changed {
             return false;
         if (auto const *ref = dyn_cast<DeclRefExpr>(e); ref && declared_.contains(ref->getDecl()))
             return true;
-        if (writes(e, orLess))
-            return true;
+        if (isa<DeclRefExpr, MemberExpr, CXXDependentScopeMemberExpr, ArraySubscriptExpr, CXXOperatorCallExpr>(e) ||
+            (isa<UnaryOperator>(e) && cast<UnaryOperator>(e)->getOpcode() == UO_Deref)) {
+            std::string const text = symbols_.print(e);
+            if (changed_.contains(text) || (!orLess && decreased_.contains(text)))
+                return true;
+        }
         return std::ranges::any_of(e->children(), [&](Stmt const *child) { return contains(child, orLess); });
-    }
-
-    // whether something is assigned to `e` itself, or added to it
-    bool writes(Stmt const *e, bool orLess) const {
-        if (!isa<DeclRefExpr, MemberExpr, CXXDependentScopeMemberExpr, ArraySubscriptExpr, CXXOperatorCallExpr>(e) &&
-            !(isa<UnaryOperator>(e) && cast<UnaryOperator>(e)->getOpcode() == UO_Deref))
-            return false;
-        std::string const text = symbols_.print(e);
-        return changed_.contains(text) || (!orLess && decreased_.contains(text));
     }
 
     // Whether elements are added to `container`, or something is assigned to it. Which one it is was decided before the
@@ -337,8 +330,6 @@ export class Changed {
             add(child);
     }
 };
-
-namespace {
 
 // Whether adding an element to this container makes its iterators invalid. Then a loop to an iterator from before
 // cannot add any. The end of a list, on the other hand, stays the end.
