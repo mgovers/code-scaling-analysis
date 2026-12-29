@@ -26,36 +26,22 @@
 #include <vector>
 
 namespace {
-// to be evaluated as:
-// complexity(add_1_in_place) = lin_overhead * count(values) + scalar_overhead
-// the complexity is linear
-// the approximate values (before optimization) can be obtained from the AST
 constexpr auto add_1_in_place(std::span<int32_t> values) {
-    for (auto &value : values) { // complexity(auto& value : values)
-        value += 1;              // complexity(value)
+    for (auto &value : values) {
+        value += 1;
     }
 }
 
-// to be evaluated as:
-// complexity(add_1_using_transform) = 2 * complexity(operator|<range>) + complexity(transform(add_1)) +
-// complexity(to<vector>) since operator| is constant and transform and to<vector> are linear, the complexity is linear
-// the approximate values (before optimization) can be obtained from the AST
 constexpr auto add_1_using_transform(std::span<int32_t> values) {
-    // to be evaluated as
     constexpr auto add_1 = [](int32_t v) { return v + 1; };
     return values | std::views::transform(add_1) | std::ranges::to<std::vector>();
 }
 
 constexpr auto take_sum(std::ranges::view auto values) { return std::ranges::fold_left(values, 0, std::plus<>{}); }
 
-// to be evaluated as:
-// complexity(geq_2) = complexity(operator>=)
-// since operator>= is constant, the complexity is constant
-// the approximate values (before optimization) can be obtained from the AST
 constexpr auto geq_2(int32_t value) { return value >= 2; }
 } // namespace
 
-// similar to before: evaluated as linear complexity, if the arguments are short
 int main(int argc, char const **argv) {
     auto values =
         std::span<char const *>(argv, argc) | std::views::transform(std::atoi) | std::ranges::to<std::vector>();

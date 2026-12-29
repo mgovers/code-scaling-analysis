@@ -1779,17 +1779,8 @@ export class CallAnalyzer {
             return;
         if (record->isLambda())
             makers.insert_range(functionsAround(record));
-        if (auto const *instance = dyn_cast<ClassTemplateSpecializationDecl>(record)) {
-            auto collect = [&](this auto &&self, TemplateArgument const &argument) -> void {
-                if (argument.getKind() == TemplateArgument::Type)
-                    collectMakers(makers, argument.getAsType(), visited);
-                else if (argument.getKind() == TemplateArgument::Pack)
-                    for (auto const &element : argument.pack_elements())
-                        self(element);
-            };
-            for (auto const &argument : instance->getTemplateArgs().asArray())
-                collect(argument);
-        }
+        for (auto const argument : typeArguments(record))
+            collectMakers(makers, argument, visited);
         if (record->isInStdNamespace()) // what they hold is in the arguments
             return;
         for (auto const &base : record->bases())
