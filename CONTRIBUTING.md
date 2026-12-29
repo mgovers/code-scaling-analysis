@@ -62,7 +62,8 @@ Put temporary files in `tmp/`, which git ignores.
 
 Every change in behavior needs a test. Changes to the analysis get a case in `tests/cases/<name>/<name>.cpp`; the
 start of `tests/test_cases.cpp` describes the format. The command line is tested in `tests/cli/`, the flag filter in
-`tests/test_flags.cpp`, and the arithmetic in `tests/test_polynomial.cpp`. The comparison of two results is tested in
+`tests/test_flags.cpp`, the arithmetic in `tests/test_polynomial.cpp`, and the choice of files for clang-tidy in
+`tests/tidy/`. The comparison of two results is tested in
 `tests/compare/`, with one made-up example per rule. `tests/cli/check_headers.cmake` runs the tool on the
 standard library, and only checks that it does not crash and gives results.
 
@@ -145,14 +146,20 @@ analyzed code or its compiler flags must not reach the terminal unescaped. The t
 the order can change.
 
 [clang-tidy](.clang-tidy) 23 looks for mistakes and for part of this style. Every warning is an error, and the "Build and
-test" check runs it. To run it yourself, build first, after every change to a module, and then:
+test" check runs it. To run it yourself on what you changed against `main`, and on what imports that, build first, after every
+change to a module, and then:
 
 ```bash
-run-clang-tidy -p tmp/build -quiet -j 1 '/src/complexity/' '/tests/[^/]*\.cpp$'
+uv run src/tidy/check_tidy.py --base main
 ```
 
-It takes about 7 minutes, and up to 4.5 GB of memory for the largest files: raise `-j` only if you have that much for each.
-For one file, give only its name, such as `'/flags\.cppm$'`.
+Without `--base`, it checks all files, which takes about 7 minutes and up to 4.5 GB of memory for the largest ones: raise
+`-j` only if you have that much for each.
+
+A pull request checks the sources that it changes and those that import them, also through other modules. It checks all
+sources if it changes something that could change the findings elsewhere, such as `.clang-tidy`, the version of LLVM or
+the compiler flags: [the script](src/tidy/check_tidy.py) lists what is known not to. So it does not find what a new patch
+version of LLVM finds in the other files. The check of `main` after the merge looks at all files.
 
 It checks only a part of the style above: streams, joining strings with `std::to_string`, templates without constraints,
 monadic operations and curly braces are for you and the reviewer.
