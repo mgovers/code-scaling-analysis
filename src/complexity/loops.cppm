@@ -386,7 +386,11 @@ export class LoopNest {
             // it is negated if what matters is how far it is below zero
             return loop.most && (loop.isLeastKnown || !signs_.isNegated(loop.variable)) ? Size{*loop.most}
                                                                                         : Size{.isKnown = false};
-        if (auto const call = standardCall(e); call && call->name == "min" && call->arguments.size() == 2)
+        auto const isNumber = [](Expr const *argument) { // and not a function that compares
+            return argument->getType()->isArithmeticType() || argument->isTypeDependent();
+        };
+        if (auto const call = standardCall(e); call && call->name == "min" && call->arguments.size() == 2 &&
+                                               std::ranges::all_of(call->arguments, isNumber))
             for (auto const *argument : call->arguments)
                 if (!mentionsEnclosing(argument, nullptr))
                     if (auto most = mostOf(argument))

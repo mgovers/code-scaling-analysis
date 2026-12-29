@@ -191,8 +191,10 @@ export class Walk {
             if (Part const part = partOfCall(call); part != Part::none)
                 return part;
         if (auto const *cast = dyn_cast<ExplicitCastExpr>(e))
-            return cast->getType()->isIntegerType() || isView(cast->getType()) ? partOf(cast->getSubExpr())
-                                                                               : Part::none;
+            return cast->getType()->isIntegerType() ||
+                           (isView(cast->getType()) && csa::visitsOf(cast->getType()) == Visits::elements)
+                       ? partOf(cast->getSubExpr())
+                       : Part::none;
         if (auto const difference = operands(e, BO_Sub); difference && e->getType()->isIntegerType())
             return std::min(partOf(difference->first), partOf(difference->second));
         auto found = placeOf(e);
@@ -216,8 +218,8 @@ export class Walk {
         if (type->isIntegerType() && !from->isDependentType() && !from->isIntegerType()) // `last` is how many
             return partOfLength(first, last);
         if (!type->isDependentType() && !type->isIntegerType()) {
-            auto const end = operands(last, BO_Add);
-            auto const start = operands(first, BO_Add);
+            auto const end = pointerSum(last);
+            auto const start = pointerSum(first);
             if (!end || !areSame(start ? start->first : first, end->first) || partOf(end->second) == Part::none)
                 return Part::none;
             return start && areEnds(start->second, end->second) && isUnchanged(end->first) ? Part::apart : Part::size;
@@ -239,7 +241,7 @@ export class Walk {
             return Part::none;
         auto const *exact = withoutConversions(length, variable_->getASTContext());
         auto const ends = exact ? operands(exact, BO_Sub) : std::nullopt;
-        auto const start = operands(first, BO_Add);
+        auto const start = pointerSum(first);
         return start && ends && areSame(start->second, ends->second) && areEnds(ends->second, ends->first) &&
                        isUnchanged(start->first)
                    ? Part::apart
@@ -351,7 +353,7 @@ export class Walk {
         QualType const type = result->base->getType();
         auto const *record = type->getAsCXXRecordDecl();
         bool const isMap = record && isOneOf(record, {"map", "unordered_map"});
-        bool const isStored = type->isDependentType() || (record && isOneOf(record, {"unique_ptr", "shared_ptr"})) ||
+        bool const isStored = type->isDependentType() || (record && isOwner(record)) ||
                               (record && isOfLibrary(record) && !isMap && csa::visitsOf(type) == Visits::elements);
         return isStored ? result : std::nullopt;
     }
@@ -365,11 +367,16 @@ export class Walk {
                                                                                                        : nullptr;
     }
 
+    // whether it is a pointer that owns what it points to; in libstdc++, a base class of `shared_ptr` has the operators
+    static bool isOwner(CXXRecordDecl const *record) {
+        return isOneOf(record, {"unique_ptr", "shared_ptr", "__shared_ptr_access"});
+    }
+
     // whether `*e` is something that is stored
     static bool isPointer(Expr const *e) {
         auto const *record = e->getType().getNonReferenceType()->getAsCXXRecordDecl();
         return csa::visitsOf(e->getType()) == Visits::elements ||
-               (record && isOneOf(record, {"unique_ptr", "shared_ptr", "optional"}));
+               (record && (isOwner(record) || isOneOf(record, {"optional"})));
     }
 
     // whether `e` is converted to a base class, which can have other elements than the object
@@ -391,6 +398,15 @@ export class Walk {
         return std::nullopt;
     }
 
+    // `d` and `i` in `d + i` and `&d[i]`
+    static std::optional<std::pair<Expr const *, Expr const *>> pointerSum(Expr const *e) {
+        auto const *address = dyn_cast<UnaryOperator>(withoutCopies(e));
+        if (!address || address->getOpcode() != UO_AddrOf)
+            return operands(e, BO_Add);
+        auto const element = subscript(withoutCopies(address->getSubExpr()));
+        return element ? std::optional(std::pair{element->base, element->index}) : std::nullopt;
+    }
+
     // whether both are written the same way, and so have the same value if nothing changes in between
     bool areSame(Expr const *a, Expr const *b) const {
         llvm::FoldingSetNodeID first;
@@ -409,7 +425,8 @@ export class Walk {
             return false;
         if (isOneOf(record, {"transform_view", "enumerate_view"}))
             return isView(cast<ClassTemplateSpecializationDecl>(record)->getTemplateArgs()[0].getAsType());
-        return csa::visitsOf(type) == Visits::elements;
+        Visits const visits = csa::visitsOf(type);
+        return visits == Visits::elements || visits == Visits::numbers;
     }
 
     // whether the view of this name leaves out elements of a range or changes the order, or gives something of each
@@ -596,8 +613,10 @@ export class Walk {
             return Found{.place = {.variable = variable}};
         // another name for something
         auto const *local = dyn_cast<VarDecl>(variable);
-        bool const isName = local && (local->getType()->isReferenceType() || local->getType().isConstQualified()) &&
-                            !local->isCXXForRangeDecl() && !isa<ParmVarDecl>(local) && declares(local);
+        bool const isName =
+            local && !local->isCXXForRangeDecl() && !isa<ParmVarDecl>(local) && declares(local) &&
+            (local->getType()->isReferenceType() || local->getType().isConstQualified() ||
+             (local->getType()->isPointerType() && !changes_->mayChange(Place{.variable = local}, loop_, loop_)));
         auto const *value = isName ? initialValue(local) : nullptr;
         return value ? placeOf(value, depth + 1) : std::nullopt;
     }

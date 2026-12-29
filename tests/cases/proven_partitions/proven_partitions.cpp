@@ -55,10 +55,19 @@
 // CHECK: ex::by_key O(count(rows.at(...))*n + log(count(rows))*n) complete
 // CHECK: ex::own_subspan O(count(all.subspan(...))*n) complete
 // CHECK: ex::by_comparison O(iter@N*n) incomplete
+// CHECK: ex::least_of_list O(iter@N*n) incomplete
+//
+// Gap: all pointers can lead to the same rows, and then this is as often the longest row as there are rows in all.
+//
+// XFAIL: ex::pointers O(count(ps) + count(row)*total(*p)) complete
 //
 // Rows that all start at the same place, given by their length
 //
 // CHECK: ex::same_start O(count(row)*total(span(...)) + n) complete
+//
+// The function can go on to other rows from the one that it gets the address of.
+//
+// CHECK: ex::by_moved_address O(count(*sum_of_other::row)*count(rows)) complete
 //
 // A constant that is defined by its own size, as an offset
 //
@@ -115,6 +124,13 @@
 // CHECK: ex::cleared O(count(rows) + total(rows[...])) complete
 // CHECK: ex::marked O(n + total(items[...].degree)) complete
 // CHECK: ex::summed O(count(rows) + total(rows)) complete
+// through a shared pointer, which gets its operators from a base class in libstdc++
+// CHECK: ex::through_shared O(m->n + total(m->ptr[...])) complete
+// CHECK: ex::shared_rows O(count(rows) + total(rows)) complete
+// CHECK: ex::by_address O(count(rows) + total(row)) complete
+// CHECK: ex::local_pointer O(n + total(p[...])) complete
+// CHECK: ex::moved_pointer O(n*p[...]) complete
+// CHECK: ex::between_addresses O(n + total(span(...))) complete
 // rows by their number: `total(span(...))` stands for the rows and for what is in them
 // CHECK: ex::by_length O(n + total(span(...))) complete
 // what else a template does with the object is not known yet
@@ -126,6 +142,7 @@
 #include <cstddef>
 #include <functional>
 #include <map>
+#include <memory>
 #include <ranges>
 #include <span>
 #include <vector>
@@ -460,6 +477,95 @@ void by_comparison(int const *a, int n) {
         for (int j = 0; j < std::min(a[i], n, std::greater<>{}); ++j) {
         }
     }
+}
+void least_of_list(int n, std::greater<> larger) {
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < std::min({i, n}, larger); ++j) {
+        }
+    }
+}
+int pointers(std::vector<Rows const *> const &ps) {
+    int sum = 0;
+    for (Rows const *p : ps) {
+        for (Row const &row : *p) {
+            for (int x : row) {
+                sum += x;
+            }
+        }
+    }
+    return sum;
+}
+struct Counts {
+    std::vector<int> ptr;
+    int n;
+};
+void through_shared(std::shared_ptr<Counts const> const &m) {
+    for (int i = 0; i < m->n; ++i) {
+        for (int k = m->ptr[i]; k < m->ptr[i + 1]; ++k) {
+        }
+    }
+}
+int shared_rows(std::vector<std::shared_ptr<Row>> const &rows) {
+    int sum = 0;
+    for (auto const &row : rows) {
+        for (int x : *row) {
+            sum += x;
+        }
+    }
+    return sum;
+}
+int sum_of(Row const *row) {
+    int sum = 0;
+    for (int x : *row) {
+        sum += x;
+    }
+    return sum;
+}
+int by_address(Rows const &rows) {
+    int sum = 0;
+    for (Row const &row : rows) {
+        sum += sum_of(&row);
+    }
+    return sum;
+}
+int sum_of_other(Row const *row, int distance) {
+    row += distance;
+    int sum = 0;
+    for (int x : *row) {
+        sum += x;
+    }
+    return sum;
+}
+int by_moved_address(Rows const &rows, int distance) {
+    int sum = 0;
+    for (Row const &row : rows) {
+        sum += sum_of_other(&row, --distance);
+    }
+    return sum;
+}
+void local_pointer(std::vector<int> const &ptr, int n) {
+    for (int i = 0; i < n; ++i) {
+        int const *p = ptr.data();
+        for (int k = p[i]; k < p[i + 1]; ++k) {
+        }
+    }
+}
+void moved_pointer(int const *ends, int n) {
+    for (int i = 0; i < n; ++i) {
+        int const *p = ends + n;
+        p -= i;
+        for (int k = 0; k < p[i]; ++k) {
+        }
+    }
+}
+int between_addresses(int const *data, int const *ptr, int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        for (int x : std::span<int const>(&data[ptr[i]], &data[ptr[i + 1]])) {
+            sum += x;
+        }
+    }
+    return sum;
 }
 int same_start(Row const *rows, int const *ptr, int n) {
     int sum = 0;

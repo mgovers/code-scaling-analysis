@@ -212,13 +212,15 @@ that the class derives from, and `begin()` and `end()` only return them, as a po
 number and adds one to it.
 
 `total` is therefore also missing for some loops that do walk each part once: rows in pairs (`ends[2 * i]` to
-`ends[2 * i + 1]`), rows that are looked up in a map (`rows.at(i)`), other views such as `chunk`, other iterators of your
-own, such as one that computes each row, a function that does more than select an element (such as an `assert`), and a
-container that the loop passes to something that could change it, which includes calling a member function that is not
-`const` on the object that has it. The result is then higher, or `iter@N`.
+`ends[2 * i + 1]`), rows that are looked up in a map (`rows.at(i)`) or a tuple (`std::get<1>(t)`), ends that are read
+as `*(p + i)` or from a view that the loop makes itself (`auto const p = std::span(ptr)`), other views such as `chunk`,
+other iterators of your own, such as one that computes each row, a function that does more than select an
+element (such as an `assert`), and a container that the loop passes to something that could change it, which includes
+calling a member function that is not `const` on the object that has it. The result is then higher, or `iter@N`.
 
 The ends of the rows are taken to increase, `indptr[g] <= indptr[g + 1]`: with `0, 1, 0, 1, ...` the loop walks the same
-row again and again, and the result is too low.
+row again and again, and the result is too low. The same goes for pointers, views or references in different elements
+that lead to the same rows.
 
 `total(a[...])` is then the sum of all parts: of the lengths of the rows from `a[i]` to `a[i + 1]`, but of the numbers in
 `a` themselves for a loop from 0 to `a[i]`. If `a` has the ends of rows, that is much more.

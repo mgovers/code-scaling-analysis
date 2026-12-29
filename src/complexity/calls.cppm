@@ -1644,6 +1644,22 @@ export class CallAnalyzer {
         return std::ranges::fold_left(values, Poly{}, std::plus{});
     }
 
+    // `x`, if the argument is `&x` and the function only uses its parameter as `*p` or `p->`, so that `size` is of `x`
+    // and not of an element next to it
+    Expr const *pointee(Symbol const &size, Expr const *arg) const {
+        auto const *address = dyn_cast<UnaryOperator>(arg->IgnoreParenImpCasts());
+        auto const *parameter = dyn_cast<ParmVarDecl>(symbols_.declaration(*size.variable()));
+        auto const *callee = parameter ? dyn_cast<FunctionDecl>(parameter->getDeclContext()) : nullptr;
+        if (!address || address->getOpcode() != UO_AddrOf || !callee || !callee->getBody())
+            return nullptr;
+        std::string const name = parameter->getNameAsString();
+        std::string const &text = size.name().text;
+        bool const isDirect = text == "*" + name || text.starts_with(name + "->");
+        return isDirect && !mayChange(Symbol{SizeKind::plain, symbols_.name(parameter)}, parameter, callee->getBody())
+                   ? address->getSubExpr()
+                   : nullptr;
+    }
+
     // `size`, which depends on a parameter, for the argument `arg`; nothing if the argument has no name
     std::optional<Poly> argumentSize(Symbol const &size, Expr const *arg) {
         if (size.isLog()) {
@@ -1671,7 +1687,8 @@ export class CallAnalyzer {
         if (isParameter && size.kind() == SizeKind::count)
             return sizeOf(range).value;
         Name name = size.name().withRoot(argument);
-        auto const part = sizeOf(range).partitionOf;
+        auto const *object = pointee(size, arg);
+        auto const part = sizeOf(object ? describeRange(object) : range).partitionOf;
         if (part && (size.kind() == SizeKind::plain || size.kind() == SizeKind::count)) // of something in the element
             return Poly::symbol(Symbol{SizeKind::part, std::move(name), part});
         if (part && size.kind() == SizeKind::total && !size.openOver()) // all of this part: summed over the parts

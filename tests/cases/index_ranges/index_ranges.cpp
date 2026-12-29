@@ -8,6 +8,7 @@
 // CHECK: ex::derived O(count(Numbers{...}) + total(Numbers{...})) complete
 // CHECK: ex::counted O(count(Counted{...}) + total(Counted{...}) + total(inner[...])) complete
 // CHECK: ex::pointers O(n + total(Pointers{...})) complete
+// CHECK: ex::backwards O(n + total(Numbers{...} | views::reverse)) complete
 // CHECK: ex::with_negation O(n + total(Negating{...})) complete
 //
 // Classes that take the same arguments, but start at 0 for every row, end somewhere else, change the end afterwards, or
@@ -239,6 +240,13 @@ struct Negating {
 void with_negation(std::vector<long> const &ptr, long n) {
     for (long i = 0; i < n; ++i) {
         for ([[maybe_unused]] long const k : Negating{ptr[i], ptr[i + 1]}) {
+        }
+    }
+}
+
+void backwards(std::vector<long> const &ptr, long n) {
+    for (long i = 0; i < n; ++i) {
+        for ([[maybe_unused]] long const k : Numbers{ptr[i], ptr[i + 1]} | std::views::reverse) {
         }
     }
 }
