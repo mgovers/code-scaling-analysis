@@ -187,18 +187,42 @@ void findCastAway(Stmt const *s, std::vector<QualType> &types) {
         findCastAway(child, types);
 }
 
+// What `variable` is another name for, if a lambda captures it with an initializer that does nothing else than to name
+// it: `g` in `[&h = g]`, `s.n` in `[&h = s.n]` and `this` in `[self = this]`. Or else null.
+Expr const *namedByCapture(ValueDecl const *variable) {
+    auto const *own = dyn_cast_or_null<VarDecl>(variable);
+    Expr const *init = own && own->isInitCapture() ? own->getInit() : nullptr;
+    if (!init)
+        return nullptr;
+    Expr const *root = init->IgnoreParenImpCasts();
+    if (!own->getType()->isReferenceType()) // a copy, which is only the same for a pointer that does not change
+        return isa<CXXThisExpr>(root) ? init : nullptr;
+    while (auto const *member = dyn_cast<MemberExpr>(root)) {
+        if (!isa<FieldDecl>(member->getMemberDecl()))
+            return nullptr;
+        root = member->getBase()->IgnoreParenImpCasts();
+    }
+    return isa<DeclRefExpr, CXXThisExpr>(root) ? init : nullptr;
+}
+
 // Calls `onUse` for every variable and `this` that is used in `s`, with the statements around it, until it returns
-// false. Returns whether it never did.
+// false. Returns whether it never did. A use of another name that a lambda has for something is also a use of that:
+// the other name is then the innermost one of the statements around it that are outside of the initializer.
 bool forEachUse(Stmt const *s, std::vector<Stmt const *> &parents, auto const &onUse) {
     if (!s || isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr>(s)) // not evaluated
         return true;
-    if (auto const *lambda = dyn_cast<LambdaExpr>(s)) // capturing a variable is not a use of it
-        return forEachUse(lambda->getBody(), parents, onUse) &&
-               std::ranges::all_of(lambda->captures(), [&](LambdaCapture const &capture) {
-                   auto const *init =
-                       capture.capturesVariable() ? dyn_cast<VarDecl>(capture.getCapturedVar()) : nullptr;
-                   return !init || !init->isInitCapture() || forEachUse(init->getInit(), parents, onUse);
-               });
+    if (auto const *lambda = dyn_cast<LambdaExpr>(s)) { // capturing a variable is not a use of it
+        if (!forEachUse(lambda->getBody(), parents, onUse))
+            return false;
+        parents.push_back(s); // what the body does with the value of an initializer is not followed
+        bool const result = std::ranges::all_of(lambda->captures(), [&](LambdaCapture const &capture) {
+            auto const *init = capture.capturesVariable() ? dyn_cast<VarDecl>(capture.getCapturedVar()) : nullptr;
+            return !init || !init->isInitCapture() || namedByCapture(init) ||
+                   forEachUse(init->getInit(), parents, onUse);
+        });
+        parents.pop_back();
+        return result;
+    }
     if (isa<DeclRefExpr, CXXThisExpr>(s) && !onUse(cast<Expr>(s), parents))
         return false;
     parents.push_back(s);
@@ -206,6 +230,8 @@ bool forEachUse(Stmt const *s, std::vector<Stmt const *> &parents, auto const &o
     if (auto const *loop = dyn_cast<CXXForRangeStmt>(s)) // as it is written
         result = forEachUse(loop->getInit(), parents, onUse) && forEachUse(loop->getRangeInit(), parents, onUse) &&
                  forEachUse(loop->getBody(), parents, onUse);
+    else if (auto const *ref = dyn_cast<DeclRefExpr>(s))
+        result = forEachUse(namedByCapture(ref->getDecl()), parents, onUse);
     else
         result =
             std::ranges::all_of(s->children(), [&](Stmt const *child) { return forEachUse(child, parents, onUse); });
@@ -442,7 +468,9 @@ class Uses {
     bool isSafe(Expr const *e, Part const &part, std::size_t parents) const {
         if (part.isPointer) {
             QualType const object = e->getType()->getPointeeType();
-            while (parents > 0 && isa<ParenExpr, ImplicitCastExpr>(parents_[parents - 1]))
+            if (object.isNull()) // `this` has led to something else, such as an element of a base class
+                return false;
+            while (parents > 0 && isa<ParenExpr, ImplicitCastExpr, DeclRefExpr>(parents_[parents - 1]))
                 --parents;
             bool const isCast = parents > 0 && isa<ExplicitCastExpr>(parents_[parents - 1]) &&
                                 !isa<CXXStaticCastExpr>(parents_[parents - 1]); // which keeps a `const`
@@ -455,7 +483,7 @@ class Uses {
             return true;
         if (subject_ == Subject::container && (part.isBehind || part.isElement))
             return true;
-        while (parents > 0 && isa<ParenExpr, ImplicitCastExpr>(parents_[parents - 1]))
+        while (parents > 0 && isa<ParenExpr, ImplicitCastExpr, DeclRefExpr>(parents_[parents - 1]))
             --parents;
         bool const isCast = parents > 0 && isa<ExplicitCastExpr>(parents_[parents - 1]); // can remove a `const`
         if (!e->isGLValue())
@@ -531,7 +559,7 @@ class Uses {
                 if (unary->isIncrementDecrementOp())
                     return mayMove() && part.steps.empty();
                 if (unary->getOpcode() == UO_AddrOf)
-                    return isAddressOfConstant(i - 1);
+                    return !part.isPointer && isAddressOfConstant(i - 1);
                 if (unary->getOpcode() != UO_Deref)
                     return false;
                 if (!std::exchange(part.isPointer, false)) {
@@ -561,7 +589,7 @@ class Uses {
             } else if (isReadBySpan(outer, part) || (place_ && place_->isElement && isa<CXXConstructExpr>(outer) &&
                                                      e->getType().isConstQualified())) {
                 return true; // what is written through a pointer in a copy is written by another name
-            } else if (!isa<ParenExpr, FullExpr, MaterializeTemporaryExpr, CXXBindTemporaryExpr>(outer)) {
+            } else if (!isa<ParenExpr, FullExpr, MaterializeTemporaryExpr, CXXBindTemporaryExpr, DeclRefExpr>(outer)) {
                 return false;
             }
             e = outer;
@@ -627,7 +655,7 @@ class Uses {
 
     // whether `call` takes `e` without changing the size
     bool isReadByCall(CallExpr const *call, Expr const *e, Part const &part) const {
-        if (mayMove() && (!place_ || isa<DeclRefExpr>(e->IgnoreParenImpCasts()))) {
+        if (mayMove() && (!place_ || (part.steps.empty() && isa<DeclRefExpr>(e->IgnoreParenImpCasts())))) {
             auto const *op = dyn_cast<CXXOperatorCallExpr>(call);
             if (op && place_ && op->isComparisonOp())
                 return true;
