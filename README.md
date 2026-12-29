@@ -199,16 +199,23 @@ That is only so if both of these are proven:
 
 - **The enclosing loop never comes back to a part.** It only counts up, or only down, with a step in every iteration, and
   the index is its counter, plus or minus constants and variables that stay the same. Or it goes through a container of
-  the standard library, an array, or a class with the iterators of one. With more than two levels, the loops in between
+  the standard library, an array, or a class with the iterators of one, also with `views::zip` or `views::enumerate`
+  and structured bindings. With more than two levels, the loops in between
   go from `row[i]` to `row[i + 1]`, or over a stored element: the first `a[i]` rows are the same ones for every `i`.
 - **The part is stored, not computed, and stays as it is.** It is an element of a container or array, a member of one,
   what is between two of them, or what a function returns that does nothing else than select it. Everything that the loop
   does with the container is known to leave the sizes alone, such as reading it or writing the elements of a row.
 
+A row can also be a range class of your own, such as `IndexRange{indptr[g], indptr[g + 1]}`. Its code has to show that it
+goes from the one to the other: the constructor only stores its arguments, or passes them to a `std::ranges::iota_view`
+that the class derives from, and `begin()` and `end()` only return them, as a pointer or in an iterator that holds one
+number and adds one to it.
+
 `total` is therefore also missing for some loops that do walk each part once: rows in pairs (`ends[2 * i]` to
-`ends[2 * i + 1]`), the views `enumerate`, `zip` and `chunk`, iterators of your own, a function that does more than select
-an element (such as an `assert`), and a container that the loop passes to something that could change it, which includes
-calling a member function that is not `const` on the object that has it. The result is then higher, or `iter@N`.
+`ends[2 * i + 1]`), other views such as `chunk`, other iterators of your own, such as one that computes each row, a function
+that does more than select an element (such as an `assert`), and a container that the loop passes to something that could
+change it, which includes calling a member function that is not `const` on the object that has it. The result is then
+higher, or `iter@N`.
 
 `total(a[...])` is then the sum of all parts: of the lengths of the rows from `a[i]` to `a[i + 1]`, but of the numbers in
 `a` themselves for a loop from 0 to `a[i]`. If `a` has the ends of rows, that is much more.
@@ -224,8 +231,8 @@ csa-complexity --partitioned=row_indptr_ --partitioned=starts file.cpp -- <compi
 ```
 
 Every loop whose bound or range text (as printed in the results, e.g. `starts[...]`) contains the substring is then
-treated as walking a partition. See `tests/cases/partitioned`, `proven_partitions`, `triangular_loops`, `hinted` and
-`unhinted`.
+treated as walking a partition. See `tests/cases/partitioned`, `proven_partitions`, `index_ranges`, `triangular_loops`,
+`hinted` and `unhinted`.
 
 ### Bounds in graph terms
 

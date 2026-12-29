@@ -58,13 +58,18 @@
 // CHECK: ex::computed O(iter@N*n) incomplete
 // CHECK: ex::shared O(count(item.shared)*count(items)) complete
 //
-// Parts that are each walked once, which is not seen: the pairs `ends[2 * i]` and `ends[2 * i + 1]`, a view that pairs
-// every row with something else, and a function that does more than select an element
+// Zipped with something else, the same row for several elements of `order`. The loop sets its own number back. The
+// index of an inner `enumerate` starts at 0 again for each row, unlike the elements.
+//
+// CHECK: ex::zipped_order O(count(views::zip(...))*ptr[...]) complete
+// CHECK: ex::number_set_back O(count(views::iota(...))*ptr[...]) complete
+// CHECK: ex::inner_index O(count(planes) + ptr[...]*total(views::enumerate(...))) complete
+//
+// Parts that are each walked once, which is not seen: the pairs `ends[2 * i]` and `ends[2 * i + 1]`, and a function
+// that does more than select an element
 //
 // XFAIL: ex::pairs O(n + total(ends[...]))
 // CHECK: ex::pairs O(ends[...]*n) complete
-// XFAIL: ex::zipped O(count(views::zip(...)) + total(row))
-// CHECK: ex::zipped O(count(row)*count(views::zip(...))) complete
 // XFAIL: ex::checked O(n + total(ends[...]))
 // CHECK: ex::checked O(iter@N*n) incomplete
 //
@@ -82,6 +87,10 @@
 // CHECK: ex::by_pointer O(last + total(p->own)) complete
 // CHECK: ex::own_container O(count(own) + total(own)) complete
 // CHECK: ex::by_number O(count(views::iota(...)) + total(ptr[...])) complete
+// a view that pairs each row, or its number, with something else
+// CHECK: ex::zipped O(count(views::zip(...)) + total(row)) complete
+// CHECK: ex::numbered O(count(views::enumerate(...)) + total(i)) complete
+// CHECK: ex::inner_rows O(count(planes) + total(row) + total(views::enumerate(...))) complete
 // rows of rows: `outer[i]` to `outer[i + 1]` are other numbers for every i
 // CHECK: ex::two_levels O(n + total(inner[...]) + total(outer[...])) complete
 // CHECK: ex::two_levels_of_numbers O(n + total(inner[...]) + total(views::iota(...))) complete
@@ -326,6 +335,44 @@ int zipped(Rows const &rows, Row const &weights) {
     for (auto const &[row, weight] : std::views::zip(rows, weights)) {
         for (int x : row) {
             sum += x * weight;
+        }
+    }
+    return sum;
+}
+void zipped_order(int const *ptr, Row const &order, Row const &weights) {
+    for (auto const &[row, weight] : std::views::zip(order, weights)) {
+        for (int k = ptr[row]; k < ptr[row + 1]; ++k) {
+        }
+    }
+}
+void number_set_back(int const *ptr, int n) {
+    for (int row : std::views::iota(0, n)) {
+        row = 0;
+        for (int k = ptr[row]; k < ptr[row + 1]; ++k) {
+        }
+    }
+}
+void numbered(int const *ptr, Row const &weights) {
+    for (auto const &[i, weight] : std::views::enumerate(weights)) {
+        for (int k = ptr[i]; k < ptr[i + 1]; ++k) {
+        }
+    }
+}
+void inner_index(std::vector<Rows> const &planes, int const *ptr) {
+    for (auto const &rows : planes) {
+        for (auto const &[i, row] : std::views::enumerate(rows)) {
+            for (int k = ptr[i]; k < ptr[i + 1]; ++k) {
+            }
+        }
+    }
+}
+int inner_rows(std::vector<Rows> const &planes) {
+    int sum = 0;
+    for (auto const &rows : planes) {
+        for (auto const &[i, row] : std::views::enumerate(rows)) {
+            for (int x : row) {
+                sum += x;
+            }
         }
     }
     return sum;

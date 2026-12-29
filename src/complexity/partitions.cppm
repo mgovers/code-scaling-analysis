@@ -14,6 +14,7 @@ module;
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
+#include "clang/AST/StmtCXX.h"
 #include "llvm/ADT/FoldingSet.h"
 
 #include <algorithm>
@@ -22,6 +23,7 @@ module;
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <utility>
 
@@ -30,6 +32,7 @@ export module csa.partitions;
 import csa.symbols;
 import csa.changes;
 import csa.ranges;
+import csa.index_ranges;
 
 using namespace clang;
 
@@ -54,23 +57,17 @@ export bool references(Stmt const *e, ValueDecl const *variable, ValueDecl const
 
 // what the variable of a loop is in each iteration
 export enum class Visits {
-    unknown,  // anything, also what it was before
-    numbers,  // another number
-    elements, // another element of a container
-    places,   // a pointer or iterator to another element
+    unknown,   // anything, also what it was before
+    numbers,   // another number
+    positions, // another number, which starts at zero again if the loop is run again
+    elements,  // another element of a container
+    places,    // a pointer or iterator to another element
 };
 
-namespace {
-
-bool isOneOf(CXXRecordDecl const *record, std::initializer_list<StringRef> names) {
-    return isOfLibrary(record) && record->getIdentifier() && std::ranges::contains(names, record->getName());
-}
-
-} // namespace
-
 // What a loop over a range of this type gets, or one with an iterator of this type. Views and iterators that are not
-// listed can compute what they give, or give the same element more than once, such as `std::views::repeat`.
-export Visits visitsOf(QualType type, int depth = 0) {
+// listed can compute what they give, or give the same element more than once, such as `std::views::repeat`. `binding`:
+// for which one of `auto [a, b]`, if that matters.
+export Visits visitsOf(QualType type, std::optional<unsigned> binding = {}, int depth = 0) {
     type = type.getNonReferenceType();
     // in a template that is not instantiated; its result is marked as incomplete
     if (type->isDependentType() || type->isArrayType() || type->isPointerType())
@@ -102,29 +99,45 @@ export Visits visitsOf(QualType type, int depth = 0) {
         return Visits::elements;
     if (isOneOf(record, {"iota_view"}))
         return Visits::numbers;
-    // these leave out elements or change the order, or select a member of each
     auto const *special = dyn_cast<ClassTemplateSpecializationDecl>(record);
+    // these give something of each range that they are made from
+    if (special && isOneOf(record, {"zip_view"})) {
+        auto const views = special->getTemplateArgs()[0].pack_elements();
+        return binding && *binding < views.size() ? visitsOf(views[*binding].getAsType(), {}, depth + 1)
+                                                  : Visits::unknown;
+    }
+    if (special && isOneOf(record, {"enumerate_view"})) {
+        if (!binding)
+            return Visits::unknown;
+        return *binding == 0 ? Visits::positions : visitsOf(special->getTemplateArgs()[0].getAsType(), {}, depth + 1);
+    }
+    // these leave out elements or change the order, or select a member of each
     if (special && isOneOf(record, {"ref_view", "owning_view", "filter_view", "take_view", "take_while_view",
                                     "drop_view", "drop_while_view", "reverse_view", "common_view", "as_const_view",
-                                    "elements_view", "subrange", "reverse_iterator"}))
-        return visitsOf(special->getTemplateArgs()[0].getAsType(), depth + 1);
+                                    "subrange", "reverse_iterator"}))
+        return visitsOf(special->getTemplateArgs()[0].getAsType(), binding, depth + 1);
+    if (special && isOneOf(record, {"elements_view"}))
+        return visitsOf(special->getTemplateArgs()[0].getAsType(), {}, depth + 1);
     if (isOfLibrary(record)) { // the iterator of a view
         auto const *around = dyn_cast<CXXRecordDecl>(record->getDeclContext());
-        return around ? visitsOf(around->getASTContext().getCanonicalTagType(around), depth + 1) : Visits::unknown;
+        return around ? visitsOf(around->getASTContext().getCanonicalTagType(around), {}, depth + 1) : Visits::unknown;
     }
+    if (counterOf(record))
+        return Visits::numbers;
     // another class gives what its iterators do
     auto const begin = record->lookup(&record->getASTContext().Idents.get("begin"));
     std::optional<Visits> result;
     auto const add = [&](Visits visits) { result = result.value_or(visits) == visits ? visits : Visits::unknown; };
     for (auto const *decl : begin) {
         auto const *method = dyn_cast<CXXMethodDecl>(decl);
-        add(method && !method->getReturnType()->isUndeducedType() ? visitsOf(method->getReturnType(), depth + 1)
-                                                                  : Visits::unknown);
+        add(method && !method->getReturnType()->isUndeducedType()
+                ? visitsOf(method->getReturnType(), binding, depth + 1)
+                : Visits::unknown);
     }
     if (begin.empty())
         for (auto const &base : record->bases())
             if (isContainer(base.getType()))
-                add(visitsOf(base.getType(), depth + 1));
+                add(visitsOf(base.getType(), binding, depth + 1));
     return result.value_or(Visits::unknown);
 }
 
@@ -152,11 +165,8 @@ export class Walk {
         if (auto const *call = dyn_cast<CallExpr>(e))
             if (Part const part = partOfCall(call); part != Part::none)
                 return part;
-        if (auto const *construct = dyn_cast<CXXConstructExpr>(e); construct && construct->getNumArgs() == 2)
-            return isOneOf(construct->getConstructor()->getParent(),
-                           {"span", "basic_string_view", "subrange", "iota_view"})
-                       ? partBetween(construct->getArg(0), construct->getArg(1))
-                       : Part::none;
+        if (auto const ends = endsOf(e))
+            return partBetween(ends->first, ends->second);
         if (auto const *cast = dyn_cast<ExplicitCastExpr>(e))
             return cast->getType()->isIntegerType() || isView(cast->getType()) ? partOf(cast->getSubExpr())
                                                                                : Part::none;
@@ -173,7 +183,7 @@ export class Walk {
         bool const isElement = !found->place.isCursor && found->place.variable && isVariable(found->place.variable);
         if (!type->isDependentType() && !isElement && !isKept(found->place))
             return Part::none;
-        return visitsOf(type) == Visits::numbers ? Part::size : Part::apart;
+        return csa::visitsOf(type) == Visits::numbers ? Part::size : Part::apart;
     }
 
     // what is between the numbers, pointers or iterators `first` and `last`
@@ -215,7 +225,7 @@ export class Walk {
     bool isStored(Expr const *e) const {
         e = withoutCopies(e);
         if (isVariable(e))
-            return visits_ == Visits::elements || visits_ == Visits::places;
+            return isAnElement(visitsOf(e));
         if (!references(e, variable_))
             return isSelection(e);
         if (auto const access = subscript(e))
@@ -263,6 +273,25 @@ export class Walk {
         return decl == variable_ || (binding && binding->getDecomposedDecl() == variable_);
     }
 
+    static bool isAnElement(Visits visits) { return visits == Visits::elements || visits == Visits::places; }
+
+    // what the variable `e` of the loop is in each iteration: `a` and `b` of `auto [a, b]` can differ
+    Visits visitsOf(Expr const *e) const {
+        auto const *binding = dyn_cast<BindingDecl>(cast<DeclRefExpr>(e->IgnoreParenImpCasts())->getDecl());
+        auto const *loop = binding ? dyn_cast_or_null<CXXForRangeStmt>(loop_) : nullptr;
+        if (!loop)
+            return visits_;
+        auto const all = cast<DecompositionDecl>(binding->getDecomposedDecl())->bindings();
+        auto const index = static_cast<unsigned>(std::ranges::distance(all.begin(), std::ranges::find(all, binding)));
+        return csa::visitsOf(loop->getRangeInit()->getType(), index);
+    }
+
+    // whether the code of the loop does not give `number`, which is another one in each iteration, another value. The
+    // counter of a `for` is only taken for a number that is another one if that is proven for all of its changes.
+    bool keepsNumber(ValueDecl const *number) const {
+        return !loop_ || isa<ForStmt>(loop_) || !mayChange(Place{.variable = number}, loop_, loop_);
+    }
+
     // `a[i]` and `a.at(i)`, if `a` is known to store its elements: an operator of another class can compute anything
     static std::optional<Subscript> subscript(Expr const *e) {
         if (auto const *access = dyn_cast<ArraySubscriptExpr>(e))
@@ -280,7 +309,7 @@ export class Walk {
         QualType const type = result->base->getType();
         auto const *record = type->getAsCXXRecordDecl();
         bool const isStored = type->isDependentType() || (record && isOneOf(record, {"unique_ptr", "shared_ptr"})) ||
-                              (record && isOfLibrary(record) && visitsOf(type) == Visits::elements);
+                              (record && isOfLibrary(record) && csa::visitsOf(type) == Visits::elements);
         return isStored ? result : std::nullopt;
     }
 
@@ -296,7 +325,7 @@ export class Walk {
     // whether `*e` is something that is stored
     static bool isPointer(Expr const *e) {
         auto const *record = e->getType().getNonReferenceType()->getAsCXXRecordDecl();
-        return visitsOf(e->getType()) == Visits::elements ||
+        return csa::visitsOf(e->getType()) == Visits::elements ||
                (record && isOneOf(record, {"unique_ptr", "shared_ptr", "optional"}));
     }
 
@@ -325,22 +354,9 @@ export class Walk {
         auto const *record = type.getNonReferenceType()->getAsCXXRecordDecl();
         if (!record || !isOfLibrary(record))
             return false;
-        if (isOneOf(record, {"transform_view"}))
+        if (isOneOf(record, {"transform_view", "enumerate_view"}))
             return isView(cast<ClassTemplateSpecializationDecl>(record)->getTemplateArgs()[0].getAsType());
-        return visitsOf(type) == Visits::elements;
-    }
-
-    // `index` without its conversions, or null if one is to a type that is too short, where different numbers become
-    // the same
-    static Expr const *withoutConversions(Expr const *index, ASTContext const &ctx) {
-        index = index->IgnoreParens();
-        while (auto const *cast = dyn_cast<CastExpr>(index)) {
-            QualType const type = cast->getType();
-            if (!type->isDependentType() && (!type->isIntegerType() || ctx.getIntWidth(type) < 32))
-                return nullptr;
-            index = cast->getSubExpr()->IgnoreParens();
-        }
-        return index;
+        return csa::visitsOf(type) == Visits::elements;
     }
 
     // the argument for `e`, if that is a parameter of the function that is called
@@ -362,7 +378,8 @@ export class Walk {
         if (auto const *argument = argumentFor(index))
             return caller_->isAnother(argument);
         if (isVariable(index))
-            return visits_ == Visits::numbers;
+            return (visitsOf(index) == Visits::numbers || (visitsOf(index) == Visits::positions && !around_)) &&
+                   keepsNumber(cast<DeclRefExpr>(index)->getDecl());
         if (auto const sum = operands(index, BO_Add))
             return (isAnother(sum->first) && isOffset(sum->second)) || (isOffset(sum->first) && isAnother(sum->second));
         auto const difference = operands(index, BO_Sub);
@@ -494,9 +511,10 @@ export class Walk {
             return std::nullopt;
         if (isVariable(ref)) {
             // the loop around can come back to the same elements
-            if ((visits_ != Visits::elements && visits_ != Visits::places) || (around_ && !isApart_))
+            Visits const visits = visitsOf(ref);
+            if (!isAnElement(visits) || (around_ && !isApart_))
                 return std::nullopt;
-            bool const isCursor = visits_ == Visits::places;
+            bool const isCursor = visits == Visits::places;
             return Found{.place = {.variable = variable, .isCursor = isCursor}, .isAnother = !isCursor};
         }
         if (caller_) // one of the function that is called, or one that all of them share
@@ -538,17 +556,6 @@ export class Walk {
         found->isAnother = found->isAnother || isNext;
         found->step("[]");
         return found;
-    }
-
-    // `x` if `return x;` is all that `callee` does, and nothing else can be called instead
-    static Expr const *returned(FunctionDecl const *callee) {
-        auto const *method = dyn_cast<CXXMethodDecl>(callee);
-        FunctionDecl const *def = nullptr;
-        if ((method && method->isVirtual()) || callee->isWeak() || !callee->hasBody(def) || def->isDependentContext())
-            return nullptr;
-        auto const *body = dyn_cast<CompoundStmt>(def->getBody());
-        auto const *only = body && body->size() == 1 ? dyn_cast<ReturnStmt>(body->body_front()) : nullptr;
-        return only ? only->getRetValue() : nullptr;
     }
 
     // the function that `call` calls, as a part of this loop
@@ -598,6 +605,11 @@ export class Walk {
             auto const &given = standard->arguments;
             if (standard->name == "iota" && given.size() == 2)
                 return partBetween(given[0], given[1]);
+            if (standard->name == "zip") { // it ends with the first of them that does
+                auto const parts = given | std::views::transform([&](Expr const *range) { return partOf(range); });
+                auto const [least, most] = std::ranges::minmax(parts);
+                return least == Part::none ? std::min(most, Part::size) : least;
+            }
             bool const isSize = std::ranges::contains(std::initializer_list<StringRef>{"size", "ssize", "min"},
                                                       StringRef{standard->name});
             return givesView || isSize ? partOf(given[0]) : Part::none;
