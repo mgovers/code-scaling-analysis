@@ -62,7 +62,6 @@ Checks: >
   llvm-twine-local,
   llvm-type-switch-case-types,
   misc-*,
-  -misc-override-with-different-visibility,
   -misc-const-correctness,
   -misc-no-recursion,
   modernize-*,

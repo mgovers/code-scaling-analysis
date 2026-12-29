@@ -299,6 +299,8 @@ class Action : public ASTFrontendAction {
   public:
     Action(Options const &opts, std::vector<Result> &results, std::size_t &analyzed, bool &hasErrors)
         : opts_(opts), results_(results), analyzed_(analyzed), hasErrors_(hasErrors) {}
+
+  protected:
     std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &, StringRef) override {
         return std::make_unique<Consumer>(opts_, results_, analyzed_);
     }
