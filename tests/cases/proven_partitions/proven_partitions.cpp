@@ -60,6 +60,7 @@
 // Gap: all pointers can lead to the same rows, and then this is as often the longest row as there are rows in all.
 //
 // XFAIL: ex::pointers O(count(ps) + count(row)*total(*p)) complete
+// XFAIL: ex::shared_pointers O(count(ps) + count(row)*total(*p)) complete
 //
 // Rows that all start at the same place, given by their length
 //
@@ -487,6 +488,17 @@ void least_of_list(int n, std::greater<> larger) {
 int pointers(std::vector<Rows const *> const &ps) {
     int sum = 0;
     for (Rows const *p : ps) {
+        for (Row const &row : *p) {
+            for (int x : row) {
+                sum += x;
+            }
+        }
+    }
+    return sum;
+}
+int shared_pointers(std::vector<std::shared_ptr<Rows>> const &ps) {
+    int sum = 0;
+    for (auto const &p : ps) {
         for (Row const &row : *p) {
             for (int x : row) {
                 sum += x;

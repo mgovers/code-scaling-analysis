@@ -9,6 +9,8 @@
 // CHECK: ex::counted O(count(Counted{...}) + total(Counted{...}) + total(inner[...])) complete
 // CHECK: ex::pointers O(n + total(Pointers{...})) complete
 // CHECK: ex::backwards O(n + total(Numbers{...} | views::reverse)) complete
+// CHECK: ex::without_first O(n + total(Numbers{...} | views::drop(...))) complete
+// CHECK: ex::only_first O(n + total(Numbers{...} | views::take(...))) complete
 // CHECK: ex::with_negation O(n + total(Negating{...})) complete
 //
 // Classes that take the same arguments, but start at 0 for every row, end somewhere else, change the end afterwards, or
@@ -247,6 +249,18 @@ void with_negation(std::vector<long> const &ptr, long n) {
 void backwards(std::vector<long> const &ptr, long n) {
     for (long i = 0; i < n; ++i) {
         for ([[maybe_unused]] long const k : Numbers{ptr[i], ptr[i + 1]} | std::views::reverse) {
+        }
+    }
+}
+void without_first(std::vector<long> const &ptr, long n) {
+    for (long i = 0; i < n; ++i) {
+        for ([[maybe_unused]] long const k : Numbers{ptr[i], ptr[i + 1]} | std::views::drop(1)) {
+        }
+    }
+}
+void only_first(std::vector<long> const &ptr, long n, long most) {
+    for (long i = 0; i < n; ++i) {
+        for ([[maybe_unused]] long const k : Numbers{ptr[i], ptr[i + 1]} | std::views::take(most)) {
         }
     }
 }
