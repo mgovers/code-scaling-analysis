@@ -296,7 +296,7 @@ struct DependentMember {
 };
 
 std::optional<DependentMember> dependentMember(Expr const *callee) {
-    auto describe = [](auto const *member, DeclarationName name) {
+    auto const describe = [](auto const *member, DeclarationName name) {
         auto const *base = member->isImplicitAccess() ? nullptr : member->getBase();
         // `pointer->Base::run(x)` does not call a function of a smart pointer
         bool const isKnown =
@@ -409,7 +409,7 @@ FunctionDecl const *resolveCallee(Expr const *call) {
         return nullptr;
     if (auto const *fd = ce->getDirectCallee())
         return fd;
-    std::size_t nargs = ce->getNumArgs();
+    std::size_t const nargs = ce->getNumArgs();
     Expr const *callee = ce->getCallee()->IgnoreParenImpCasts();
     if (auto const *u = dyn_cast<UnresolvedLookupExpr>(callee))
         return pickOverload(u->decls(), nargs);
@@ -993,7 +993,7 @@ export class CallAnalyzer {
         if (isa<CXXOperatorCallExpr>(ce)) // of a type that is a template parameter: it says so for all of the function
             return {};
         std::vector<FunctionDecl const *> candidates;
-        auto add = [&](auto const &decls) {
+        auto const add = [&](auto const &decls) {
             for (NamedDecl const *decl : decls)
                 if (auto const *fd = dyn_cast<FunctionDecl>(
                         decl->getUnderlyingDecl()->getAsFunction() ? decl->getUnderlyingDecl()->getAsFunction() : decl))
@@ -1047,7 +1047,7 @@ export class CallAnalyzer {
     Poly objectCost(CXXRecordDecl const *record, std::vector<FunctionDecl const *> &called, Stmt const *at) {
         Poly result;
         bool found = false;
-        auto addFunction = [&](FunctionDecl const *fd) {
+        auto const addFunction = [&](FunctionDecl const *fd) {
             found = true;
             called.push_back(fd);
             result += passingCost(fd) + hiddenCallCost(fd);
@@ -1091,7 +1091,7 @@ export class CallAnalyzer {
         Poly copy;
         Poly move;
         bool isCopied = false;
-        auto add = [&](CXXConstructorDecl const *constructor) {
+        auto const add = [&](CXXConstructorDecl const *constructor) {
             if (constructor->isDeleted() || constructor->getNumParams() == 0 ||
                 constructor->getMinRequiredArguments() > 1)
                 return;
@@ -1190,7 +1190,7 @@ export class CallAnalyzer {
                                                 : makes && elements.contains(type.getAsOpaquePtr()));
         };
         // `[](int sum, int x) {...}` converts elements of an own class, although it is also given a number
-        auto takesElements = [&](std::vector<FunctionDecl const *> const &functions) {
+        auto const takesElements = [&](std::vector<FunctionDecl const *> const &functions) {
             return std::ranges::any_of(functions, [&](FunctionDecl const *fd) {
                 return std::ranges::any_of(fd->parameters(), [](ParmVarDecl const *parameter) {
                     return !Library::isPlainValue(parameter->getType());
@@ -1376,7 +1376,7 @@ export class CallAnalyzer {
         Poly each = Poly::constant(1); // what finding the place costs per element that it looks at
         for (auto const *function : calls.perStep)
             each += hiddenCallCost(function);
-        auto policyCost = [&](std::string_view policy) {
+        auto const policyCost = [&](std::string_view policy) {
             return unknownCall({std::format("{}::{}", qualifiedName(method->getParent(), ctx_), policy)}, call);
         };
         for (auto const policy : calls.unknownPerStep)
@@ -1484,7 +1484,7 @@ export class CallAnalyzer {
             auto const *fd = resolveCallee(call);
             evaluator_.leaveOut(fd ? qualifiedName(fd, ctx_) : calleeName(call));
         }
-        auto repeated = [&](Loop const &loop) {
+        auto const repeated = [&](Loop const &loop) {
             return evaluator_.repeated(loop, bodies) + repeat(loop.iterations, loop.id, loop.partitionOf, perElement);
         };
         if (!walked) // no argument tells which range it is

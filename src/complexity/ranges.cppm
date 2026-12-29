@@ -65,7 +65,7 @@ export Expr const *subjectOf(Expr const *e, std::initializer_list<char const *> 
     auto const *call = dyn_cast<CallExpr>(e);
     if (!call || isa<CXXOperatorCallExpr>(call))
         return nullptr;
-    auto isNamed = [&](DeclarationName name) { return std::ranges::contains(names, name.getAsString()); };
+    auto const isNamed = [&](DeclarationName name) { return std::ranges::contains(names, name.getAsString()); };
     Expr const *callee = call->getCallee()->IgnoreParenImpCasts();
     if (call->getNumArgs() == 0) {
         if (auto const *m = dyn_cast<MemberExpr>(callee))
@@ -244,7 +244,7 @@ export class Signs {
         }
 
         bool isCount(Expr const *e) const {
-            auto isCounted = [&](Expr const *operand) {
+            auto const isCounted = [&](Expr const *operand) {
                 operand = operand->IgnoreParens();
                 return isa<DeclRefExpr, MemberExpr>(operand) && rootVariable(operand) == variable &&
                        symbols.print(operand) == text;
