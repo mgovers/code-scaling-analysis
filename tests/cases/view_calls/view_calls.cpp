@@ -27,12 +27,12 @@
 // CHECK: ex::calls_cheap O(count(v | views::transform(...))) complete
 // CHECK: ex::first_of_cheap O(1) complete
 // one with a loop over `w`, and those of which the cost is not known
-// CHECK: ex::calls_slow O(count(v)*count(w) + count(v | views::transform(...))) complete
+// CHECK: ex::calls_slow O(count(v)*count(w) + count(v | views::transform(...))) incomplete
 // CHECK: ex::first_of_slow O(1) incomplete
 // CHECK: ex::calls_declared O(count(v)*unknown(ex::declared) + count(v | views::transform(...))) incomplete
 // CHECK: ex::calls_erased O(count(v)*unknown(cref(...)) + count(v | views::transform(...))) incomplete
 // also if an algorithm does it
-// CHECK: ex::collects_slow O(count(v)*count(w) + count(v | views::transform(...))) complete
+// CHECK: ex::collects_slow O(count(v)*count(w) + count(v | views::transform(...))) incomplete
 //
 // `begin` of a filter searches for the first element, and `empty` needs `begin`.
 // CHECK: ex::begin_of_filter O(1) incomplete

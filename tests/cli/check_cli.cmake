@@ -110,6 +110,10 @@ expect(
     "${out}"
     "class = at least constant O(1)\n    not counted = (lambda in std::ranges::views::transform), (sum in std::ranges::views::filter)\n"
 )
+expect(
+    "${out}"
+    "(lambda in std::ranges::views::transform, for sizes that change on the way)"
+)
 
 # The names of lambdas and of classes without a name say where these are, but not in which directory. The file of the
 # function itself is still a path.

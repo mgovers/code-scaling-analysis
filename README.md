@@ -89,10 +89,11 @@ the end of this section.
   that they are given, so their bodies are followed. If all in there is constant, so is the call. If not, it is left out.
 - **Functions in a view.** `rows | std::views::transform(f)` does not call `f`: what goes through the view does. Where that
   is a range-based `for`, `std::ranges::to` or a constructor with `std::from_range`, of a container of the standard library,
-  and the view is written in it, `f` counts once per element. In all other cases, and for all other views, an `f` that is not
-  constant is listed, as `(f in std::ranges::views::transform)`: if the view is stored, returned, given to an algorithm or
-  behind another view, or if `f` has default arguments. It is counted and listed if what it works on may change on the way,
-  such as by the body of the loop.
+  and the view is written in it, `f` counts once per element. If the cost of `f` depends on a size, that is the size at the
+  start, and the result lists `(f in std::ranges::views::transform, for sizes that change on the way)`: nothing checks that
+  they stay the same. In all other cases, and for all other views, an `f` that is not constant is not counted, and listed as
+  `(f in std::ranges::views::transform)`: if the view is stored, returned, given to an algorithm or behind another view, or
+  if a default argument of `f` is not constant.
 - **Defaulted functions that nothing uses.** The compiler only writes the body of a function with `= default` if something
   uses the function. Without a body, its result lists `(code of an unused defaulted function)`, unless the function is
   trivial or deleted. A defaulted comparison is never trivial, also if it only compares numbers.
@@ -149,8 +150,6 @@ And these are known gaps, which do not show in the result:
 - An overrider in another source file is not seen if there is one in this file.
 - A loop does not notice that a function that it calls makes a container or a bound larger, or changes the step to zero
   (`i += step`, or `i += block.size()` after reading an empty block).
-- A loop does not notice that it changes the size of what is in a later element, as in `rows[i + 1] = big`. For a function in
-  a view that shows, unless the change is made under another name for the same object.
 - In a template that is not instantiated, a loop may not notice that its body changes the counter, such as through a call,
   and a start in braces (`for (T i{-first}; ...)`) is taken as zero.
 - Names leave out casts and `this->`, so two objects can get the same name, in loops and in copies. Examples are a

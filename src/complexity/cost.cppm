@@ -154,7 +154,7 @@ export class CostAnalyzer final : private CostEvaluator {
         }
         case Stmt::CXXForRangeStmtClass: {
             auto const *f = cast<CXXForRangeStmt>(s);
-            Poly const functions = calls_.walkCost(f);
+            Poly const functions = calls_.walkCost(f->getRangeInit());
             // what the iterators do is not in the code, but it can be more than a constant
             Poly loop = repeated(loops_.describe(f), {f->getBody()}, {f->getCond(), f->getInc(), f->getLoopVarStmt()});
             Poly const hidden = cost(f->getInit()) + cost(f->getBeginStmt()) + cost(f->getEndStmt());

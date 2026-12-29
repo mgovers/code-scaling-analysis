@@ -590,13 +590,6 @@ export class Library {
                 std::ranges::all_of(typeArguments(record), [&](QualType argument) { return isFromLibrary(argument); }));
     }
 
-    // Whether nothing can add an element to a container of this type while something goes through it: that makes its
-    // iterators invalid.
-    static bool isFixedWhileWalked(QualType type) {
-        return withoutReference(type)->isArrayType() || isOneOf(standardClass(type), contiguous) ||
-               isOneOf(standardClass(type), {"deque"});
-    }
-
     // whether `type` is a container of the standard library, whatever it compares and allocates with
     static bool isContainer(QualType type) { return isOneOf(standardClass(type), containers); }
 
