@@ -34,6 +34,11 @@ LLVM, add `-DLLVM_DIR=$(llvm-config --cmakedir) -DClang_DIR=$(llvm-config --libd
 builds a faster tool, for large inputs. Linking and analyzing take a lot of memory: limit the build with `--parallel 2` if
 yours is short.
 
+The `sanitize` preset builds with AddressSanitizer and UndefinedBehaviorSanitizer, and needs their runtime libraries
+(`libclang-rt-23-dev`). A [weekly run](.github/workflows/weekly.yml), which can also be started by hand, tests with it.
+The preset turns off manual poisoning (`allow_user_poisoning=0`): LLVM's allocator poisons memory in the instrumented
+code of this project, and the LLVM libraries, which are built without it, do not unpoison it.
+
 With the presets, a warning in the code of this project is an error. If another version of the compiler warns about more, add
 `-DCMAKE_COMPILE_WARNING_AS_ERROR=OFF` each time that you run `cmake --preset`.
 
