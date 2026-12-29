@@ -191,9 +191,11 @@
 //
 // XFAIL: ex::copies_by_index O(count(rows) + total(rows[...]))
 //
-// Each row gets the size of `w` by the assignment, and the loops do not notice that. This is too low.
+// Each row gets the size of `w` by the assignment. The loops notice that it is not a part of `v` any more, but not that
+// `row` is as long as `w`.
 //
 // XFAIL: ex::loops_over_assigned O(count(v)*count(w)^2)
+// CHECK: ex::loops_over_assigned O(count(row)^2*count(v) + count(v)*count(w)) complete
 //
 // Names leave out casts and `this->`, so that two objects can have the same name. `copies_hidden` copies the member of
 // the base class, and not the one of `WithHidden` that has the same name. A loop has the same gap. `replace` copies the

@@ -54,9 +54,9 @@
 // CHECK: ex::makes<std::vector<int>> O(count(rows)*unknown(ex::sum)) incomplete
 // CHECK: ex::makes<ex::Unread> O(1) incomplete
 //
-// Gap: the view is taken for a part that belongs to `factor`, because the function in it uses that. It is walked as a
-// whole for each.
-// XFAIL: ex::uses_outer_variable O(count(rows | views::transform(...))*count(w) + count(w)*total(rows))
+// The function in the view uses `factor`, but the view is not a part of anything: it is walked as a whole for each.
+//
+// CHECK: ex::uses_outer_variable O(count(rows | views::transform(...))*count(w) + count(w)*total(rows)) incomplete
 
 #include <algorithm>
 #include <ranges>
