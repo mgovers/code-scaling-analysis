@@ -73,7 +73,7 @@ std::string shortTypeName(std::string_view type) {
         bare.erase(0, scope + 2);
     std::erase_if(bare, [](char c) { return c == '*' || c == '&'; });
     for (std::string_view cv : {"const ", "volatile ", " const", " volatile"})
-        for (std::size_t pos; (pos = bare.find(cv)) != std::string::npos;)
+        for (std::size_t pos = 0; (pos = bare.find(cv)) != std::string::npos;)
             bare.erase(pos, cv.size());
     while (!bare.empty() && bare.back() == ' ')
         bare.pop_back();
@@ -103,7 +103,7 @@ std::string shortTypeName(std::string_view type) {
 // arguments, and library namespaces (`boost::`, `detail::`, `iterators::`) their qualification.
 std::string simplifyTypes(std::string text) {
     for (std::string_view cast : {"static_cast<", "const_cast<", "reinterpret_cast<", "dynamic_cast<"}) {
-        for (std::size_t pos; (pos = text.find(cast)) != std::string::npos;) {
+        for (std::size_t pos = 0; (pos = text.find(cast)) != std::string::npos;) {
             std::size_t const typeOpen = pos + cast.size() - 1;
             std::size_t const typeEnd = closing(text, typeOpen);
             if (typeEnd == std::string::npos || typeEnd >= text.size() || text[typeEnd] != '(')

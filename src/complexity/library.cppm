@@ -14,7 +14,6 @@ module;
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
-#include "clang/AST/ExprConcepts.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/Type.h"
 #include "clang/Basic/Builtins.h"
@@ -681,8 +680,7 @@ export class Library {
     bool isUnspecialized(CXXRecordDecl const *record) const {
         auto const *instance = dyn_cast<ClassTemplateSpecializationDecl>(record);
         return instance && !instance->isExplicitSpecialization() &&
-               isa_and_nonnull<ClassTemplateDecl>(
-                   instance->getSpecializedTemplateOrPartial().dyn_cast<ClassTemplateDecl *>()) &&
+               isa<ClassTemplateDecl *>(instance->getSpecializedTemplateOrPartial()) &&
                ctx_.getSourceManager().isInSystemHeader(record->getLocation());
     }
 

@@ -428,7 +428,8 @@ export Poly logarithm(Poly const &size) {
 // If the loop itself walks one part per iteration of the loop `partitionOf`, the sums only cover that part, and stay
 // open over that other loop.
 export Poly repeat(Poly const &iterations, LoopId loop, std::optional<LoopId> partitionOf, Poly const &body) {
-    Poly multiplied, summed;
+    Poly multiplied;
+    Poly summed;
     for (auto const &[m, c] : body.terms) {
         auto isOpen = [&](Symbol const &s, SizeKind kind) { return s.openOver() == loop && s.kind() == kind; };
         bool covered =
@@ -489,7 +490,7 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
         pos = static_cast<std::size_t>(end - text.data());
     };
     auto parseSum = [&](this auto &&self) -> std::expected<Poly, std::string> {
-        auto parseFactor = [&]() -> std::expected<Poly, std::string> {
+        auto parseFactor = [&] -> std::expected<Poly, std::string> {
             skip();
             Poly base;
             if (pos < text.size() && text[pos] == '(') {
@@ -544,7 +545,7 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
             }
             return base;
         };
-        auto parseProduct = [&]() -> std::expected<Poly, std::string> {
+        auto parseProduct = [&] -> std::expected<Poly, std::string> {
             auto product = parseFactor();
             while (product) {
                 skip();
@@ -608,7 +609,8 @@ export std::expected<std::pair<Monomial, Poly>, std::string> parseBound(std::str
 
 // (polynomial degree, log degree)
 std::pair<int, int> degrees(Monomial const &m, bool withPlaceholders = true) {
-    int d = 0, l = 0;
+    int d = 0;
+    int l = 0;
     for (auto const &[s, e] : m)
         if (withPlaceholders || !isPlaceholder(s.kind()))
             (s.isLog() ? l : d) = saturatingAdd(s.isLog() ? l : d, e);
