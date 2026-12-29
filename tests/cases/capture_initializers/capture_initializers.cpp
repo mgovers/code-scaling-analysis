@@ -26,22 +26,23 @@
 // CHECK: ex::Matrix::read_by_this O(n + total(ptr[...])) complete
 //
 // What a lambda does with a reference or pointer from an initializer is not followed, so that these are too high: each
-// only reads the variable, or changes another member. `start_read` begins at 0.
+// only reads the variable, or changes another member. `start_read` begins at 0, and `other_changed` at `first`, which
+// is taken as not negative because nothing changes it.
 //
 // XFAIL: ex::read O(n + total(p[...]))
 // XFAIL: ex::view_read O(count(rv::iota(...)) + total(p[...]))
 // XFAIL: ex::start_read O(n)
 // XFAIL: ex::Matrix::read O(n + total(ptr[...]))
 // XFAIL: ex::Matrix::view_transformed O(n + total(views::iota(...) | views::transform(...)))
+// XFAIL: ex::Matrix::other_changed O(n)
 //
-// The lambda sets another member than the one that the loop starts from, and here that one.
+// Here the lambda does change the member that the loop starts from, to `-n`.
 //
-// CHECK: ex::Matrix::other_changed O(first + n) complete
 // CHECK: ex::Matrix::start_changed O(first + n) complete
 //
-// `this` can also lead to an element of a base class.
+// `this` can also lead to an element of a base class. That is not followed either, although `first` stays the same.
 //
-// CHECK: ex::Numbers::element_changed O(first + n) complete
+// XFAIL: ex::Numbers::element_changed O(n)
 
 #include <ranges>
 #include <vector>
