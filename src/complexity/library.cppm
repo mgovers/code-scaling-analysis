@@ -1387,7 +1387,7 @@ export class LibraryCode {
                 (op && op->getOperator() == OO_Call ? op->getArg(0) : expression->getCallee())->getType();
             for (std::string_view const name : {"key_compare", "key_equal", "hasher"})
                 if (QualType const policy = code.library_.memberType(container, name);
-                    !policy.isNull() && code.ctx_.hasSameUnqualifiedType(policy, type))
+                    !policy.isNull() && ASTContext::hasSameUnqualifiedType(policy, type))
                     return name;
             return {};
         }

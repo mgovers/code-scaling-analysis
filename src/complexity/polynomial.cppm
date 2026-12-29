@@ -512,14 +512,15 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
                 int depth = 0;
                 for (; pos < text.size(); ++pos) {
                     char const c = text[pos];
-                    if (c == '(' || c == '[' || c == '{')
+                    if (c == '(' || c == '[' || c == '{') {
                         ++depth;
-                    else if (c == ')' || c == ']' || c == '}') {
+                    } else if (c == ')' || c == ']' || c == '}') {
                         if (depth == 0)
                             break;
                         --depth;
-                    } else if (depth == 0 && (c == ' ' || c == '+' || c == '*' || c == '^'))
+                    } else if (depth == 0 && (c == ' ' || c == '+' || c == '*' || c == '^')) {
                         break;
+                    }
                 }
                 if (depth != 0)
                     return fail("unbalanced brackets");
