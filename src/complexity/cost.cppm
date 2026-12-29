@@ -146,8 +146,8 @@ export class CostAnalyzer final : private CostEvaluator {
         switch (s->getStmtClass()) {
         case Stmt::ForStmtClass: {
             auto const *f = cast<ForStmt>(s);
-            Poly loop = repeated(loops_.describe(f), {f->getCond(), f->getInc(), f->getBody()},
-                                 {f->getConditionVariableDeclStmt()});
+            Poly const loop = repeated(loops_.describe(f), {f->getCond(), f->getInc(), f->getBody()},
+                                       {f->getConditionVariableDeclStmt()});
             return cost(f->getInit()) + loop;
         }
         case Stmt::CXXForRangeStmtClass: {

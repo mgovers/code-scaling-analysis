@@ -456,7 +456,7 @@ export class Library {
         std::vector<QualType> given;
         for (auto const *parameter : fd->parameters())
             given.push_back(parameter->getType());
-        auto isIteratorOf = [&](QualType type) {
+        auto const isIteratorOf = [&](QualType type) {
             return !isSame(type, key) &&
                    (isSame(type, memberType(record, "iterator")) || isSame(type, memberType(record, "const_iterator")));
         };

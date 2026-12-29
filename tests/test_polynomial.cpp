@@ -64,7 +64,7 @@ TEST_CASE("Polynomial") {
     }
 
     SUBCASE("Two loops with the same line number") {
-        auto loop = [](int place) {
+        auto const loop = [](int place) {
             return Poly::symbol(csa::Symbol{csa::SizeKind::iterations, {.text = "3", .place = csa::PlaceId{place}}});
         };
         Poly const both = n * loop(1) + loop(2);
@@ -79,7 +79,7 @@ TEST_CASE("Polynomial") {
     }
 
     SUBCASE("Parsing") {
-        auto parsed = [](char const *text) {
+        auto const parsed = [](char const *text) {
             auto p = csa::parsePoly(text);
             return p ? toString(*p) : "error: " + p.error();
         };
@@ -185,7 +185,7 @@ TEST_CASE("Symbols") {
 
     SUBCASE("Replacing the variable of a name") {
         auto const v = Name::of("v", x);
-        auto text = [&](Name const &name, Name const &root) { return name.withRoot(root).text; };
+        auto const text = [&](Name const &name, Name const &root) { return name.withRoot(root).text; };
         Name const member{"v.size_", x, 0, 1};
         Name const arrow{"v->size_", x, 0, 1};
         Name const pointee{"*v", x, 1, 1};
@@ -217,14 +217,14 @@ TEST_CASE("Numbers that are too large") {
     static_assert(most == 9223372036854775807 && highest == 2147483647);
     auto const n = Poly::symbol("n");
     auto const m = Poly::symbol("m");
-    auto times = [](long coefficient, Poly const &p) { return Poly::constant(coefficient) * p; };
+    auto const times = [](long coefficient, Poly const &p) { return Poly::constant(coefficient) * p; };
     // the product of these factors
-    auto term = [](std::initializer_list<std::pair<char const *, int>> factors) {
+    auto const term = [](std::initializer_list<std::pair<char const *, int>> factors) {
         Poly p;
         p.terms[product(factors)] = 1;
         return p;
     };
-    auto parsed = [](char const *text) { return toString(csa::parsePoly(text).value()); };
+    auto const parsed = [](char const *text) { return toString(csa::parsePoly(text).value()); };
 
     SUBCASE("Coefficients") {
         CHECK(toString(times(most - 1, n) + n) == "9223372036854775807*n");
@@ -256,7 +256,9 @@ TEST_CASE("Numbers that are too large") {
     }
 
     SUBCASE("A pattern that occurs too often") {
-        auto loop = [](int place) { return Symbol{SizeKind::iterations, {.text = "3", .place = csa::PlaceId{place}}}; };
+        auto const loop = [](int place) {
+            return Symbol{SizeKind::iterations, {.text = "3", .place = csa::PlaceId{place}}};
+        };
         Poly both;
         both.terms[{{loop(1), highest}, {loop(2), 1}}] = 1;
         // all that can be counted is replaced, and the rest is kept
@@ -288,7 +290,7 @@ TEST_CASE("Numbers that are too large") {
 }
 
 TEST_CASE("Hints that are too large") {
-    auto refused = [](std::string const &text, int position) {
+    auto const refused = [](std::string const &text, int position) {
         CAPTURE(text);
         auto const p = csa::parsePoly(text);
         REQUIRE(!p.has_value());
@@ -356,7 +358,7 @@ TEST_CASE("Repeating the body of a loop") {
     auto const n = Poly::symbol("n");
     auto const one = Poly::constant(1);
     Poly const part = Poly::symbol(Symbol{SizeKind::part, {"X"}, rows});
-    auto repeated = [&](csa::LoopId loop, Poly const &body) { return csa::repeat(n, loop, std::nullopt, body); };
+    auto const repeated = [&](csa::LoopId loop, Poly const &body) { return csa::repeat(n, loop, std::nullopt, body); };
 
     // the parts add up, whatever else each of them is multiplied by
     CHECK(toString(repeated(rows, part + one)) == "n + total(X)");
