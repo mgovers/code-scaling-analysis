@@ -124,20 +124,28 @@ export Visits visitsOf(QualType type, std::optional<unsigned> binding = {}, int 
     }
     if (counterOf(record))
         return Visits::numbers;
-    // another class gives what its iterators do
+    // Another class gives what its iterators do. Those have to be known without another `begin()`.
     auto const begin = record->lookup(&record->getASTContext().Idents.get("begin"));
+    if (begin.empty())
+        return record->getNumBases() == 1 && isContainer(record->bases_begin()->getType())
+                   ? visitsOf(record->bases_begin()->getType(), binding, depth + 1)
+                   : Visits::unknown;
     std::optional<Visits> result;
-    auto const add = [&](Visits visits) { result = result.value_or(visits) == visits ? visits : Visits::unknown; };
     for (auto const *decl : begin) {
         auto const *method = dyn_cast<CXXMethodDecl>(decl);
-        add(method && !method->getReturnType()->isUndeducedType()
-                ? visitsOf(method->getReturnType(), binding, depth + 1)
-                : Visits::unknown);
+        if (!method || method->getReturnType()->isUndeducedType())
+            return Visits::unknown;
+        QualType const iterator = method->getReturnType().getNonReferenceType();
+        auto const *own = iterator->getAsCXXRecordDecl();
+        Visits visits = Visits::unknown;
+        if (!own || isOfLibrary(own))
+            visits = visitsOf(iterator, binding, depth + 1);
+        else if (counterOf(own))
+            visits = Visits::numbers;
+        if (result.value_or(visits) != visits)
+            return Visits::unknown;
+        result = visits;
     }
-    if (begin.empty())
-        for (auto const &base : record->bases())
-            if (isContainer(base.getType()))
-                add(visitsOf(base.getType(), binding, depth + 1));
     return result.value_or(Visits::unknown);
 }
 
@@ -153,20 +161,35 @@ export class Walk {
   public:
     // `loop`: all of its code, or null if that is not known. `isApart`: whether the variable is never the same again in
     // the loop `around` this one that it walks the parts of, if there is one.
-    Walk(ValueDecl const *variable, Visits visits, Stmt const *loop, bool isApart, std::shared_ptr<Walk const> around)
-        : variable_(variable), visits_(visits), loop_(loop), isApart_(isApart), around_(std::move(around)) {}
+    Walk(ValueDecl const *variable, Visits visits, Stmt const *loop, bool isApart, std::shared_ptr<Walk const> around,
+         Changes &changes)
+        : variable_(variable), visits_(visits), loop_(loop), isApart_(isApart), around_(std::move(around)),
+          changes_(&changes) {}
+
+    // The loop that is looked at, inside this one, only looks at its range when it starts, once in each iteration: then
+    // it does not matter what its own `body` does with the element.
+    void startsOnce(Stmt const *body) { inner_ = body; }
+
+    // The same for `range`. The size that a class gives does not have to be that of what its iterators go through.
+    Part partOf(Range const &range) const {
+        auto const *callee = range.size ? dyn_cast_or_null<CXXMethodDecl>(range.size->getDirectCallee()) : nullptr;
+        bool const isOwn = callee && !isOfLibrary(callee->getParent());
+        if (isOwn && (returned(callee) || endsOf(range.what)))
+            return partOf(range.size);
+        return partOf(range.what, range.isPointee);
+    }
 
     // What belongs to an iteration, for the range or number `e`. All sizes together are at most what is in the
     // container that they are stored in, by the definition of `total`. `isPointee`: it is what `e` points to.
     Part partOf(Expr const *e, bool isPointee = false) const {
-        if (!keepsSizes(e))
+        if (!keepsSizes(e) || isOnlyBase(e))
             return Part::none;
+        if (auto const ends = endsOf(e))
+            return partBetween(ends->first, ends->second);
         e = withoutCopies(e);
         if (auto const *call = dyn_cast<CallExpr>(e))
             if (Part const part = partOfCall(call); part != Part::none)
                 return part;
-        if (auto const ends = endsOf(e))
-            return partBetween(ends->first, ends->second);
         if (auto const *cast = dyn_cast<ExplicitCastExpr>(e))
             return cast->getType()->isIntegerType() || isView(cast->getType()) ? partOf(cast->getSubExpr())
                                                                                : Part::none;
@@ -179,9 +202,9 @@ export class Walk {
             return Part::none;
         QualType const type = e->getType().getNonReferenceType();
         found->place.isContainer = isPointee || !type->isArithmeticType();
-        // csa.loops looks at the elements that the loop has a variable for
-        bool const isElement = !found->place.isCursor && found->place.variable && isVariable(found->place.variable);
-        if (!type->isDependentType() && !isElement && !isKept(found->place))
+        if (auto const *member = walkedMember(type->getAsCXXRecordDecl()); member && !isPointee)
+            found->step(member->getNameAsString());
+        if (!type->isDependentType() && !isKept(found->place))
             return Part::none;
         return csa::visitsOf(type) == Visits::numbers ? Part::size : Part::apart;
     }
@@ -189,6 +212,9 @@ export class Walk {
     // what is between the numbers, pointers or iterators `first` and `last`
     Part partBetween(Expr const *first, Expr const *last) const {
         QualType const type = last->getType().getNonReferenceType();
+        QualType const from = first->getType().getNonReferenceType();
+        if (type->isIntegerType() && !from->isDependentType() && !from->isIntegerType()) // `last` is how many
+            return partOfLength(first, last);
         if (!type->isDependentType() && !type->isIntegerType()) {
             auto const end = operands(last, BO_Add);
             auto const start = operands(first, BO_Add);
@@ -205,6 +231,19 @@ export class Walk {
             first->isValueDependent() ? std::nullopt : first->getIntegerConstantExpr(variable_->getASTContext());
         bool const isStart = type->isDependentType() || (value && !value->isNegative()) || partOf(first) != Part::none;
         return isStart ? Part::size : Part::none;
+    }
+
+    // the `length` elements from `first` on
+    Part partOfLength(Expr const *first, Expr const *length) const {
+        if (partOf(length) == Part::none)
+            return Part::none;
+        auto const *exact = withoutConversions(length, variable_->getASTContext());
+        auto const ends = exact ? operands(exact, BO_Sub) : std::nullopt;
+        auto const start = operands(first, BO_Add);
+        return start && ends && areSame(start->second, ends->second) && areEnds(ends->second, ends->first) &&
+                       isUnchanged(start->first)
+                   ? Part::apart
+                   : Part::size;
     }
 
     // Whether `from` is where the previous part ends if `to` is the end of this one: `row[i]` and `row[i + 1]`. Then a
@@ -244,6 +283,8 @@ export class Walk {
     Stmt const *loop_;
     bool isApart_;
     std::shared_ptr<Walk const> around_;
+    Changes *changes_;
+    Stmt const *inner_ = nullptr; // see startsOnce
     // in a function that is called in the loop, that call: its parameters stand for the arguments
     Walk const *caller_ = nullptr;
     CallExpr const *call_ = nullptr;
@@ -289,13 +330,14 @@ export class Walk {
     // whether the code of the loop does not give `number`, which is another one in each iteration, another value. The
     // counter of a `for` is only taken for a number that is another one if that is proven for all of its changes.
     bool keepsNumber(ValueDecl const *number) const {
-        return !loop_ || isa<ForStmt>(loop_) || !mayChange(Place{.variable = number}, loop_, loop_);
+        return !loop_ || isa<ForStmt>(loop_) || !changes_->mayChange(Place{.variable = number}, loop_, loop_);
     }
 
     // `a[i]` and `a.at(i)`, if `a` is known to store its elements: an operator of another class can compute anything
     static std::optional<Subscript> subscript(Expr const *e) {
         if (auto const *access = dyn_cast<ArraySubscriptExpr>(e))
             return Subscript{access->getBase(), access->getIdx()};
+        // not of a map, which can have the same element for different keys
         std::optional<Subscript> result;
         if (auto const *op = dyn_cast<CXXOperatorCallExpr>(e);
             op && op->getOperator() == OO_Subscript && op->getNumArgs() == 2)
@@ -308,8 +350,9 @@ export class Walk {
             return std::nullopt;
         QualType const type = result->base->getType();
         auto const *record = type->getAsCXXRecordDecl();
+        bool const isMap = record && isOneOf(record, {"map", "unordered_map"});
         bool const isStored = type->isDependentType() || (record && isOneOf(record, {"unique_ptr", "shared_ptr"})) ||
-                              (record && isOfLibrary(record) && csa::visitsOf(type) == Visits::elements);
+                              (record && isOfLibrary(record) && !isMap && csa::visitsOf(type) == Visits::elements);
         return isStored ? result : std::nullopt;
     }
 
@@ -327,6 +370,14 @@ export class Walk {
         auto const *record = e->getType().getNonReferenceType()->getAsCXXRecordDecl();
         return csa::visitsOf(e->getType()) == Visits::elements ||
                (record && isOneOf(record, {"unique_ptr", "shared_ptr", "optional"}));
+    }
+
+    // whether `e` is converted to a base class, which can have other elements than the object
+    static bool isOnlyBase(Expr const *e) {
+        auto const *made = e->getType().getNonReferenceType()->getAsCXXRecordDecl();
+        auto const *from = withoutCopies(e)->getType().getNonReferenceType()->getAsCXXRecordDecl();
+        return made && from && made->hasDefinition() && from->hasDefinition() && !isOfLibrary(from) &&
+               from->isDerivedFrom(made);
     }
 
     // the operands of `a + b` or `a - b`, whether the operator is built in or not
@@ -351,12 +402,33 @@ export class Walk {
 
     // whether something of this type that is made from an element is not larger than that
     static bool isView(QualType type) {
+        if (type->isDependentType())
+            return true;
         auto const *record = type.getNonReferenceType()->getAsCXXRecordDecl();
         if (!record || !isOfLibrary(record))
             return false;
         if (isOneOf(record, {"transform_view", "enumerate_view"}))
             return isView(cast<ClassTemplateSpecializationDecl>(record)->getTemplateArgs()[0].getAsType());
         return csa::visitsOf(type) == Visits::elements;
+    }
+
+    // whether the view of this name leaves out elements of a range or changes the order, or gives something of each
+    static bool isAdaptor(StringRef name) {
+        return std::ranges::contains(
+            std::initializer_list<StringRef>{"all", "as_const", "common", "drop", "drop_while", "elements", "enumerate",
+                                             "filter", "keys", "reverse", "take", "take_while", "transform", "values"},
+            name);
+    }
+    // the same for what is on the right of a `|`
+    static bool isAdaptor(Expr const *e) {
+        e = withoutCopies(e);
+        if (auto const call = standardCall(e))
+            return isAdaptor(StringRef{call->name});
+        auto const *ref = dyn_cast<DeclRefExpr>(e);
+        bool isStandard = false;
+        for (auto const *dc = ref ? ref->getDecl()->getDeclContext() : nullptr; dc; dc = dc->getParent())
+            isStandard = isStandard || dc->isStdNamespace();
+        return isStandard && ref->getDecl()->getIdentifier() && isAdaptor(ref->getDecl()->getName());
     }
 
     // the argument for `e`, if that is a parameter of the function that is called
@@ -377,9 +449,9 @@ export class Walk {
             return false;
         if (auto const *argument = argumentFor(index))
             return caller_->isAnother(argument);
-        if (isVariable(index))
+        if (auto const *ref = dyn_cast<DeclRefExpr>(index); ref && isVariable(ref))
             return (visitsOf(index) == Visits::numbers || (visitsOf(index) == Visits::positions && !around_)) &&
-                   keepsNumber(cast<DeclRefExpr>(index)->getDecl());
+                   keepsNumber(ref->getDecl());
         if (auto const sum = operands(index, BO_Add))
             return (isAnother(sum->first) && isOffset(sum->second)) || (isOffset(sum->first) && isAnother(sum->second));
         auto const difference = operands(index, BO_Sub);
@@ -435,18 +507,18 @@ export class Walk {
         if (caller_)
             return caller_->isKept(place);
         auto const *function = owner(variable_);
+        if (function && function->isDependentContext()) // most calls are not known yet; the result is incomplete
+            return true;
         FunctionDecl const *def = nullptr;
         if (function)
             function->hasBody(def);
-        return (!loop_ || !mayChange(place, loop_, def ? def->getBody() : loop_)) &&
+        Stmt const *all = def ? def->getBody() : loop_;
+        return (!loop_ || !changes_->mayChange(place, loop_, all) ||
+                (inner_ && place.isElement && !changes_->mayChange(place, loop_, all, inner_))) &&
                (!around_ || around_->isKept(place));
     }
 
-    static bool declares(Stmt const *s, ValueDecl const *variable) {
-        auto const *decls = dyn_cast_or_null<DeclStmt>(s);
-        return (decls && std::ranges::contains(decls->decls(), variable)) ||
-               (s && std::ranges::any_of(s->children(), [&](Stmt const *child) { return declares(child, variable); }));
-    }
+    bool declares(ValueDecl const *variable) const { return loop_ && changes_->declares(loop_, variable); }
 
     // whether `variable` is the same one in all iterations of this loop and of those around it
     bool isOutside(ValueDecl const *variable) const {
@@ -454,8 +526,8 @@ export class Walk {
         auto const *declared = binding ? binding->getDecomposedDecl() : variable;
         auto const *function = owner(declared);
         auto const *inside = owner(variable_);
-        return declared != variable_ && !declares(loop_, declared) &&
-               (!function || (inside && isWithin(inside, function))) && (!around_ || around_->isOutside(variable));
+        return declared != variable_ && !declares(declared) && (!function || (inside && isWithin(inside, function))) &&
+               (!around_ || around_->isOutside(variable));
     }
 
     // where `e` is stored, if that is known
@@ -515,7 +587,8 @@ export class Walk {
             if (!isAnElement(visits) || (around_ && !isApart_))
                 return std::nullopt;
             bool const isCursor = visits == Visits::places;
-            return Found{.place = {.variable = variable, .isCursor = isCursor}, .isAnother = !isCursor};
+            return Found{.place = {.variable = variable, .isCursor = isCursor, .isElement = !isCursor},
+                         .isAnother = !isCursor};
         }
         if (caller_) // one of the function that is called, or one that all of them share
             return owner(variable) ? std::nullopt : std::optional(Found{.place = {.variable = variable}});
@@ -524,7 +597,7 @@ export class Walk {
         // another name for something
         auto const *local = dyn_cast<VarDecl>(variable);
         bool const isName = local && (local->getType()->isReferenceType() || local->getType().isConstQualified()) &&
-                            !local->isCXXForRangeDecl() && !isa<ParmVarDecl>(local) && declares(loop_, local);
+                            !local->isCXXForRangeDecl() && !isa<ParmVarDecl>(local) && declares(local);
         auto const *value = isName ? initialValue(local) : nullptr;
         return value ? placeOf(value, depth + 1) : std::nullopt;
     }
@@ -599,8 +672,6 @@ export class Walk {
     Part partOfCall(CallExpr const *call) const {
         if (auto const *same = movedFrom(call))
             return partOf(same);
-        // a view of an element, or something else that is not larger
-        bool const givesView = isView(call->getType());
         if (auto const standard = standardCall(call); standard && !standard->arguments.empty()) {
             auto const &given = standard->arguments;
             if (standard->name == "iota" && given.size() == 2)
@@ -610,19 +681,30 @@ export class Walk {
                 auto const [least, most] = std::ranges::minmax(parts);
                 return least == Part::none ? std::min(most, Part::size) : least;
             }
-            bool const isSize = std::ranges::contains(std::initializer_list<StringRef>{"size", "ssize", "min"},
-                                                      StringRef{standard->name});
-            return givesView || isSize ? partOf(given[0]) : Part::none;
+            QualType const type = given[0]->getType().getNonReferenceType();
+            auto const *record = type->getAsCXXRecordDecl();
+            bool const isKnownSize = type->isDependentType() || type->isArrayType() || (record && isOfLibrary(record));
+            bool const isNotLarger = isAdaptor(standard->name)
+                                         ? isView(call->getType())
+                                         : (standard->name == "min" && given.size() == 2 && type->isIntegerType()) ||
+                                               ((standard->name == "size" || standard->name == "ssize") && isKnownSize);
+            return isNotLarger ? partOf(given[0]) : Part::none;
         }
         if (auto const *op = dyn_cast<CXXOperatorCallExpr>(call); op && op->getOperator() == OO_Pipe)
-            return givesView ? partOf(op->getArg(0)) : Part::none;
-        if (auto const *container = subjectOf(call, {"size"}))
-            return partOf(container);
-        if (auto const *member = dyn_cast<MemberExpr>(call->getCallee()->IgnoreParenImpCasts());
-            member && givesView && call->getNumArgs() == 2 &&
-            std::ranges::contains(std::initializer_list<StringRef>{"subspan", "substr"},
-                                  StringRef{member->getMemberDecl()->getDeclName().getAsString()}))
-            return std::min(partOf(call->getArg(1)), Part::size); // its length
+            return isView(call->getType()) && isAdaptor(op->getArg(1)) ? partOf(op->getArg(0)) : Part::none;
+        auto const *member = dyn_cast<MemberExpr>(call->getCallee()->IgnoreParenImpCasts());
+        auto const *method = member ? dyn_cast<CXXMethodDecl>(member->getMemberDecl()) : nullptr;
+        if (method && method->getIdentifier() && isOfLibrary(method->getParent())) {
+            if (method->getName() == "size" && call->getNumArgs() == 0)
+                return partOf(member->getBase());
+            if (method->getName() == "subspan" || method->getName() == "substr")
+                return call->getNumArgs() == 2 ? std::min(partOf(call->getArg(1)), Part::size)
+                                               : Part::none; // its length
+            return Part::none;
+        }
+        if (!method && !call->getDirectCallee()) // in a template that is not instantiated
+            if (auto const *container = subjectOf(call, {"size"}))
+                return partOf(container);
         auto const *callee = call->getDirectCallee();
         auto const *result = callee && depth_ <= 3 ? returned(callee) : nullptr;
         return result ? inside(call).partOf(result) : Part::none;

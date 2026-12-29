@@ -736,7 +736,8 @@ export class CallAnalyzer {
         if ((root && (root->isImplicit() || !root->getIdentifier())) || name.text.contains(' '))
             return std::nullopt;
         auto size = loops_.sizeOf(Range{SizeKind::count, source}, LoopNest::PartRule::element);
-        if (size.partitionOf) // the loop can swap each element in turn with the same large one, and copy that
+        if (size.partitionOf ||
+            loops_.isElement(source)) // the loop can swap each element in turn with the same large one, and copy that
             return std::nullopt;
         if (levels == 2)
             size.value += Poly::symbol(Symbol{SizeKind::total, std::move(name)});

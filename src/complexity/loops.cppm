@@ -33,6 +33,7 @@ import csa.changes;
 import csa.ranges;
 import csa.counters;
 import csa.partitions;
+import csa.index_ranges;
 
 using namespace clang;
 
@@ -109,11 +110,15 @@ export class LoopNest {
         bool const isObject = ref && !ref->getDecl()->getType()->isReferenceType();
         Range range = isObject ? Range{SizeKind::count, looped} : describeRange(looped);
         range.fixedCount = fixedCount(f->getRangeInit(), ctx_);
-        Size size =
-            addsTo(range.what, f->getBody(), symbols_) ? Size{placeholder(f)} : sizeOf(range, PartRule::mentioned);
+        if (!range.fixedCount)
+            range.fixedCount = mostNumbers(looped);
+        Size size = addsTo(range.what, f->getBody(), symbols_) ? Size{placeholder(f)}
+                                                               : sizeOf(range, PartRule::mentioned, f->getBody());
         Name name = symbols_.name(range.what);
         if (!isa<DecompositionDecl>(f->getLoopVariable()))
             symbols_.setElementOf(f->getLoopVariable(), name);
+        bool const isKept = !changes_.mayChange(Place{.variable = f->getLoopVariable()}, f->getBody(), f->getBody());
+        auto const most = isKept && mostNumbers(looped) ? std::optional(size.value) : std::nullopt;
         return {.id = idOf(f),
                 .iterations = std::move(size.value),
                 .variable = f->getLoopVariable(),
@@ -121,6 +126,8 @@ export class LoopNest {
                 .partitionOf = size.partitionOf,
                 .body = f->getBody(),
                 .visits = visitsOf(f->getRangeInit()->getType()),
+                .most = most,
+                .isLeastKnown = most.has_value(),
                 .isApart = size.isApart,
                 .code = f};
     }
@@ -214,10 +221,16 @@ export class LoopNest {
         return Poly::symbol(Symbol{SizeKind::iterations, std::move(name)});
     }
 
+    // whether `e` is an element that an enclosing loop has a variable for, or selects something from it
+    bool isElement(Expr const *e) const {
+        ValueDecl const *via = nullptr;
+        return elementOfEnclosing(e, &via).has_value();
+    }
+
     // The size of `range` inside the current nest. This is the one place that decides whether that is a part of
     // something, for loops, algorithms and arguments alike. It is always known for PartRule::element and for a
-    // container.
-    Size sizeOf(Range const &range, PartRule rule) {
+    // container. `body`: of the loop that goes through the range, if it is one that only looks at it at the start.
+    Size sizeOf(Range const &range, PartRule rule, Stmt const *body = nullptr) {
         if (auto const strings = concatenated(range.what)) {
             Combined all;
             Poly value;
@@ -233,15 +246,18 @@ export class LoopNest {
             outer = elementOfEnclosing(range.what, &via);
         Name name = symbols_.name(range.what);
         auto const mentioned = outer;
-        if (outer && enclosing_[*outer].body) // an element that is changed is no longer the one of the range
-            if (auto const *root = rootVariable(range.what);
-                root && (via ? root == via : root == enclosing_[*outer].variable) &&
-                (mayChange(Symbol{range.kind, name}, root, enclosing_[*outer].body) ||
-                 addsTo(range.what, enclosing_[*outer].body, symbols_)))
-                outer.reset();
         bool isApart = true;
-        if (outer && !isHinted(name)) {
-            Part const found = walkOf(*outer).partOf(range.what, range.isPointee);
+        if (outer && isHinted(name)) {
+            if (auto const *root =
+                    rootVariable(range.what); // an element that is changed is no longer that of the range
+                root && enclosing_[*outer].body && (via ? root == via : root == enclosing_[*outer].variable) &&
+                mayChange(Symbol{range.kind, name}, root, enclosing_[*outer].body))
+                outer.reset();
+        } else if (outer) {
+            Walk walk = walkOf(*outer);
+            if (body && *outer + 1 == enclosing_.size())
+                walk.startsOnce(body);
+            Part const found = walk.partOf(range);
             isApart = found == Part::apart;
             if (found == Part::none)
                 outer.reset();
@@ -296,6 +312,7 @@ export class LoopNest {
     ASTContext const &ctx_;
     Symbols &symbols_;
     std::vector<std::string> const &partitioned_;
+    mutable Changes changes_;
     std::vector<Loop> enclosing_;
     Signs signs_;
     std::size_t functionStart_ = 0;      // the first of `enclosing_` that is in the current function
@@ -304,6 +321,30 @@ export class LoopNest {
     // the same loop has the same id each time it is analyzed (a lambda body can be analyzed more than once)
     LoopId idOf(Stmt const *loop) {
         return ids_.try_emplace(loop, LoopId{static_cast<int>(ids_.size()) + 1}).first->second;
+    }
+
+    // The most numbers in `iota(0, 3)`, or in a range class with these ends, if that is a constant. The end can also be
+    // the number of a loop around it for which that is so.
+    std::optional<long> mostNumbers(Expr const *range) const {
+        auto const call = standardCall(range);
+        auto const ends = call && call->name == "iota" && call->arguments.size() == 2
+                              ? std::optional(Ends{call->arguments[0], call->arguments[1]})
+                              : endsOf(range);
+        if (!ends || !ends->first->getType()->isIntegerType() || !ends->second->getType()->isIntegerType())
+            return std::nullopt;
+        auto const start = ends->first->isValueDependent() ? std::nullopt : ends->first->getIntegerConstantExpr(ctx_);
+        if (!start || start->isNegative())
+            return std::nullopt;
+        if (auto const last = fixedNumber(ends->second, ctx_))
+            return last;
+        auto const *ref = dyn_cast<DeclRefExpr>(ends->second->IgnoreParenImpCasts());
+        auto const around = std::ranges::find(enclosing_, ref ? ref->getDecl() : nullptr, &Loop::variable);
+        if (!ref || around == enclosing_.end() || !around->most || !around->isLeastKnown)
+            return std::nullopt;
+        auto const &terms = around->most->terms;
+        return terms.empty() || (terms.size() == 1 && terms.begin()->first.empty())
+                   ? std::optional(terms.empty() ? 1L : static_cast<long>(terms.begin()->second))
+                   : std::nullopt;
     }
 
     bool isHinted(Name const &name) const {
@@ -318,7 +359,7 @@ export class LoopNest {
             for (std::size_t i = loop; i-- > 0 && !around;)
                 if (enclosing_[i].id == *walked.partitionOf)
                     around = std::make_shared<Walk const>(walkOf(i));
-        return {walked.variable, walked.visits, walked.code, walked.isApart, std::move(around)};
+        return {walked.variable, walked.visits, walked.code, walked.isApart, std::move(around), changes_};
     }
 
     // The size of the number `e`, for what starts at one of `from` and can become as large as that. A stored number is

@@ -18,6 +18,7 @@ module;
 #include <initializer_list>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -34,38 +35,38 @@ export bool isOneOf(CXXRecordDecl const *record, std::initializer_list<StringRef
     return isOfLibrary(record) && record->getIdentifier() && std::ranges::contains(names, record->getName());
 }
 
-// `x` if `return x;` is all that `callee` does, and nothing else can be called instead
-export Expr const *returned(FunctionDecl const *callee) {
-    auto const *method = dyn_cast<CXXMethodDecl>(callee);
-    FunctionDecl const *def = nullptr;
-    if ((method && method->isVirtual()) || callee->isWeak() || !callee->hasBody(def) || def->isDependentContext())
-        return nullptr;
-    auto const *body = dyn_cast<CompoundStmt>(def->getBody());
-    auto const *only = body && body->size() == 1 ? dyn_cast<ReturnStmt>(body->body_front()) : nullptr;
-    return only ? only->getRetValue() : nullptr;
-}
-
 // `e` without its conversions, or null if one is to a type that is too short, where different numbers become the same
 export Expr const *withoutConversions(Expr const *e, ASTContext const &ctx) {
     e = e->IgnoreParens();
-    while (auto const *cast = dyn_cast<CastExpr>(e)) {
-        QualType const type = cast->getType();
-        if (!type->isDependentType() && !type->isPointerType() &&
-            (!type->isIntegerType() || ctx.getIntWidth(type) < 32))
-            return nullptr;
-        e = cast->getSubExpr()->IgnoreParens();
+    while (true) {
+        if (auto const *full = dyn_cast<FullExpr>(e)) {
+            e = full->getSubExpr()->IgnoreParens();
+        } else if (auto const *temporary = dyn_cast<MaterializeTemporaryExpr>(e)) {
+            e = temporary->getSubExpr()->IgnoreParens();
+        } else if (auto const *cast = dyn_cast<CastExpr>(e)) {
+            QualType const type = cast->getType();
+            if (!type->isDependentType() && !type->isPointerType() &&
+                (!type->isIntegerType() || ctx.getIntWidth(type) < 32))
+                return nullptr;
+            e = cast->getSubExpr()->IgnoreParens();
+        } else {
+            return e;
+        }
     }
-    return e;
 }
 
 namespace {
 
-// `C{...}` without what is around it
+// `C{...}` without what is around it, or null if that makes another class of it
 Expr const *construction(Expr const *e) {
-    e = e->IgnoreImplicit()->IgnoreParens();
+    QualType const type = e->getType().getNonReferenceType();
+    e = withoutCopies(e);
     while (auto const *cast = dyn_cast<CXXFunctionalCastExpr>(e))
-        e = cast->getSubExpr()->IgnoreImplicit()->IgnoreParens();
-    return e;
+        e = withoutCopies(cast->getSubExpr());
+    return e->getType()->isDependentType() ||
+                   e->getType().getCanonicalType().getUnqualifiedType() == type.getCanonicalType().getUnqualifiedType()
+               ? e
+               : nullptr;
 }
 
 // `e` without conversions and copies that keep its value, or null if there is another conversion
@@ -78,8 +79,6 @@ Expr const *sameValue(Expr const *e, ASTContext const &ctx) {
         else if (auto const *made = dyn_cast<CXXConstructExpr>(e);
                  made && made->getConstructor()->isCopyOrMoveConstructor())
             e = made->getArg(0);
-        else if (auto const *temporary = dyn_cast<MaterializeTemporaryExpr>(e))
-            e = temporary->getSubExpr();
         else if (auto const *same = movedFrom(e))
             e = same;
         else if (auto const *inner = withoutConversions(e, ctx); inner != e)
@@ -90,12 +89,13 @@ Expr const *sameValue(Expr const *e, ASTContext const &ctx) {
     return e;
 }
 
-// the member of the current object that `e` is, or null
+// the member of the current object that `e` is, or null; a bit-field can be shorter than what it is made from
 FieldDecl const *ownMember(Expr const *e, ASTContext const &ctx) {
     auto const *member = e ? dyn_cast_or_null<MemberExpr>(sameValue(e, ctx)) : nullptr;
-    return member && isa<CXXThisExpr>(member->getBase()->IgnoreParenImpCasts())
-               ? dyn_cast<FieldDecl>(member->getMemberDecl())
-               : nullptr;
+    auto const *field = member && isa<CXXThisExpr>(member->getBase()->IgnoreParenImpCasts())
+                            ? dyn_cast<FieldDecl>(member->getMemberDecl())
+                            : nullptr;
+    return field && !field->isBitField() ? field : nullptr;
 }
 
 // the only member function of `record` itself with this name and number of parameters, or null
@@ -111,32 +111,52 @@ CXXMethodDecl const *onlyMethod(CXXRecordDecl const *record, DeclarationName nam
     return result;
 }
 
+// whether `function`, an `operator==` or `operator!=`, only compares the `counter` of two iterators
+bool compares(FunctionDecl const *function, FieldDecl const *counter) {
+    bool const isEqual = function->getOverloadedOperator() == OO_EqualEqual;
+    if (function->isDefaulted())
+        return isEqual;
+    auto const *value = returned(function);
+    value = value ? value->IgnoreParenImpCasts() : nullptr;
+    if (auto const *negated = dyn_cast_or_null<UnaryOperator>(value); negated && !isEqual) { // `!(*this == other)`
+        auto const *equal = dyn_cast<CXXOperatorCallExpr>(negated->getSubExpr()->IgnoreParenImpCasts());
+        auto const *callee = equal && equal->getOperator() == OO_EqualEqual ? equal->getDirectCallee() : nullptr;
+        return negated->getOpcode() == UO_LNot && callee && compares(callee, counter) &&
+               std::ranges::all_of(equal->arguments(), [](Expr const *argument) {
+                   auto const *pointed = dyn_cast<UnaryOperator>(argument->IgnoreParenImpCasts());
+                   return isa<DeclRefExpr>(argument->IgnoreParenImpCasts()) ||
+                          (pointed && isa<CXXThisExpr>(pointed->getSubExpr()->IgnoreParenImpCasts()));
+               });
+    }
+    auto const isCounter = [&](Expr const *e) {
+        auto const *member = dyn_cast<MemberExpr>(e->IgnoreParenImpCasts());
+        return member && member->getMemberDecl() == counter;
+    };
+    auto const *compared = dyn_cast_or_null<BinaryOperator>(value);
+    return compared && isCounter(compared->getLHS()) && isCounter(compared->getRHS()) &&
+           (isEqual ? compared->getOpcode() == BO_EQ
+                    : compared->getOpcode() == BO_NE || compared->getOpcode() == BO_LT);
+}
+
 // whether a loop that compares iterators of this class stops when their `counter` is the same, or before
 bool stopsAtSame(CXXRecordDecl const *record, FieldDecl const *counter) {
     auto &names = record->getASTContext().DeclarationNames;
     for (auto const kind : {OO_ExclaimEqual, OO_EqualEqual}) {
-        std::vector<FunctionDecl const *> found;
-        for (auto const *decl : record->lookup(names.getCXXOperatorName(kind)))
-            found.push_back(dyn_cast<FunctionDecl>(decl));
+        std::set<FunctionDecl const *> found;
+        auto const name = names.getCXXOperatorName(kind);
+        for (auto const *decl : record->lookup(name))
+            found.insert(dyn_cast<FunctionDecl>(decl->getCanonicalDecl()));
         for (auto const *decl : record->friends())
             if (auto const *function = dyn_cast_or_null<FunctionDecl>(decl->getFriendDecl());
                 function && function->getOverloadedOperator() == kind)
-                found.push_back(function);
-        if (found.empty())
-            continue;
-        if (found.size() > 1 || !found.front())
-            return false;
-        if (kind == OO_EqualEqual && found.front()->isDefaulted())
-            return true;
-        auto const *value = returned(found.front());
-        auto const *compared = value ? dyn_cast<BinaryOperator>(value->IgnoreParenImpCasts()) : nullptr;
-        auto const isCounter = [&](Expr const *e) {
-            auto const *member = dyn_cast<MemberExpr>(e->IgnoreParenImpCasts());
-            return member && member->getMemberDecl() == counter;
-        };
-        return compared && isCounter(compared->getLHS()) && isCounter(compared->getRHS()) &&
-               (kind == OO_EqualEqual ? compared->getOpcode() == BO_EQ
-                                      : compared->getOpcode() == BO_NE || compared->getOpcode() == BO_LT);
+                found.insert(function->getCanonicalDecl());
+        for (auto const *decl : record->getEnclosingNamespaceContext()->lookup(name)) // outside of the class
+            if (auto const *function = dyn_cast<FunctionDecl>(decl);
+                function && function->getNumParams() == 2 &&
+                function->getParamDecl(0)->getType().getNonReferenceType()->getAsCXXRecordDecl() == record)
+                found.insert(function->getCanonicalDecl());
+        if (!found.empty())
+            return found.size() == 1 && *found.begin() && compares(*found.begin(), counter);
     }
     return false;
 }
@@ -166,12 +186,15 @@ export FieldDecl const *counterOf(CXXRecordDecl const *record) {
     if (!body || body->body_empty() || body->size() > 2)
         return nullptr;
     auto const *step = dyn_cast<UnaryOperator>(body->body_front());
+    auto const *added = dyn_cast<BinaryOperator>(body->body_front()); // `value += 1`
+    auto const by =
+        added && added->getOpcode() == BO_AddAssign ? added->getRHS()->getIntegerConstantExpr(ctx) : std::nullopt;
+    auto const *counted = step && step->isIncrementOp() ? step->getSubExpr()
+                          : by && *by == 1              ? added->getLHS()
+                                                        : nullptr;
     auto const *result = body->size() == 2 ? dyn_cast<ReturnStmt>(body->body_back()) : nullptr;
     bool const isResult = body->size() == 1 || (result && !result->getRetValue()->HasSideEffects(ctx));
-    return step && step->isIncrementOp() && ownMember(step->getSubExpr(), ctx) == counter && isResult &&
-                   stopsAtSame(record, counter)
-               ? counter
-               : nullptr;
+    return ownMember(counted, ctx) == counter && isResult && stopsAtSame(record, counter) ? counter : nullptr;
 }
 
 export using Ends = std::pair<Expr const *, Expr const *>;
@@ -229,7 +252,7 @@ class Construction {
 };
 
 std::optional<Construction> constructionOf(Expr const *e) {
-    auto const *made = dyn_cast<CXXConstructExpr>(construction(e));
+    auto const *made = dyn_cast_or_null<CXXConstructExpr>(construction(e));
     if (!made)
         return std::nullopt;
     std::vector<Expr const *> arguments;
@@ -242,7 +265,7 @@ std::optional<Construction> constructionOf(Expr const *e) {
 
 // what `member` of the object that `e` makes starts with, or null if that is not known
 Expr const *valueOf(Expr const *e, FieldDecl const *member) {
-    if (auto const *list = dyn_cast<InitListExpr>(construction(e))) {
+    if (auto const *list = dyn_cast_or_null<InitListExpr>(construction(e))) {
         auto const *record = list->getType()->getAsCXXRecordDecl();
         return record && record == member->getParent() && record->getNumBases() == 0 && !record->isUnion() &&
                        member->getFieldIndex() < list->getNumInits()
@@ -310,9 +333,10 @@ std::optional<Ends> Construction::ends(int depth) const {
 
 } // namespace
 
-// The two arguments, or constants, that the range that `e` makes goes from and to. Nothing if it may be another range.
+// The two arguments, or constants, that the range that `e` makes goes from and to. The second one can also be a number
+// of elements, if the first one is a pointer or iterator. Nothing if it may be another range.
 export std::optional<Ends> endsOf(Expr const *e) {
-    if (auto const *list = dyn_cast<InitListExpr>(construction(e))) {
+    if (auto const *list = dyn_cast_or_null<InitListExpr>(construction(e))) {
         auto const *record = list->getType()->getAsCXXRecordDecl();
         if (!record || isOfLibrary(record))
             return std::nullopt;

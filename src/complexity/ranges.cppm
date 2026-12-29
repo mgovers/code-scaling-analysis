@@ -46,6 +46,7 @@ export struct Range {
     Expr const *what{};
     std::optional<long> fixedCount = {}; // see csa::fixedCount
     bool isPointee = false;              // whether it is what `what` points to
+    CallExpr const *size = nullptr;      // the call that gives the number of elements, if it is in the code
 };
 
 // what `e` is a copy or implicit conversion of; an object that is constructed explicitly (`IdxRange{3}`) is itself
@@ -534,7 +535,8 @@ template <class SizeOf> class ValueSize {
         // `size()` of the current object is left as it is: `count(this)` would seem to be about the object of a caller
         if (auto const *container = subjectOf(e, {"size", "ssize", "length"});
             container && !isa<CXXThisExpr>(container))
-            return sizeOf_(Range{SizeKind::count, container->IgnoreParenImpCasts()});
+            return sizeOf_(Range{
+                .kind = SizeKind::count, .what = container->IgnoreParenImpCasts(), .size = dyn_cast<CallExpr>(e)});
         return sizeOf_(Range{SizeKind::plain, e});
     }
 

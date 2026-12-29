@@ -8,6 +8,7 @@
 // CHECK: ex::derived O(count(Numbers{...}) + total(Numbers{...})) complete
 // CHECK: ex::counted O(count(Counted{...}) + total(Counted{...}) + total(inner[...])) complete
 // CHECK: ex::pointers O(n + total(Pointers{...})) complete
+// CHECK: ex::with_negation O(n + total(Negating{...})) complete
 //
 // Classes that take the same arguments, but start at 0 for every row, end somewhere else, change the end afterwards, or
 // have an iterator that can step over the end
@@ -16,6 +17,17 @@
 // CHECK: ex::squared O(count(Squared{...})*n) complete
 // CHECK: ex::extended O(count(Extended{...})*n) complete
 // CHECK: ex::by_two O(count(ByTwo{...})*n) complete
+//
+// Only the base class is returned, which starts at 0. A bit-field gives the same numbers again for larger ones. The
+// `size()` of a class can be more than what is between its ends.
+//
+// CHECK: ex::sliced O(count(cut(...))*n) complete
+// CHECK: ex::shortened O(count(Short{...})*n + n*total(inner[...])) complete
+// CHECK: ex::by_own_size O(count(SquareSize{...})*n) complete
+//
+// A class that is its own iterator, with several overloads
+//
+// CHECK: ex::own_iterator O(count(range)*ptr[...]) complete
 //
 // The loop can set the number back through a reference, and so walk a row again
 //
@@ -140,6 +152,93 @@ struct ByTwo {
 void by_two(std::vector<unsigned> const &ptr, long n) {
     for (long i = 0; i < n; ++i) {
         for ([[maybe_unused]] unsigned const k : ByTwo{ptr[i], ptr[i + 1]}) {
+        }
+    }
+}
+
+struct Slice : FromZero {
+    long from;
+    long to;
+    Slice(long first, long last) : FromZero{0, last}, from{first}, to{last} {}
+    Counter begin() const { return {from}; }
+    Counter end() const { return {to}; }
+};
+FromZero cut(std::vector<long> const &ptr, long i) { return Slice{ptr[i], ptr[i + 1]}; }
+void sliced(std::vector<long> const &ptr, long n) {
+    for (long i = 0; i < n; ++i) {
+        for ([[maybe_unused]] long const k : cut(ptr, i)) {
+        }
+    }
+}
+struct Short {
+    unsigned first : 4;
+    unsigned last : 4;
+    Short(unsigned from, unsigned to) : first(from), last(to) {}
+    Counter begin() const { return {first}; }
+    Counter end() const { return {last}; }
+};
+void shortened(std::vector<unsigned> const &ptr, long const *inner, long n) {
+    for (long i = 0; i < n; ++i) {
+        for (long const j : Short{ptr[i], ptr[i + 1]}) {
+            for (long k = inner[j]; k < inner[j + 1]; ++k) {
+            }
+        }
+    }
+}
+struct SquareSize {
+    long first;
+    long last;
+    Counter begin() const { return {first}; }
+    Counter end() const { return {last}; }
+    long size() const { return last * last; }
+};
+void by_own_size(std::vector<long> const &ptr, long n) {
+    for (long i = 0; i < n; ++i) {
+        for (long k = 0; k < SquareSize{ptr[i], ptr[i + 1]}.size(); ++k) {
+        }
+    }
+}
+struct Itself {
+    long value;
+    long last;
+    long operator*() const { return value; }
+    Itself &operator++() {
+        ++value;
+        return *this;
+    }
+    bool operator!=(Itself const &other) const { return value != other.value; }
+    Itself begin() & { return *this; }
+    Itself begin() const & { return *this; }
+    Itself begin() && { return *this; }
+    Itself begin() const && { return *this; }
+    Itself end() const { return {last, last}; }
+};
+void own_iterator(Itself range, long const *ptr) {
+    for (long const i : range) {
+        for (long k = ptr[i]; k < ptr[i + 1]; ++k) {
+        }
+    }
+}
+
+struct NegatingCounter {
+    long value;
+    long operator*() const { return value; }
+    NegatingCounter &operator++() {
+        value += 1;
+        return *this;
+    }
+    bool operator==(NegatingCounter const &other) const { return value == other.value; }
+    bool operator!=(NegatingCounter const &other) const { return !(*this == other); }
+};
+struct Negating {
+    long first;
+    long last;
+    NegatingCounter begin() const { return {first}; }
+    NegatingCounter end() const { return {last}; }
+};
+void with_negation(std::vector<long> const &ptr, long n) {
+    for (long i = 0; i < n; ++i) {
+        for ([[maybe_unused]] long const k : Negating{ptr[i], ptr[i + 1]}) {
         }
     }
 }

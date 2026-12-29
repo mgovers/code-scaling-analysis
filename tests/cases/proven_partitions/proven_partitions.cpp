@@ -43,6 +43,23 @@
 // CHECK: ex::written_by_name O(a[...]*n) complete
 // CHECK: ex::written_member O(iter@N*n) incomplete
 //
+// The same for the element that the loop has a variable for: itself, for a function that is called, or by exchanging it
+// with a longer row for as long as it is used
+//
+// CHECK: ex::written_element O(count(items)*count(views::iota(...))) complete
+// CHECK: ex::written_for_call O(count(items)*item.degree) complete
+// CHECK: ex::exchanged O(count(row)*count(rows)) complete
+//
+// Different numbers can be the same key. Only the name says what a function of another class or comparison does.
+//
+// CHECK: ex::by_key O(count(rows.at(...))*n + log(count(rows))*n) complete
+// CHECK: ex::own_subspan O(count(all.subspan(...))*n) complete
+// CHECK: ex::by_comparison O(iter@N*n) incomplete
+//
+// Rows that all start at the same place, given by their length
+//
+// CHECK: ex::same_start O(count(row)*total(span(...)) + n) complete
+//
 // A constant that is defined by its own size, as an offset
 //
 // CHECK: ex::own_size O(n + total(a[...])) complete
@@ -97,11 +114,17 @@
 // the loop may change the elements of a row, and other members of an item
 // CHECK: ex::cleared O(count(rows) + total(rows[...])) complete
 // CHECK: ex::marked O(n + total(items[...].degree)) complete
+// CHECK: ex::summed O(count(rows) + total(rows)) complete
+// rows by their number: `total(span(...))` stands for the rows and for what is in them
+// CHECK: ex::by_length O(n + total(span(...))) complete
+// what else a template does with the object is not known yet
+// CHECK: ex::Pattern::walk O(n_*unknown(ex::Pattern::reset) + total(ptr_[...])) incomplete
 // CHECK: ex::three_indices O(count(planes) + total(planes[...]) + total(planes[...][...])) complete
 
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <ranges>
 #include <span>
@@ -377,6 +400,115 @@ int inner_rows(std::vector<Rows> const &planes) {
     }
     return sum;
 }
+struct Part {
+    int first;
+    int last;
+    int degree;
+};
+void written_element(std::vector<Part> &items, int n) {
+    for (Part &item : items) {
+        item.last = item.first + n;
+        for ([[maybe_unused]] int const k : std::views::iota(item.first, item.last)) {
+        }
+    }
+}
+void walk(Part const &item) {
+    for (int k = 0; k < item.degree; ++k) {
+    }
+}
+void written_for_call(std::vector<Part> &items, int n) {
+    for (Part &item : items) {
+        item.degree = n;
+        walk(item);
+    }
+}
+int exchanged(Rows &rows, Row &large) {
+    int sum = 0;
+    for (Row &row : rows) {
+        row.swap(large);
+        for (int x : row) {
+            sum += x;
+        }
+        row.swap(large);
+    }
+    return sum;
+}
+int by_key(std::map<unsigned char, Row> const &rows, int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        for (int x : rows.at(i)) {
+            sum += x;
+        }
+    }
+    return sum;
+}
+struct Whole {
+    std::span<int const> data;
+    std::span<int const> subspan(int /*from*/, int /*length*/) const { return data; }
+};
+int own_subspan(Whole const &all, int const *ptr, int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        for (int x : all.subspan(ptr[i], ptr[i + 1] - ptr[i])) {
+            sum += x;
+        }
+    }
+    return sum;
+}
+void by_comparison(int const *a, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < std::min(a[i], n, std::greater<>{}); ++j) {
+        }
+    }
+}
+int same_start(Row const *rows, int const *ptr, int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        for (Row const &row : std::span(rows, ptr[i + 1] - ptr[i])) {
+            for (int x : row) {
+                sum += x;
+            }
+        }
+    }
+    return sum;
+}
+int by_length(Row const *rows, int const *ptr, int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        for (Row const &row : std::span(rows + ptr[i], ptr[i + 1] - ptr[i])) {
+            for (int x : row) {
+                sum += x;
+            }
+        }
+    }
+    return sum;
+}
+struct Summed {
+    Row values;
+    int sum;
+    auto begin() const { return values.begin(); }
+    auto end() const { return values.end(); }
+};
+void summed(std::vector<Summed> &rows) {
+    for (Summed &row : rows) {
+        row.sum = 0;
+        for (int x : row) {
+            row.sum += x;
+        }
+    }
+}
+template <class T> struct Pattern {
+    int n_;
+    std::vector<int> ptr_;
+    void reset(T *data);
+    void walk(T *data) {
+        for (int row = 0; row < n_; ++row) {
+            reset(data);
+            for (int k = ptr_[row]; k < ptr_[row + 1]; ++k) {
+            }
+        }
+    }
+};
 struct Checked {
     int const *data;
     int size;
