@@ -87,6 +87,11 @@ the end of this section.
   operations that depend on the parameters of a template that is not instantiated, and expressions with compile errors.
   The exception are views, `std::ranges::empty` and the like: what these cost depends on the range and on the function
   that they are given, so their bodies are followed. If all in there is constant, so is the call. If not, it is left out.
+- **Functions in a view.** `rows | std::views::transform(f)` does not call `f`: what goes through the view does. Where that
+  is a range-based `for`, `std::ranges::to` or a constructor with `std::from_range`, of a container of the standard library,
+  and the view is written in it, `f` counts once per element. In all other cases, and for all other views, an `f` that is not
+  constant is listed, as `(f in std::ranges::views::transform)`: if the view is stored, returned, given to an algorithm or
+  behind another view.
 
 Fill in an unknown with a [hint](#bounds-in-graph-terms), spelled as the result prints it: `--bound
 'unknown(lib::solve)=n^2'`.

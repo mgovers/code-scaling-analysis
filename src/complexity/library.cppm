@@ -512,16 +512,22 @@ export class Library {
     // Whether `fd` makes or reads a view, or asks a range for its begin, end or size: a member of a view or of its
     // iterators, an adaptor from `std::views`, or a function such as `std::ranges::empty`. That is not always constant.
     static bool isOfView(FunctionDecl const *fd) {
-        if (!isInStd(fd))
+        auto const *method = dyn_cast<CXXMethodDecl>(fd);
+        return isInView(fd) ||
+               (isInStd(fd) && accessors.contains(method ? nameOfObject(method->getParent()) : nameOf(fd)));
+    }
+
+    // whether `decl` is in a view of the standard library, or in `std::views`
+    static bool isInView(Decl const *decl) {
+        if (!isInStd(decl))
             return false;
-        for (DeclContext const *dc = fd->getLexicalDeclContext(); dc; dc = dc->getParent()) { // also of a friend
+        for (DeclContext const *dc = decl->getLexicalDeclContext(); dc; dc = dc->getParent()) { // also of a friend
             if (auto const *record = dyn_cast<CXXRecordDecl>(dc); record && isView(record))
                 return true;
             if (auto const *space = dyn_cast<NamespaceDecl>(dc); space && space->getDeclName().getAsString() == "views")
                 return true;
         }
-        auto const *method = dyn_cast<CXXMethodDecl>(fd);
-        return accessors.contains(method ? nameOfObject(method->getParent()) : nameOf(fd));
+        return false;
     }
 
     // `std::ranges::min({a, b})` for numbers, with `arguments` that start with the object: the list is written in the
@@ -583,6 +589,16 @@ export class Library {
                (record && ctx_.getSourceManager().isInSystemHeader(record->getLocation()) &&
                 std::ranges::all_of(typeArguments(record), [&](QualType argument) { return isFromLibrary(argument); }));
     }
+
+    // Whether nothing can add an element to a container of this type while something goes through it: that makes its
+    // iterators invalid.
+    static bool isFixedWhileWalked(QualType type) {
+        return withoutReference(type)->isArrayType() || isOneOf(standardClass(type), contiguous) ||
+               isOneOf(standardClass(type), {"deque"});
+    }
+
+    // whether `type` is a container of the standard library, whatever it compares and allocates with
+    static bool isContainer(QualType type) { return isOneOf(standardClass(type), containers); }
 
     // whether adding an element to a container of this type is constant, unlike in a tree
     static bool isGrowing(QualType type) { return isOneOf(standardClass(type), growing); }

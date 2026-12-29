@@ -53,9 +53,9 @@ export class CostEvaluator {
     // all iterations of `loop`, which each evaluate `parts`
     virtual Poly repeated(Loop const &loop, std::vector<Stmt const *> const &parts) = 0;
     virtual FunctionSummary const &summary(FunctionDecl const *fd) = 0;
-    // Whether the body of `fd` and all that it calls are constant, with nothing left out. This does not count as a
-    // call.
-    virtual bool isDerivedConstant(FunctionDecl const *fd) = 0;
+    // Whether what `evaluate` computes is constant, with nothing left out. This does not count as a part of the current
+    // function.
+    virtual bool isConstant(std::function<Poly()> const &evaluate) = 0;
     // the function whose body is being analyzed
     virtual FunctionDecl const *currentFunction() const = 0;
     // The cost of the current function leaves out something that is not constant, as far as is known: the function
@@ -468,9 +468,10 @@ export class CallAnalyzer {
             evaluator_.leaveOut("(code with errors)");
         if (auto const *construct = dyn_cast<CXXConstructExpr>(s)) {
             std::vector<Expr const *> const args{construct->arg_begin(), construct->arg_end()};
+            Poly const functions = fillingCost(construct);
             // a compiler may leave out this copy: then it is not known what is copied
             bool const isOptional = construct->getConstructor()->isCopyConstructor() && construct == returnedVariable_;
-            return costOf(args) +
+            return functions + costOf(args) +
                    hiddenCallCost(construct->getConstructor(), isOptional ? std::vector<Expr const *>{} : args);
         }
         if (auto const *result = dyn_cast<ReturnStmt>(s); result && result->getNRVOCandidate() && result->getRetValue())
@@ -495,6 +496,26 @@ export class CallAnalyzer {
         if (auto const *code = dyn_cast<AsmStmt>(s); code && !code->generateAsmString(ctx_).empty())
             return unknownCall({"asm"}, s);
         return std::nullopt;
+    }
+
+    // The cost of the functions in the view that `loop` goes through, see walkCost.
+    Poly walkCost(CXXForRangeStmt const *loop) {
+        Expr const *view = loop->getRangeInit();
+        auto [cost, element] = walkCost(view);
+        // If a function in the view uses the variable of a loop around this one, that is taken for a loop over a part.
+        Expr const *base = view;
+        while (auto const next = asTransformation(base))
+            base = next->range;
+        auto partOf = [&](Expr const *range) {
+            return loops_.sizeOf(describeRange(range), LoopNest::PartRule::mentioned).partitionOf;
+        };
+        if (partOf(view) != partOf(base))
+            element = {};
+        auto const *begin = dyn_cast_or_null<DeclStmt>(loop->getBeginStmt());
+        if (!element.isNull() && begin && begin->isSingleDecl())
+            if (auto const *read = readAt(cast<ValueDecl>(begin->getSingleDecl()), loop->getLoopVariable()->getInit()))
+                covered_.insert(read);
+        return std::move(cost);
     }
 
     // What runs before the body of a constructor, or after that of a destructor, besides constants.
@@ -528,6 +549,8 @@ export class CallAnalyzer {
     std::map<VarDecl const *, Expr const *> fixedValues_;                  // see csa::fixedValue
     std::map<QualType, std::set<FunctionDecl const *>, TypeOrder> makers_; // see makersIn
     std::map<Symbol, bool> changes_;                                       // see isChanged
+    std::set<Expr const *> counted_; // functions that were given to a view, and are counted where that is walked
+    std::set<Expr const *> covered_; // calls that go through a view, and only do what is counted already
     Expr const *returnedVariable_ = nullptr; // a local variable in a `return` that the caller gets without a copy
 
     static std::vector<Expr const *> arguments(Expr const *call) {
@@ -648,14 +671,16 @@ export class CallAnalyzer {
             return false;
         // the size of a `zip_view` is that of the shortest range
         return (isPart && Library::isMinimumOfWritten(fd, args)) ||
-               (definition(fd) && evaluator_.isDerivedConstant(fd));
+               (definition(fd) && evaluator_.isConstant([&] { return evaluator_.summary(fd).cost; }));
     }
 
     // The cost of the function `fd`, which has no body here that can be analyzed.
     // `name`: what to call it, if not by its own name
     Poly opaqueCallCost(FunctionDecl const *fd, std::vector<Expr const *> const &args, Name name = {}) {
-        if (library_.isConstant(fd, args) || isThinConstant(fd, args))
+        if (library_.isConstant(fd, args) || isThinConstant(fd, args)) {
+            listKept(fd, args, name);
             return {};
+        }
         if (auto copy = containerCopyCost(fd, args); copy && evaluator_.countsCopy())
             return *std::move(copy);
         if (name.text.empty())
@@ -682,6 +707,172 @@ export class CallAnalyzer {
             return Poly::symbol(Symbol{SizeKind::unknown, std::move(name)});
         evaluator_.leaveOut(std::move(name.text));
         return {};
+    }
+
+    // ---- views ----
+
+    // `range | std::views::transform(function)` or `std::views::transform(range, function)`
+    struct Transformation {
+        Expr const *adaptor;
+        Expr const *range;
+        Expr const *function;
+    };
+
+    static std::optional<Transformation> asTransformation(Expr const *e) {
+        e = e->IgnoreImplicit()->IgnoreParenImpCasts();
+        auto const *pipe = asPipe(e);
+        if (pipe && !(pipe->getDirectCallee() && isInStd(pipe->getDirectCallee())))
+            return std::nullopt;
+        auto const *adaptor = pipe ? pipe->getArg(1)->IgnoreImplicit()->IgnoreParenImpCasts() : e;
+        auto const *call = dyn_cast<CXXOperatorCallExpr>(adaptor);
+        if (!call || call->getOperator() != OO_Call || !call->getDirectCallee() ||
+            call->getNumArgs() != (pipe ? 2 : 3)) // with the object that is called
+            return std::nullopt;
+        auto const *object = dyn_cast<DeclRefExpr>(call->getArg(0)->IgnoreParenImpCasts());
+        if (!object || !Library::isInView(object->getDecl()) ||
+            object->getDecl()->getDeclName().getAsString() != "transform")
+            return std::nullopt;
+        return Transformation{call, pipe ? pipe->getArg(0) : call->getArg(1), call->getArg(pipe ? 1 : 2)};
+    }
+
+    struct Walk {
+        Poly cost;
+        // What the view consists of, if it is proven that reading an element is constant, besides `cost`. Null if not.
+        QualType element = {};
+    };
+
+    // The cost of the functions in `view`, for something that is proven to read each element (about) once. Each
+    // function runs for every element of what is on its left. Constants are not in it: whoever goes through the view
+    // counts one for each element.
+    //
+    // Only for `std::views::transform`, written where the view is walked. Behind any other adaptor it is not known how
+    // often an element is read: `join` does that again for each step in it. Functions that are not counted here are
+    // listed where the view is made, see listKept.
+    Walk walkCost(Expr const *view) {
+        std::vector<Transformation> transformations;
+        for (auto next = asTransformation(view); next; next = asTransformation(next->range))
+            transformations.push_back(*next);
+        Walk walk;
+        if (transformations.empty())
+            return walk;
+        // a list can get more elements while something goes through it, also under another name
+        if (QualType const base = transformations.back().range->getType();
+            Library::isPlainRange(base) && Library::isFixedWhileWalked(base))
+            walk.element = elementType(base, ctx_);
+        for (auto const &[adaptor, on, function] : transformations | std::views::reverse) {
+            std::vector<FunctionDecl const *> called;
+            Poly each;
+            CXXMethodDecl const *op = nullptr;
+            if (auto const *lambda = dyn_cast<LambdaExpr>(withoutCopies(function))) {
+                op = calledOperator(lambda);
+                if (op->isDependentContext())
+                    evaluator_.leaveOut(templateDependent);
+                else
+                    called.push_back(op);
+                each = passingCost(op);
+            } else if (auto const cost = callableCost(function, called)) {
+                each = *cost;
+            } else {
+                walk.element = {};
+                continue;
+            }
+            counted_.insert(function);
+            Range range = describeRange(on);
+            range.fixedCount = fixedCount(on, ctx_);
+            Loop const loop = loops_.describeAlgorithm(adaptor, range, Poly::constant(1),
+                                                       op && op->getNumParams() == 1 ? op->getParamDecl(0) : nullptr);
+            if (op) {
+                auto const scope = loops_.enter(loop);
+                each += evaluator_.cost(op->getBody());
+            }
+            walk.cost += repeat(loop.iterations, loop.id, loop.partitionOf, each.withoutConstant());
+            walk.element = resultFor(walk.element, called);
+        }
+        return walk;
+    }
+
+    // What the functions `called` return for an `element`. Null if that is not one type, or if passing the element can
+    // cost more than a constant.
+    QualType resultFor(QualType element, std::vector<FunctionDecl const *> const &called) const {
+        if (element.isNull() || called.empty() || !takesAsIs(called, {element}))
+            return {};
+        QualType const result = called.front()->getReturnType().getNonReferenceType();
+        bool const isSame = std::ranges::all_of(called, [&](FunctionDecl const *fd) {
+            return ctx_.hasSameUnqualifiedType(fd->getReturnType().getNonReferenceType(), result);
+        });
+        return isSame ? result : QualType{};
+    }
+
+    // `*it` in the initializer `s` of the variable of a loop, where `it` is its iterator
+    static Expr const *readAt(ValueDecl const *it, Stmt const *s) {
+        if (!s)
+            return nullptr;
+        if (auto const *op = dyn_cast<CXXOperatorCallExpr>(s);
+            op && op->getOperator() == OO_Star && op->getNumArgs() == 1 && rootVariable(op->getArg(0)) == it)
+            return op;
+        for (auto const *child : s->children())
+            if (auto const *read = readAt(it, child))
+                return read;
+        return nullptr;
+    }
+
+    // The cost of the functions in `view`, if `call` is `std::ranges::to` and makes a container of the type `made` from
+    // it: that reads each element once. Another class can do anything with it.
+    Poly collectingCost(Expr const *call, Expr const *view, QualType made) {
+        auto const *fd = resolveCallee(call);
+        if (!fd || !isInStd(fd) || isa<CXXMethodDecl>(fd) || calleeName(call) != "to" || !Library::isContainer(made))
+            return {};
+        auto [cost, element] = walkCost(view);
+        if (!element.isNull() && Library::isGrowing(made) && Library::isPlainRange(made)) {
+            QualType const target = elementType(made, ctx_);
+            if (library_.isCheapElement(target, false) &&
+                (ctx_.hasSameUnqualifiedType(target, element) ||
+                 (Library::isPlainValue(target) && Library::isPlainValue(element))))
+                covered_.insert(call);
+        }
+        return std::move(cost);
+    }
+
+    // the same for `std::vector<int>(std::from_range, view)`; what else the constructor does is not known
+    Poly fillingCost(CXXConstructExpr const *construct) {
+        if (construct->getNumArgs() < 2 || !Library::isContainer(construct->getType()))
+            return {};
+        auto const *tag = construct->getArg(0)->getType()->getAsCXXRecordDecl();
+        bool const isFromRange = tag && isInStd(tag) && tag->getIdentifier() && tag->getName() == "from_range_t";
+        return isFromRange ? walkCost(construct->getArg(1)).cost : Poly{};
+    }
+
+    // What one call of `arg` costs, which a view keeps, besides a constant. Nothing if it is not something to call.
+    std::optional<Poly> keptCost(Expr const *arg, std::vector<FunctionDecl const *> &called) {
+        if (auto cost = callableCost(arg, called))
+            return cost;
+        auto const *record = arg->getType().getNonReferenceType()->getAsCXXRecordDecl(); // such as `std::ranges::max`
+        return record && record->hasDefinition() && hasMember(record, ctx_.DeclarationNames.getCXXOperatorName(OO_Call))
+                   ? std::optional(objectCost(record, called, arg))
+                   : std::nullopt;
+    }
+
+    // Making a view does not call the functions that it is given. Lists those that are not constant, unless walkCost
+    // counted them: it is not known how often they run. `fd` is what makes the view, or an adaptor, and is called
+    // `name`.
+    void listKept(FunctionDecl const *fd, std::vector<Expr const *> const &args, Name const &name) {
+        auto const *constructor = dyn_cast<CXXConstructorDecl>(fd);
+        bool const isMaker =
+            constructor ? !constructor->isCopyOrMoveConstructor() : fd->getOverloadedOperator() == OO_Call;
+        if (!isMaker || !Library::isInView(fd) || library_.isSystem(evaluator_.currentFunction()))
+            return;
+        std::size_t const objects = args.size() > fd->getNumParams() ? args.size() - fd->getNumParams() : 0;
+        for (auto const *arg : args | std::views::drop(objects)) {
+            if (counted_.contains(arg) || evaluator_.isConstant([&] {
+                    std::vector<FunctionDecl const *> called;
+                    return keptCost(arg, called).value_or(Poly{});
+                }))
+                continue;
+            auto const *function = withoutCopies(arg);
+            evaluator_.leaveOut(std::format("({} in {})",
+                                            isa<LambdaExpr>(function) ? "lambda" : describeCallee(function).text,
+                                            name.text.empty() ? symbols_.nameOfCallee(fd).text : name.text));
+        }
     }
 
     // The cost of `fd` if it is proven that all it does is copying a container of the library, element by element: a
@@ -1069,7 +1260,9 @@ export class CallAnalyzer {
         else
             for (auto const *part : call->children())
                 found += evaluator_.cost(part);
-        Poly const cost = found.withoutConstant() + costOf(arguments(call));
+        auto const args = arguments(call);
+        Poly const functions = args.size() == 1 ? collectingCost(call, args.front(), call->getType()) : Poly{};
+        Poly const cost = found.withoutConstant() + functions + costOf(args);
         bool const hasList = linearRangeCalls.contains(calleeName(call)) && takesRange(call); // of any length
         if (auto const *fd = resolveCallee(call); fd && !hasList && library_.isSystem(fd) && library_.isConstant(fd))
             return cost + Poly::constant(1); // also `count()` of a duration, which is not an algorithm
@@ -1085,7 +1278,10 @@ export class CallAnalyzer {
         Expr const *lhs = pipe->getArg(0);
         auto const *fd = resolveCallee(pipe);
         bool const isAdaptor = !fd || library_.isSystem(fd); // which costs what is on its right
-        return (isAdaptor ? Poly::constant(1) + applyingCost(pipe, fd) : functionCallCost(pipe)) +
+        auto const *right = pipe->getArg(1)->IgnoreParenImpCasts();
+        Poly const functions =
+            fd && isAdaptor && arguments(right).empty() ? collectingCost(right, lhs, pipe->getType()) : Poly{};
+        return functions + (isAdaptor ? Poly::constant(1) + applyingCost(pipe, fd) : functionCallCost(pipe)) +
                pipedCost(lhs, piped) + pipedCost(pipe->getArg(1), lhs);
     }
 
@@ -1310,7 +1506,7 @@ export class CallAnalyzer {
             if (!element && op->getNumParams() == 1)
                 element = op->getParamDecl(0);
         }
-        if (!isCovered(call, piped, callsCode, called)) {
+        if (!covered_.contains(call) && !isCovered(call, piped, callsCode, called)) {
             auto const *fd = resolveCallee(call);
             evaluator_.leaveOut(fd ? qualifiedName(fd, ctx_) : calleeName(call));
         }
@@ -1341,6 +1537,8 @@ export class CallAnalyzer {
     // a call to a function that is not an algorithm: constant, plus what the function costs
     Poly functionCallCost(Expr const *call) {
         Poly c = Poly::constant(1);
+        if (covered_.contains(call))
+            return c;
         FunctionDecl const *fd = resolveCallee(call);
         if (!fd)
             return c + unresolvedCallCost(call);
