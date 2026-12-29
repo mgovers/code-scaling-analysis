@@ -89,6 +89,15 @@ the end of this section.
   operations that depend on the parameters of a template that is not instantiated, and expressions with compile errors.
   The exception are views, `std::ranges::empty` and the like: what these cost depends on the range and on the function
   that they are given, so their bodies are followed. If all in there is constant, so is the call. If not, it is left out.
+- **Functions in a view.** `rows | std::views::transform(f)` does not call `f`: what goes through the view does. Where that
+  is a range-based `for`, `std::ranges::to` or a constructor with `std::from_range`, of a container of the standard library,
+  and the view is written in it, `f` counts once per element. If the cost of `f` depends on a size, that is the size at the
+  start, and the result lists `(f in std::ranges::views::transform, for sizes that change on the way)`: nothing checks that
+  they stay the same. In all other cases, and for all other views, an `f` that is not constant is not counted, and listed as
+  `(f in std::ranges::views::transform)`: if the view is stored, returned, given to an algorithm or behind another view, or
+  if a default argument of `f` is not constant. If nothing in the function goes through the view, three costs of calling `f`
+  are not listed: that of an `f` that is only converted to a function pointer, that of converting the element to the
+  parameter of `f`, and that of an `f` in an adaptor made elsewhere, such as in a global variable.
 - **Defaulted functions that nothing uses.** The compiler only writes the body of a function with `= default` if something
   uses the function. Without a body, its result lists `(code of an unused defaulted function)`, unless the function is
   trivial or deleted. A defaulted comparison is never trivial, also if it only compares numbers.

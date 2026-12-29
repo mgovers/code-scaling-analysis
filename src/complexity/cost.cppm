@@ -13,6 +13,7 @@ module;
 #include "clang/AST/StmtCXX.h"
 #include "clang/Basic/SourceManager.h"
 
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -130,11 +131,12 @@ export class CostAnalyzer final : private CostEvaluator {
         visits_.pop_back();
     }
 
-    bool isDerivedConstant(FunctionDecl const *fd) override {
+    bool isConstant(std::function<Poly()> const &evaluate) override {
         visits_.push_back({currentFunction()}); // what is left out does not belong to the current function
-        auto const &result = summary(fd);
+        Poly const result = evaluate().withoutConstant();
+        Visit const visit = std::move(visits_.back());
         visits_.pop_back();
-        return !result.recursive && result.notCounted.empty() && result.cost.withoutConstant().terms.empty();
+        return !visit.recursive && visit.notCounted.empty() && result.terms.empty();
     }
 
     Poly cost(Stmt const *s) override {
@@ -152,10 +154,11 @@ export class CostAnalyzer final : private CostEvaluator {
         }
         case Stmt::CXXForRangeStmtClass: {
             auto const *f = cast<CXXForRangeStmt>(s);
+            Poly const functions = calls_.walkCost(f->getRangeInit());
             // what the iterators do is not in the code, but it can be more than a constant
             Poly loop = repeated(loops_.describe(f), {f->getBody()}, {f->getCond(), f->getInc(), f->getLoopVarStmt()});
             Poly const hidden = cost(f->getInit()) + cost(f->getBeginStmt()) + cost(f->getEndStmt());
-            return cost(f->getRangeInit()) + loop + hidden.withoutConstant();
+            return cost(f->getRangeInit()) + functions + loop + hidden.withoutConstant();
         }
         case Stmt::WhileStmtClass: {
             auto const *w = cast<WhileStmt>(s);
