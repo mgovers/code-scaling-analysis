@@ -38,8 +38,8 @@
 #   readability-avoid-nested-conditional-operator: a chain that reads as a table
 #
 # Worth it, but not on yet, because of a few findings in the modules from csa.changes to csa.loops and in csa.calls:
-#   llvm-prefer-isa-or-dyn-cast-in-conditionals, misc-const-correctness, readability-inconsistent-ifelse-braces,
-#   readability-qualified-auto, readability-redundant-nested-if, readability-static-accessed-through-instance
+#   llvm-prefer-isa-or-dyn-cast-in-conditionals, readability-inconsistent-ifelse-braces, readability-qualified-auto,
+#   readability-redundant-nested-if, readability-static-accessed-through-instance
 
 Checks: >
   -*,
@@ -62,7 +62,6 @@ Checks: >
   llvm-twine-local,
   llvm-type-switch-case-types,
   misc-*,
-  -misc-const-correctness,
   -misc-no-recursion,
   modernize-*,
   -modernize-use-designated-initializers,
