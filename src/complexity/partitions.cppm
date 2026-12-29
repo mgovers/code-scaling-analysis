@@ -527,13 +527,123 @@ export class Walk {
         auto const *function = owner(variable_);
         if (function && function->isDependentContext()) // most calls are not known yet; the result is incomplete
             return true;
+        Stmt const *all = wholeFunction();
+        return (!loop_ || !changes_->mayChange(place, loop_, all) ||
+                (inner_ && place.isElement && !changes_->mayChange(place, loop_, all, inner_))) &&
+               isKeptInContainer(place) && (!around_ || around_->isKept(place));
+    }
+
+    // the body of the function that the loop is in
+    Stmt const *wholeFunction() const {
+        auto const *function = owner(variable_);
         FunctionDecl const *def = nullptr;
         if (function)
             function->hasBody(def);
-        Stmt const *all = def ? def->getBody() : loop_;
-        return (!loop_ || !changes_->mayChange(place, loop_, all) ||
-                (inner_ && place.isElement && !changes_->mayChange(place, loop_, all, inner_))) &&
-               (!around_ || around_->isKept(place));
+        return def ? def->getBody() : loop_;
+    }
+
+    // The container that the loop goes along, as it is written there, or null. `isMember`: whether the variable is only
+    // a member of each element.
+    struct Walked {
+        Expr const *container = nullptr;
+        bool isMember = false;
+    };
+    Walked walked(ValueDecl const *variable) const {
+        Expr const *e = nullptr;
+        std::optional<std::size_t> position; // of a structured binding
+        if (auto const *range = dyn_cast_or_null<CXXForRangeStmt>(loop_)) {
+            e = range->getRangeInit();
+            if (auto const *binding = dyn_cast<BindingDecl>(variable)) {
+                auto const all = cast<DecompositionDecl>(binding->getDecomposedDecl())->bindings();
+                position = std::ranges::distance(all.begin(), std::ranges::find(all, binding));
+            }
+        } else if (auto const *loop = dyn_cast_or_null<ForStmt>(loop_)) {
+            auto const *init = dyn_cast_or_null<Expr>(loop->getInit());
+            auto const *local = dyn_cast<VarDecl>(variable);
+            if (auto const assigned = init ? operands(init, BO_Assign) : std::nullopt)
+                e = assigned->second;
+            else if (local && !isa<ParmVarDecl>(local))
+                e = initialValue(local);
+        }
+        Walked result;
+        while (e) {
+            e = withoutCopies(e);
+            result.container = e;
+            auto const *op = dyn_cast<CXXOperatorCallExpr>(e);
+            auto const *construct = dyn_cast<CXXConstructExpr>(e);
+            auto const call = standardCall(e);
+            StringRef view;
+            if (auto const *container = iteratedContainer(e))
+                e = container;
+            else if (auto const *cast = dyn_cast<ExplicitCastExpr>(e))
+                e = cast->getSubExpr();
+            else if (construct && construct->getNumArgs() > 0 &&
+                     isOneOf(construct->getConstructor()->getParent(), {"span", "subrange"}))
+                e = construct->getArg(0);
+            else if (op && op->getOperator() == OO_Pipe && isAdaptor(op->getArg(1))) {
+                auto const *ref = dyn_cast<DeclRefExpr>(withoutCopies(op->getArg(1)));
+                view = ref ? ref->getDecl()->getName() : "";
+                e = op->getArg(0);
+            } else if (call && !call->arguments.empty() && isAdaptor(StringRef{call->name})) {
+                view = call->name;
+                e = call->arguments[0];
+            } else if (call && call->name == "zip" && position && *position < call->arguments.size()) {
+                e = call->arguments[*position];
+                position.reset();
+            } else
+                break;
+            if (view == "enumerate")
+                position.reset();
+            result.isMember = result.isMember || view == "elements" || view == "keys" || view == "values";
+        }
+        auto const *record = e ? e->getType().getNonReferenceType()->getAsCXXRecordDecl() : nullptr;
+        // the elements of a map are looked up without their keys
+        result.isMember = (result.isMember || position) && !(record && isOneOf(record, {"map", "unordered_map"}));
+        return result;
+    }
+
+    // Whether the element that the loop is at also keeps what is at `place` if it is reached from the container:
+    // `rows[i]` instead of `row`. Otherwise the same row could move along with the loop.
+    bool isKeptInContainer(Place const &place) const {
+        if (!loop_ || !place.variable || !isVariable(place.variable))
+            return true;
+        auto const [container, isMember] = walked(place.variable);
+        if (!container)
+            return true;
+        auto const placeIn = [&](Walk const &walk) {
+            auto found = walk.placeOf(container);
+            if (!found)
+                return std::optional<Place>{};
+            if (auto const *member = walkedMember(container->getType().getNonReferenceType()->getAsCXXRecordDecl()))
+                found->step(member->getNameAsString());
+            found->step("[]");
+            auto const inElement = place.steps | std::views::drop(place.isCursor ? 1 : 0);
+            std::ranges::copy(inElement, std::back_inserter(found->place.steps));
+            found->place.isContainer = place.isContainer && !isMember;
+            return std::optional(std::move(found->place));
+        };
+        Walk alone{*this}; // for which a name from outside the loop is not another name for something
+        alone.around_ = nullptr;
+        auto const here = placeIn(alone);
+        auto const outside = around_ ? placeIn(*around_) : std::nullopt;
+        return (!here || isKeptInBody(*here)) && (!outside || areElementsKept(*outside));
+    }
+
+    // Whether nothing that is done in the loops, except in the loop `inside`, changes the elements at `place`.
+    bool areElementsKept(Place const &place, Stmt const *inside = nullptr) const {
+        return isKeptInBody(place, inside) && isKeptInContainer(place) &&
+               (!around_ || around_->areElementsKept(place, loop_));
+    }
+
+    // the same for one iteration of this loop, without what gives the loop its elements
+    bool isKeptInBody(Place const &place, Stmt const *inside = nullptr) const {
+        auto const *all = wholeFunction();
+        auto const isKeptIn = [&](Stmt const *s) { return !s || !changes_->mayChange(place, s, all, inside); };
+        if (auto const *range = dyn_cast_or_null<CXXForRangeStmt>(loop_))
+            return isKeptIn(range->getBody());
+        if (auto const *loop = dyn_cast_or_null<ForStmt>(loop_))
+            return isKeptIn(loop->getInc()) && isKeptIn(loop->getBody());
+        return isKeptIn(loop_);
     }
 
     bool declares(ValueDecl const *variable) const { return loop_ && changes_->declares(loop_, variable); }
