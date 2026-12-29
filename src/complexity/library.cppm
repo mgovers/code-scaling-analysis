@@ -511,16 +511,45 @@ export class Library {
     // Whether `fd` makes or reads a view, or asks a range for its begin, end or size: a member of a view or of its
     // iterators, an adaptor from `std::views`, or a function such as `std::ranges::empty`. That is not always constant.
     static bool isOfView(FunctionDecl const *fd) {
-        if (!isInStd(fd))
+        auto const *method = dyn_cast<CXXMethodDecl>(fd);
+        return isInView(fd) ||
+               (isInStd(fd) && accessors.contains(method ? nameOfObject(method->getParent()) : nameOf(fd)));
+    }
+
+    // whether `decl` is in a view of the standard library, or in `std::views`
+    static bool isInView(Decl const *decl) {
+        if (!isInStd(decl))
             return false;
-        for (DeclContext const *dc = fd->getLexicalDeclContext(); dc; dc = dc->getParent()) { // also of a friend
+        for (DeclContext const *dc = decl->getLexicalDeclContext(); dc; dc = dc->getParent()) { // also of a friend
             if (auto const *record = dyn_cast<CXXRecordDecl>(dc); record && isView(record))
                 return true;
             if (auto const *space = dyn_cast<NamespaceDecl>(dc); space && space->getDeclName().getAsString() == "views")
                 return true;
         }
-        auto const *method = dyn_cast<CXXMethodDecl>(fd);
-        return accessors.contains(method ? nameOfObject(method->getParent()) : nameOf(fd));
+        return false;
+    }
+
+    // The function that a view gets to call for its elements, if `fd` makes that view or is an adaptor such as
+    // `std::views::filter`, with `arguments` that start with the object. Null if there is none: all other arguments are
+    // ranges, sizes and values, which can have a call operator as well, such as `m(row, column)` of a matrix.
+    static Expr const *keptFunction(FunctionDecl const *fd, std::vector<Expr const *> const &arguments) {
+        auto const *constructor = dyn_cast<CXXConstructorDecl>(fd);
+        bool const isMaker =
+            constructor ? !constructor->isCopyOrMoveConstructor() : fd->getOverloadedOperator() == OO_Call;
+        std::size_t const first = constructor ? 0 : 1;
+        if (!isMaker || !isInView(fd) || arguments.size() <= first)
+            return nullptr;
+        auto const *maker = constructor ? constructor->getParent()
+                                        : arguments.front()->IgnoreParenImpCasts()->getType()->getAsCXXRecordDecl();
+        std::string name = maker ? nameOfObject(maker) : std::string{};
+        std::erase(name, '_'); // `_TakeWhile`, `__take_while::__fn` or `take_while_view`
+        if (name.ends_with("view"))
+            name.resize(name.size() - 4);
+        if (name == "ziptransform")
+            return arguments[first];
+        return Names{"transform", "filter", "takewhile", "dropwhile", "chunkby", "adjacenttransform"}.contains(name)
+                   ? arguments.back()
+                   : nullptr;
     }
 
     // `std::ranges::min({a, b})` for numbers, with `arguments` that start with the object: the list is written in the
@@ -582,6 +611,9 @@ export class Library {
                (record && ctx_.getSourceManager().isInSystemHeader(record->getLocation()) &&
                 std::ranges::all_of(typeArguments(record), [&](QualType argument) { return isFromLibrary(argument); }));
     }
+
+    // whether `type` is a container of the standard library, whatever it compares and allocates with
+    static bool isContainer(QualType type) { return isOneOf(standardClass(type), containers); }
 
     // whether adding an element to a container of this type is constant, unlike in a tree
     static bool isGrowing(QualType type) { return isOneOf(standardClass(type), growing); }
