@@ -45,6 +45,24 @@ export bool isInStd(Decl const *decl) {
     return false;
 }
 
+// the template arguments that are types, also those in a pack; none for the template itself
+export std::vector<QualType> typeArguments(CXXRecordDecl const *record) {
+    std::vector<QualType> types;
+    auto const *instance = dyn_cast_or_null<ClassTemplateSpecializationDecl>(record);
+    if (!instance)
+        return types;
+    auto collect = [&](this auto &&self, TemplateArgument const &argument) -> void {
+        if (argument.getKind() == TemplateArgument::Type)
+            types.push_back(argument.getAsType());
+        else if (argument.getKind() == TemplateArgument::Pack)
+            for (auto const &element : argument.pack_elements())
+                self(element);
+    };
+    for (auto const &argument : instance->getTemplateArgs().asArray())
+        collect(argument);
+    return types;
+}
+
 namespace {
 
 using Names = std::set<std::string_view>;
@@ -225,9 +243,9 @@ Names const arithmetic{
     "popcount", "countl_zero", "countl_one", "countr_zero", "countr_one", "bit_ceil", "bit_floor", "bit_width",
     "has_single_bit", "rotl", "rotr", "byteswap",
     // on a fixed number of values
-    "min", "max", "minmax", "clamp", "swap", "exchange", "make_pair", "make_tuple", "make_optional", "cmp_equal",
-    "cmp_not_equal", "cmp_less", "cmp_greater", "cmp_less_equal", "cmp_greater_equal", "in_range", "duration_cast",
-    "time_point_cast", "is_eq", "is_neq", "is_lt", "is_lteq", "is_gt", "is_gteq"};
+    "min", "max", "minmax", "clamp", "exchange", "cmp_equal", "cmp_not_equal", "cmp_less", "cmp_greater",
+    "cmp_less_equal", "cmp_greater_equal", "in_range", "duration_cast", "time_point_cast", "is_eq", "is_neq", "is_lt",
+    "is_lteq", "is_gt", "is_gteq"};
 // Of C, besides the arithmetic that the compiler knows. Memory is allocated in one step, whatever its size. `exit` is
 // not here: it destroys what is global, and calls what was registered for that.
 Names const cFunctions{"malloc", "free",  "aligned_alloc", "abort",           "_Exit",
@@ -256,24 +274,6 @@ CXXRecordDecl const *standardClass(QualType type) {
 
 bool isOneOf(CXXRecordDecl const *record, Names const &names) {
     return record && record->getIdentifier() && names.contains(record->getName());
-}
-
-// the template arguments that are types, also those in a pack; none for the template itself
-std::vector<QualType> typeArguments(CXXRecordDecl const *record) {
-    std::vector<QualType> types;
-    auto const *instance = dyn_cast_or_null<ClassTemplateSpecializationDecl>(record);
-    if (!instance)
-        return types;
-    auto collect = [&](this auto &&self, TemplateArgument const &argument) -> void {
-        if (argument.getKind() == TemplateArgument::Type)
-            types.push_back(argument.getAsType());
-        else if (argument.getKind() == TemplateArgument::Pack)
-            for (auto const &element : argument.pack_elements())
-                self(element);
-    };
-    for (auto const &argument : instance->getTemplateArgs().asArray())
-        collect(argument);
-    return types;
 }
 
 bool isPlain(QualType type);
@@ -811,7 +811,7 @@ export class Library {
         return isOneOf(record, {"initializer_list"}) && std::ranges::all_of(typeArguments(record), isPlain);
     }
 
-    // `parameters`: those of `fd`, which can be a call operator
+    // `name`: what to look it up by; `fd` can be the call operator of an object with that name
     bool isConstantFunction(FunctionDecl const *fd, std::string const &name) const {
         if (casts.contains(name))
             return name != "move" || fd->getNumParams() == 1; // the other one is an algorithm
