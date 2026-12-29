@@ -89,6 +89,9 @@ the end of this section.
   operations that depend on the parameters of a template that is not instantiated, and expressions with compile errors.
   The exception are views, `std::ranges::empty` and the like: what these cost depends on the range and on the function
   that they are given, so their bodies are followed. If all in there is constant, so is the call. If not, it is left out.
+- **Defaulted functions that nothing uses.** The compiler only writes the body of a function with `= default` if something
+  uses the function. Without a body, its result lists `(code of an unused defaulted function)`, unless the function is
+  trivial or deleted. A defaulted comparison is never trivial, also if it only compares numbers.
 
 Fill in an unknown with a [hint](#bounds-in-graph-terms), spelled as the result prints it: `--bound
 'unknown(lib::solve)=n^2'`.
@@ -343,6 +346,11 @@ functions = ["grid::solve", "grid::report", "grid::upd*"] # without template arg
 - **Only listed:** other new terms, and all changes in functions that are not chosen.
 - **Ignored:** moved lines, other names for sizes, constant factors, new and removed functions, and terms that are
   gone.
+
+`(code of an unused defaulted function)` is new, and so yellow, if a source file no longer uses a function with `= default`,
+or if another one includes its header without using it: "unused" is about one source file. If that is not worth an alarm, add
+`"(code of an unused defaulted function)" = "<reason>"` under `[harmless]`. A change in what such a function costs does not
+show either way.
 
 The exit status is 0 if nothing is worse, 1 if something is, and 2 if the results cannot be compared, or not
 completely: code that was not analyzed or does not compile, a result that cannot be read or is from another version of

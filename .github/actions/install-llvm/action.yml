@@ -5,21 +5,39 @@
 name: Install LLVM
 description: Install git, the C++ standard library, and LLVM with development files, in a container with Ubuntu 26.04
 
+inputs:
+  sanitizer-runtime:
+    description: "`true` also installs the runtime libraries of the sanitizers"
+    default: "false"
+
 runs:
   using: composite
   steps:
     - shell: bash
       env:
         LLVM_VERSION: "23"
+        SANITIZER_RUNTIME: ${{ inputs.sanitizer-runtime }}
+        # of the key that signs the packages, as https://apt.llvm.org/ gives it
+        KEY_FINGERPRINT: 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
         DEBIAN_FRONTEND: noninteractive
       run: | # zizmor: ignore[github-env] the path only has the version above in it
         apt-get update
-        apt-get install -y --no-install-recommends ca-certificates curl git g++-15
+        apt-get install -y --no-install-recommends ca-certificates curl git g++-15 gpg
         curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/llvm.asc
+        # apt trusts every key in the file, so it must have this one only
+        fingerprints=$(gpg --show-keys --with-colons /etc/apt/keyrings/llvm.asc |
+            awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }')
+        if [ "$fingerprints" != "$KEY_FINGERPRINT" ]; then
+            echo "::error::unexpected signing key for apt.llvm.org: $fingerprints"
+            exit 1
+        fi
         echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/resolute/ llvm-toolchain-resolute-$LLVM_VERSION main" \
             > /etc/apt/sources.list.d/llvm.list
         apt-get update
-        apt-get install -y --no-install-recommends "clang-$LLVM_VERSION" "clang-tidy-$LLVM_VERSION" \
-            "clang-tools-$LLVM_VERSION" "llvm-$LLVM_VERSION-dev" "libclang-$LLVM_VERSION-dev" \
-            "libclang-cpp$LLVM_VERSION-dev"
+        packages=("clang-$LLVM_VERSION" "clang-tidy-$LLVM_VERSION" "clang-tools-$LLVM_VERSION" "llvm-$LLVM_VERSION-dev"
+            "libclang-$LLVM_VERSION-dev" "libclang-cpp$LLVM_VERSION-dev")
+        if [ "$SANITIZER_RUNTIME" = true ]; then
+            packages+=("libclang-rt-$LLVM_VERSION-dev")
+        fi
+        apt-get install -y --no-install-recommends "${packages[@]}"
         echo "/usr/lib/llvm-$LLVM_VERSION/bin" >> "$GITHUB_PATH"

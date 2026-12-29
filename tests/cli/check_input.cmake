@@ -508,8 +508,8 @@ run(0 --hide-diagnostics instance.cpp --)
 expect("${out}" ": Sum::Sum<T>\n")
 expect("${out}" ": Sum<int>::Sum\n")
 
-# A defaulted function runs code of the bases, of which this instance has none. Only checked here that the template is
-# there: its result does not say that the bases can cost something.
+# A defaulted function runs code of the bases, of which this instance has none. So the template is there as well, and its
+# result says that the bases can cost something.
 file(
     WRITE "${WORK_DIR}/defaulted.cpp"
     "template <class... Bases> struct All : Bases... { All &operator=(All const &) = default; };
@@ -517,7 +517,10 @@ void use(All<> &a, All<> const &b) { a = b; }
 "
 )
 run(0 defaulted.cpp --)
-expect("${out}" ": All::operator=\n")
+expect(
+    "${out}"
+    ": All::operator=\n    cost  = 1\n    class = at least constant O(1)\n"
+)
 expect("${out}" ": All<>::operator=\n")
 
 # An instance only stands for the template in its own source file. In another one, the same code can be another function:

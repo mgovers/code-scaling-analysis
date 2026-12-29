@@ -184,6 +184,15 @@ class CompleteInInstances : public RecursiveASTVisitor<CompleteInInstances> {
     bool VisitMSDependentExistsStmt(MSDependentExistsStmt *) { return false; }     // `__if_exists`
 };
 
+// Clang only writes the body of a defaulted function if something uses the function.
+constexpr char const *unusedDefaulted = "(code of an unused defaulted function)";
+
+// Whether `fd` is defaulted, but it is not known what it runs. Whether it is trivial depends on the instance.
+bool lacksDefaultedBody(FunctionDecl const *fd) {
+    bool const isTrivial = fd->isTrivial() && !fd->isDependentContext();
+    return fd->isDefaulted() && !fd->isDeleted() && !isTrivial && !definition(fd);
+}
+
 class Visitor : public RecursiveASTVisitor<Visitor> {
   public:
     Visitor(ASTContext &ctx, CostAnalyzer &an, Options const &opts, std::vector<Result> &results)
@@ -222,6 +231,8 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
         Poly cost = summary.cost.anonymous();
         r.recursive = summary.recursive;
         r.notCounted = summary.notCounted;
+        if (lacksDefaultedBody(fd))
+            r.notCounted.insert(unusedDefaulted);
         for (auto const &[pattern, bound] : opts_.bounds)
             cost = cost.rewrite(pattern, bound);
         r.cost = cost.withoutPlaces();
