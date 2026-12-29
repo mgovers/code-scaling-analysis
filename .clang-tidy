@@ -2,22 +2,44 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
-# How to run it: see "Code style" in CONTRIBUTING.md. Every warning is an error.
+# How to run it: see "Code style" in CONTRIBUTING.md. Every warning is an error. Whole groups of checks are on, so that
+# new ones are too. `cert-*` only has other names for checks in these groups. Of `llvm-*`, only the checks for how LLVM
+# is used are on, not those for the layout of its own code. The groups for other projects are off.
 #
 # Left out:
 #
 # Against the code style or the idioms of this code:
-#   modernize-use-trailing-return-type, readability-braces-around-statements, readability-implicit-bool-conversion,
-#   readability-identifier-length, misc-no-recursion (the analysis is a recursion over the AST)
+#   modernize-use-trailing-return-type, readability-braces-around-statements, readability-identifier-length;
+#   readability-implicit-bool-conversion: `return record && isInStd(record)`, also with its options;
+#   misc-no-recursion: the analysis is a recursion over the AST;
+#   cppcoreguidelines-avoid-const-or-ref-data-members: parts of the analysis refer to each other and to the AST;
+#   cppcoreguidelines-special-member-functions: it asks for a destructor in a class that only forbids copies;
+#   bugprone-derived-method-shadowing-base-method, readability-convert-member-functions-to-static: that is how
+#   RecursiveASTVisitor is used;
+#   readability-avoid-return-with-void-value: `return run(...)` ends a case;
+#   readability-redundant-member-init: without `= {}`, -Wextra warns about each designated initializer that leaves the
+#   member out
 #
 # Noise: nearly all their findings here were false or a matter of taste:
-#   bugprone-unchecked-optional-access (optionals that are checked), clang-analyzer-deadcode.DeadStores (variables that
-#   a lambda changes), bugprone-derived-method-shadowing-base-method (RecursiveASTVisitor),
-#   bugprone-throwing-static-initialization (static sets of names), bugprone-easily-swappable-parameters,
-#   modernize-use-nodiscard, modernize-use-designated-initializers, modernize-raw-string-literal,
-#   performance-enum-size, and the other checks of misc-, readability- and cppcoreguidelines-, of which only those
-#   listed below are on (for example misc-include-cleaner, misc-const-correctness, readability-redundant-member-init and
-#   cppcoreguidelines-special-member-functions)
+#   bugprone-unchecked-optional-access, cppcoreguidelines-pro-bounds-avoid-unchecked-container-access: what is checked
+#   by a caller, by the condition of a loop or by REQUIRE;
+#   cppcoreguidelines-pro-bounds-pointer-arithmetic, cppcoreguidelines-pro-type-const-cast: only where the interface of
+#   Clang or the standard library needs it;
+#   bugprone-throwing-static-initialization: sets of names, and the options of the command line;
+#   readability-magic-numbers and its other name cppcoreguidelines-avoid-magic-numbers: codes of characters, positions
+#   in tests, and `depth < 8`;
+#   readability-function-cognitive-complexity: tests, parsers, and decisions over many kinds of code;
+#   readability-trailing-comma: with that comma, clang-format gives every name in a list its own line;
+#   readability-named-parameter: parameters of callbacks that are not used;
+#   bugprone-easily-swappable-parameters: `isWithin(inner, outer)`, where the names tell them apart;
+#   modernize-use-designated-initializers: `Range{SizeKind::count, e}`, which is clear without names;
+#   modernize-use-nodiscard: every function that returns a member, such as `text()`;
+#   performance-enum-size: nothing keeps enough of these to matter;
+#   readability-avoid-nested-conditional-operator: a chain that reads as a table
+#
+# Worth it, but not on yet, because of a few findings in the modules from csa.changes to csa.loops and in csa.calls:
+#   llvm-prefer-isa-or-dyn-cast-in-conditionals, misc-const-correctness, readability-inconsistent-ifelse-braces,
+#   readability-qualified-auto, readability-redundant-nested-if, readability-static-accessed-through-instance
 
 Checks: >
   -*,
@@ -27,52 +49,48 @@ Checks: >
   -bugprone-throwing-static-initialization,
   -bugprone-unchecked-optional-access,
   clang-analyzer-*,
-  -clang-analyzer-deadcode.DeadStores,
+  concurrency-*,
+  cppcoreguidelines-*,
+  -cppcoreguidelines-init-variables,
+  -cppcoreguidelines-avoid-const-or-ref-data-members,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-type-const-cast,
+  -cppcoreguidelines-special-member-functions,
+  llvm-formatv-string,
+  llvm-twine-local,
+  llvm-type-switch-case-types,
+  misc-*,
+  -misc-override-with-different-visibility,
+  -misc-include-cleaner,
+  -misc-const-correctness,
+  -misc-no-recursion,
   modernize-*,
-  -modernize-raw-string-literal,
   -modernize-use-designated-initializers,
   -modernize-use-nodiscard,
   -modernize-use-trailing-return-type,
   performance-*,
   -performance-enum-size,
-  cppcoreguidelines-avoid-reference-coroutine-parameters,
-  cppcoreguidelines-interfaces-global-init,
-  cppcoreguidelines-misleading-capture-default-by-value,
-  cppcoreguidelines-missing-std-forward,
-  cppcoreguidelines-no-suspend-with-lock,
-  cppcoreguidelines-prefer-member-initializer,
-  cppcoreguidelines-pro-type-member-init,
-  cppcoreguidelines-rvalue-reference-param-not-moved,
-  cppcoreguidelines-slicing,
-  cppcoreguidelines-virtual-class-destructor,
-  misc-misplaced-const,
-  misc-non-copyable-objects,
-  misc-redundant-expression,
-  misc-static-assert,
-  misc-throw-by-value-catch-by-reference,
-  misc-unconventional-assign-operator,
-  misc-uniqueptr-reset-release,
-  misc-unused-alias-decls,
-  misc-unused-parameters,
-  misc-unused-using-decls,
-  readability-container-contains,
-  readability-container-data-pointer,
-  readability-container-size-empty,
-  readability-delete-null-pointer,
-  readability-duplicate-include,
-  readability-else-after-return,
-  readability-make-member-function-const,
-  readability-misplaced-array-index,
-  readability-non-const-parameter,
-  readability-redundant-control-flow,
-  readability-redundant-smartptr-get,
-  readability-redundant-string-cstr,
-  readability-redundant-string-init,
-  readability-simplify-boolean-expr,
-  readability-string-compare,
-  readability-uniqueptr-delete-release,
-  readability-use-anyofallof,
-  readability-use-std-min-max
+  portability-*,
+  readability-*,
+  -readability-redundant-lambda-parameter-list,
+  -readability-isolate-declaration,
+  -readability-avoid-nested-conditional-operator,
+  -readability-avoid-return-with-void-value,
+  -readability-braces-around-statements,
+  -readability-convert-member-functions-to-static,
+  -readability-function-cognitive-complexity,
+  -readability-identifier-length,
+  -readability-implicit-bool-conversion,
+  -readability-inconsistent-ifelse-braces,
+  -readability-magic-numbers,
+  -readability-named-parameter,
+  -readability-qualified-auto,
+  -readability-redundant-member-init,
+  -readability-redundant-nested-if,
+  -readability-static-accessed-through-instance,
+  -readability-trailing-comma
 
 WarningsAsErrors: "*"
 
@@ -80,5 +98,11 @@ WarningsAsErrors: "*"
 HeaderFilterRegex: ""
 
 CheckOptions:
+  # the options of the command line, which LLVM keeps in variables
+  cppcoreguidelines-avoid-non-const-global-variables.AllowInternalLinkage: true
+  # it does not see what a module exports
+  misc-include-cleaner.MissingIncludes: false
+  # structs
+  misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
   # `!(a && b)` is as clear as the form that De Morgan gives
   readability-simplify-boolean-expr.SimplifyDeMorgan: false
