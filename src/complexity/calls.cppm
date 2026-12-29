@@ -501,7 +501,7 @@ export class CallAnalyzer {
     // The cost of the functions in the view that `loop` goes through, see walkCost.
     Poly walkCost(CXXForRangeStmt const *loop) {
         Expr const *view = loop->getRangeInit();
-        auto [cost, element] = walkCost(view);
+        auto [cost, element] = walkCost(view, loop->getBody());
         // If a function in the view uses the variable of a loop around this one, that is taken for a loop over a part.
         Expr const *base = view;
         while (auto const next = asTransformation(base))
@@ -549,8 +549,10 @@ export class CallAnalyzer {
     std::map<VarDecl const *, Expr const *> fixedValues_;                  // see csa::fixedValue
     std::map<QualType, std::set<FunctionDecl const *>, TypeOrder> makers_; // see makersIn
     std::map<Symbol, bool> changes_;                                       // see isChanged
-    std::set<Expr const *> counted_; // functions that were given to a view, and are counted where that is walked
-    std::set<Expr const *> covered_; // calls that go through a view, and only do what is counted already
+    // functions that were given to a view and are counted where that is walked, by the function that this is in: the
+    // instances of a template share the expression
+    std::set<std::pair<FunctionDecl const *, Expr const *>> counted_;
+    std::set<Expr const *> covered_;         // calls that go through a view, and only do what is counted already
     Expr const *returnedVariable_ = nullptr; // a local variable in a `return` that the caller gets without a copy
 
     static std::vector<Expr const *> arguments(Expr const *call) {
@@ -748,8 +750,10 @@ export class CallAnalyzer {
     // Only for `std::views::transform`, written where the view is walked. Behind any other adaptor it is not known how
     // often an element is read: `join` does that again for each step in it. Functions that are not counted here are
     // listed where the view is made, see listKept.
-    Walk walkCost(Expr const *view) {
+    // `body`: what runs between reading the elements, if anything.
+    Walk walkCost(Expr const *view, Stmt const *body = nullptr) {
         std::vector<Transformation> transformations;
+        std::vector<Expr const *> kept;
         for (auto next = asTransformation(view); next; next = asTransformation(next->range))
             transformations.push_back(*next);
         Walk walk;
@@ -776,11 +780,17 @@ export class CallAnalyzer {
                 walk.element = {};
                 continue;
             }
-            counted_.insert(function);
+            // a default argument runs for each element too
+            if ((op && op->getNumParams() != 1) ||
+                !std::ranges::all_of(called, [](auto const *fd) { return fd->getNumParams() == 1; })) {
+                walk.element = {};
+                continue;
+            }
+            kept.push_back(function);
             Range range = describeRange(on);
             range.fixedCount = fixedCount(on, ctx_);
-            Loop const loop = loops_.describeAlgorithm(adaptor, range, Poly::constant(1),
-                                                       op && op->getNumParams() == 1 ? op->getParamDecl(0) : nullptr);
+            Loop const loop =
+                loops_.describeAlgorithm(adaptor, range, Poly::constant(1), op ? op->getParamDecl(0) : nullptr);
             if (op) {
                 auto const scope = loops_.enter(loop);
                 each += evaluator_.cost(op->getBody());
@@ -788,7 +798,51 @@ export class CallAnalyzer {
             walk.cost += repeat(loop.iterations, loop.id, loop.partitionOf, each.withoutConstant());
             walk.element = resultFor(walk.element, called);
         }
+        if (!walk.cost.terms.empty() && mayChangeOnTheWay(transformations, body))
+            walk.element = {}; // the functions are counted for the sizes at the start, and listed
+        else
+            for (auto const *function : kept)
+                counted_.emplace(evaluator_.currentFunction(), function);
         return walk;
+    }
+
+    // Whether what the functions in a view cost can change while something goes through it: `body`, or one of them,
+    // does something with a variable that they or the view use, other than reading it. Other names for the same object
+    // are not followed, as in csa::mayChange.
+    bool mayChangeOnTheWay(std::vector<Transformation> const &transformations, Stmt const *body) {
+        std::set<ValueDecl const *> used; // null for the current object
+        auto collect = [&](this auto &&self, Stmt const *s, FunctionDecl const *inside) -> void {
+            if (!s)
+                return;
+            if (isa<CXXThisExpr>(s))
+                used.insert(nullptr);
+            if (auto const *ref = dyn_cast<DeclRefExpr>(s); ref && isa<VarDecl, BindingDecl>(ref->getDecl()))
+                if (auto const *around = owner(ref->getDecl()); !inside || !around || !isWithin(around, inside))
+                    used.insert(ref->getDecl());
+            for (auto const *child : s->children())
+                self(child, inside);
+        };
+        Expr const *base = transformations.back().range->IgnoreImplicit()->IgnoreParenImpCasts();
+        if (auto const element = elementType(base->getType(), ctx_); element.isNull() || !element->isArithmeticType()) {
+            if (base->isGLValue() && !isSelection(base)) // what a function returns can have any other name
+                return true;
+            collect(base, nullptr);
+        }
+        std::vector<Stmt const *> code{body};
+        for (auto const &made : transformations)
+            if (auto const *lambda = dyn_cast<LambdaExpr>(withoutCopies(made.function))) {
+                auto const *op = calledOperator(lambda);
+                collect(op->getBody(), op);
+                code.push_back(op->getBody());
+            }
+        auto const *function = definition(evaluator_.currentFunction());
+        return std::ranges::any_of(used, [&](ValueDecl const *variable) {
+            // everything in it, and not only how many elements it has
+            Symbol const content{SizeKind::plain, {variable ? variable->getNameAsString() + "[...]" : "(*this)"}};
+            return std::ranges::any_of(code, [&](Stmt const *part) {
+                return part && mayChange(content, variable, part, function ? function->getBody() : nullptr);
+            });
+        });
     }
 
     // What the functions `called` return for an `element`. Null if that is not one type, or if passing the element can
@@ -852,6 +906,9 @@ export class CallAnalyzer {
                    : std::nullopt;
     }
 
+    // a default argument runs in each call, and is not in the cost of the function
+    static bool hasDefaults(FunctionDecl const *fd) { return fd->getMinRequiredArguments() < fd->getNumParams(); }
+
     // Making a view does not call the functions that it is given. Lists those that are not constant, unless walkCost
     // counted them: it is not known how often they run. `fd` is what makes the view, or an adaptor, and is called
     // `name`.
@@ -863,15 +920,18 @@ export class CallAnalyzer {
             return;
         std::size_t const objects = args.size() > fd->getNumParams() ? args.size() - fd->getNumParams() : 0;
         for (auto const *arg : args | std::views::drop(objects)) {
-            if (counted_.contains(arg) || evaluator_.isConstant([&] {
-                    std::vector<FunctionDecl const *> called;
+            std::vector<FunctionDecl const *> called;
+            if (counted_.contains({evaluator_.currentFunction(), arg}) || (evaluator_.isConstant([&] {
                     return keptCost(arg, called).value_or(Poly{});
-                }))
+                }) && std::ranges::none_of(called, hasDefaults)))
                 continue;
-            auto const *function = withoutCopies(arg);
-            evaluator_.leaveOut(std::format("({} in {})",
-                                            isa<LambdaExpr>(function) ? "lambda" : describeCallee(function).text,
-                                            name.text.empty() ? symbols_.nameOfCallee(fd).text : name.text));
+            auto const *function = withoutCopies(arg)->IgnoreParenCasts();
+            auto const *record = isa<InitListExpr, CXXConstructExpr>(function) ? recordOf(arg->getType()) : nullptr;
+            std::string const what = isa<LambdaExpr>(function) ? "lambda"
+                                     : record                  ? symbols_.nameOfCallee(record).text // `Adder{1}`
+                                                               : describeCallee(function).text;
+            evaluator_.leaveOut(
+                std::format("({} in {})", what, name.text.empty() ? symbols_.nameOfCallee(fd).text : name.text));
         }
     }
 

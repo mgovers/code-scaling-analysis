@@ -37,6 +37,23 @@
 // CHECK: ex::grows_on_the_way O(count(numbers)*count(w) + count(numbers | views::transform(...))) incomplete
 // making a `Sum` adds up the row
 // CHECK: ex::converts_rows O(count(rows | views::transform(...))) incomplete
+// a default argument adds up `table` for each element, also if the view is only kept
+// CHECK: ex::walks_with_default O(count(numbers | views::transform(...))) incomplete
+// CHECK: ex::returns_with_default O(1) incomplete
+//
+// What the function reads can get larger on the way: a later row, or what it refers to, in the loop or in the function
+// itself. The sizes are those at the start.
+// CHECK: ex::replaces_next_row O(count(big)*count(rows | views::transform(...)) + max(rows)*total(rows)) incomplete
+// CHECK: ex::grows_what_is_read O(count(numbers)*count(w) + count(numbers | views::transform(...))) incomplete
+// CHECK: ex::grows_in_function O(count(numbers)*count(w) + count(numbers | views::transform(...))) incomplete
+// control: reading the same things, and changing something else
+// CHECK: ex::only_reads O(count(rows)*count(w) + count(rows | views::transform(...)) + total(rows)) complete
+// Gap: other names for the same rows are not followed. All rows but the first one can be as large as `big`.
+// XFAIL: ex::replaces_other_name O(count(big)^2*count(rows) + max(rows)*total(rows) + count(rows | v::transform(...)))
+//
+// Two instances of a template share the function, but only one of them goes through the view.
+// CHECK: ex::makes<std::vector<int>> O(count(rows)*unknown(ex::sum)) incomplete
+// CHECK: ex::makes<ex::Unread> O(1) incomplete
 //
 // Gap: the view is taken for a part that belongs to `factor`, because the function in it uses that. It is walked as a
 // whole for each. As long as that is so, the result must at least be incomplete.
@@ -44,6 +61,7 @@
 // CHECK: ex::uses_outer_variable O(count(w)*total(rows) + total(rows | views::transform(...))) incomplete
 
 #include <algorithm>
+#include <cstddef>
 #include <list>
 #include <ranges>
 #include <vector>
@@ -181,6 +199,70 @@ struct Sum {
 Row converts_rows(Rows const &rows) {
     return rows | std::views::transform([](Sum const &all) { return all.value; }) | std::ranges::to<std::vector>();
 }
+Row const table;
+int walks_with_default(Row const &numbers) {
+    int result = 0;
+    for (int const x :
+         numbers | std::views::transform([](int number, int start = sum(table)) { return start + number; })) {
+        result += x;
+    }
+    return result;
+}
+auto returns_with_default(Row const &numbers) {
+    return numbers | std::views::transform([](int number, int start = sum(table)) { return start + number; });
+}
+int replaces_next_row(Rows &rows, Row const &big) {
+    std::size_t next = 0;
+    int result = 0;
+    for (int const x : rows | std::views::transform([](Row const &row) { return square(row); })) {
+        result += x;
+        if (++next < rows.size()) {
+            rows[next] = big;
+        }
+    }
+    return result;
+}
+int replaces_other_name(Rows &rows, Row const &big) {
+    namespace v = std::views;
+    auto &same = rows;
+    std::size_t next = 0;
+    int result = 0;
+    for (int const x : rows | v::transform([](Row const &row) { return square(row); })) {
+        result += x;
+        if (++next < rows.size()) {
+            same[next] = big;
+        }
+    }
+    return result;
+}
+int grows_what_is_read(Row const &numbers, Row &w) {
+    int result = 0;
+    for (int const x : numbers | std::views::transform([&w](int number) { return number + sum(w); })) {
+        result += x;
+        w.push_back(x);
+    }
+    return result;
+}
+Row grows_in_function(Row const &numbers, Row &w) {
+    return numbers | std::views::transform([&w](int number) {
+               w.push_back(number);
+               return sum(w);
+           }) |
+           std::ranges::to<std::vector>();
+}
+Row only_reads(Rows &rows, Row &w) {
+    Row result;
+    for (int const x : rows | std::views::transform([&w](Row const &row) { return sum(row) + sum(w); })) {
+        result.push_back(x + rows[0][0] + w[0]);
+    }
+    return result;
+}
+struct Unread {
+    template <std::ranges::range Range> Unread(std::from_range_t /*tag*/, Range && /*range*/) {}
+};
+template <class T> T makes(Rows const &rows) { return T(std::from_range, rows | std::views::transform(sum)); }
+Row makes_row(Rows const &rows) { return makes<Row>(rows); }
+Unread makes_unread(Rows const &rows) { return makes<Unread>(rows); }
 int uses_outer_variable(Rows const &rows, Row const &w) {
     int result = 0;
     for (int const factor : w) {
