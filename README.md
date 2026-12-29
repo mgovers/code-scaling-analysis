@@ -80,7 +80,9 @@ the end of this section.
 - **`iter@N`** is a loop without a size that can be derived. What a loop compares its variable with is taken as its size
   only if every iteration moves the variable towards it, from a start that is not beyond it: a loop that counts up
   (`i < n`, `n > i`, `num_iter++ == max_iter`), or an iterator that goes to the end of its container. Loops that count
-  down, multiply or divide their variable, follow a list, or repeat a search have no size yet.
+  down, multiply or divide their variable, follow a list, or repeat a search have no size yet. Neither has one to a
+  number that is computed from the variable of an enclosing loop (`j < f(i)`), unless the most that it can be is known,
+  as for `j < i`.
 - **Library functions that are left out.** The bodies of functions in system headers, such as the standard library, are
   not analyzed. Some algorithms are modelled, and a list in `src/complexity/library.cppm` has the functions that are
   known to be constant. Any other one, such as resizing a vector, is left out of the cost, and listed separately. So are
@@ -138,8 +140,8 @@ checked. These are choices:
 And these are known gaps, which do not show in the result:
 
 - An overrider in another source file is not seen if there is one in this file.
-- A loop does not notice that a function that it calls makes a container or a bound larger, or changes the step to zero
-  (`i += step`, or `i += block.size()` after reading an empty block).
+- A loop does not notice that a function that it calls makes a container, a bound or a row larger, or changes the step to
+  zero (`i += step`, or `i += block.size()` after reading an empty block).
 - In a template that is not instantiated, a loop may not notice that its body changes the counter, such as through a call,
   and a start in braces (`for (T i{-first}; ...)`) is taken as zero.
 - Names leave out casts and `this->`, so two objects can get the same name, in loops and in copies. Examples are a
@@ -183,21 +185,36 @@ example, `m.count(key)` counts as an algorithm that goes through all elements.
 Nested loops over a sparse representation are linear, not quadratic: summed over the rows, every element is visited
 once. The analysis decodes this from the code:
 
-- a loop whose bound or range uses an enclosing loop variable (`for (k = indptr[g]; k < indptr[g + 1]; ++k)` inside a
-  loop over `g`, or `for (x : group)` inside `for (group : groups)`) walks a partition, and costs `total(...)` over the
-  enclosing loop instead of a product;
+- a loop over a part that is stored in another element for every iteration of an enclosing loop (`for (k = indptr[g]; k <
+  indptr[g + 1]; ++k)` inside a loop over `g`, or `for (x : group)` inside `for (group : groups)`) walks a partition, and
+  costs `total(...)` over the enclosing loop instead of a product;
 - a second loop over the same partition inside the first costs `max(...)` per part: `total(X)*max(X)` (nnz times the
   longest row), the usual sparse bound.
 
-When the partition cannot be derived, e.g. because the row is looked up through an indirection (`starts[cols[r]]`), the
-analysis stays conservative and multiplies. Hint the structure from the command line instead of editing the code:
+That is only so if both of these are proven:
+
+- **The enclosing loop never comes back to a part.** It only counts up, or only down, with a step in every iteration, and
+  the index is its counter, plus or minus something that stays the same. Or it goes through a container of the standard
+  library, an array, or a class with the iterators of one.
+- **The part is stored, not computed.** It is an element of a container or array that the loop does not visibly write, a
+  member of one, what is between two of them, or what a function returns that does nothing else than select it.
+
+`total(a[...])` is then the sum of all parts: of the lengths of the rows from `a[i]` to `a[i + 1]`, but of the numbers in
+`a` themselves for a loop from 0 to `a[i]`. If `a` has the ends of rows, that is much more.
+
+Anything else is multiplied by the most that it can be. For the triangle `for (j = 0; j < i; ++j)` that is the bound of
+the loop over `i`, so the result is quadratic. An element that is looked up through an indirection (`starts[cols[r]]`)
+keeps its name, which stands for the largest one. Without a known limit, the loop is `iter@N`.
+
+If a partition cannot be derived, hint the structure from the command line instead of editing the code:
 
 ```bash
 csa-complexity --partitioned=row_indptr_ --partitioned=starts file.cpp -- <compiler flags>
 ```
 
 Every loop whose bound or range text (as printed in the results, e.g. `starts[...]`) contains the substring is then
-treated as walking a partition. See `tests/cases/partitioned`, `hinted` and `unhinted`.
+treated as walking a partition. See `tests/cases/partitioned`, `proven_partitions`, `triangular_loops`, `hinted` and
+`unhinted`.
 
 ### Bounds in graph terms
 

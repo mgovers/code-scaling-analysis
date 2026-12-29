@@ -103,6 +103,7 @@ The modules in `src/complexity/` depend on each other in one direction only. Eac
 | `csa.changes` | whether a variable can change before it is used |
 | `csa.ranges` | what an expression ranges over |
 | `csa.counters` | what a loop counts up to, if that is proven |
+| `csa.partitions` | whether each iteration has a part of its own, if that is proven |
 | `csa.loops` | how often loops run, and partitions |
 | `csa.library` | which functions without analyzed code are constant, and what a lookup in a map or set runs |
 | `csa.calls` | which function is called, and what a call costs |

@@ -18,6 +18,7 @@ module;
 #include <cstddef>
 #include <format>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -31,30 +32,11 @@ import csa.symbols;
 import csa.changes;
 import csa.ranges;
 import csa.counters;
+import csa.partitions;
 
 using namespace clang;
 
 namespace csa {
-
-namespace {
-
-bool references(Stmt const *e, ValueDecl const *variable, ValueDecl const **via) {
-    if (!e || !variable)
-        return false;
-    if (auto const *ref = dyn_cast<DeclRefExpr>(e)) {
-        if (ref->getDecl() == variable)
-            return true;
-        if (auto const *binding = dyn_cast<BindingDecl>(ref->getDecl());
-            binding && binding->getDecomposedDecl() == variable) {
-            if (via)
-                *via = binding;
-            return true;
-        }
-    }
-    return std::ranges::any_of(e->children(), [&](Stmt const *child) { return references(child, variable, via); });
-}
-
-} // namespace
 
 // stands for the loop around the call of a function, in the cost of that function (see LoopNest::closeOverCaller)
 constexpr LoopId callerLoop{0};
@@ -68,12 +50,18 @@ export struct Loop {
     std::optional<LoopId> partitionOf = {}; // set if this loop walks a partition of that enclosing loop
     Stmt const *body = nullptr;             // what uses `variable`, if it is an element
     bool passesOnce = true;                 // whether each element is passed (about) once, unlike in a sort
+    Visits visits = Visits::unknown;        // what `variable` is in each iteration
+    std::optional<Poly> most = {};          // the size of `variable`, if it is a number and that is known
+    bool isLeastKnown = false;              // whether `most` is also the most of what is below zero
+    bool isApart = true;                    // if this loop walks a partition: whether `variable` is never the same
+    std::shared_ptr<Changed const> changed = nullptr; // what the loop changes, if it has a body
 };
 
-// The loops around the statement being analyzed. A loop whose bound depends on an enclosing loop variable walks a
-// partition of some sequence (e.g. the rows of a sparse matrix): over all iterations of the enclosing loop it visits
-// each element once, which is linear in the total, not a product. Its size is a `part` that is open over the enclosing
-// loop, which csa::repeat turns into a total when that loop is left.
+// The loops around the statement being analyzed. A loop whose bound is proven to be stored in another element for each
+// iteration of an enclosing loop (see csa.partitions) walks a partition of some sequence (e.g. the rows of a sparse
+// matrix): over all iterations of the enclosing loop it visits each element once, which is linear in the total, not a
+// product. Its size is a `part` that is open over the enclosing loop, which csa::repeat turns into a total when that
+// loop is left. Any other bound that depends on an enclosing loop variable is multiplied, with the most that it can be.
 export class LoopNest {
   public:
     // `partitioned`: see Options::partitioned
@@ -97,6 +85,22 @@ export class LoopNest {
             loop.range = symbols_.name(count->container);
             loop.body = f->getBody();
         }
+        if (auto const *counter = dyn_cast_or_null<VarDecl>(loop.variable)) {
+            auto const course = courseOf(counter, parts, count, ctx_);
+            QualType const type = counter->getType().getNonReferenceType();
+            bool const isPlace = (count && count->container) || type->isPointerType() || type->isRecordType();
+            if (course.isOnce && !isPlace)
+                loop.visits = Visits::numbers;
+            else if (course.isOnce && visitsOf(type) == Visits::elements)
+                loop.visits = Visits::places;
+            if (course.most) {
+                loop.most = mostOf(course.most, course.from);
+                loop.isLeastKnown = course.isLeastKnown;
+            }
+            loop.isApart = isPlace || (loop.partitionOf &&
+                                       (isHinted(symbols_.name(count->bound)) || areEnds(*count, *loop.partitionOf)));
+            loop.changed = std::make_shared<Changed const>(parts.repeated(), symbols_);
+        }
         return loop;
     }
 
@@ -112,7 +116,16 @@ export class LoopNest {
         Name name = symbols_.name(range.what);
         if (!isa<DecompositionDecl>(f->getLoopVariable()))
             symbols_.setElementOf(f->getLoopVariable(), name);
-        return {idOf(f), std::move(size.value), f->getLoopVariable(), std::move(name), size.partitionOf, f->getBody()};
+        Visits const visits = visitsOf(f->getRangeInit()->getType());
+        return {.id = idOf(f),
+                .iterations = std::move(size.value),
+                .variable = f->getLoopVariable(),
+                .range = std::move(name),
+                .partitionOf = size.partitionOf,
+                .body = f->getBody(),
+                .visits = visits,
+                .isApart = visits == Visits::elements,
+                .changed = std::make_shared<Changed const>(std::vector<Stmt const *>{f->getBody()}, symbols_)};
     }
 
     Loop describe(WhileStmt const *w) {
@@ -134,7 +147,17 @@ export class LoopNest {
         auto const *lambda = element ? dyn_cast<FunctionDecl>(element->getDeclContext()) : nullptr;
         Stmt const *body = lambda ? lambda->getBody() : nullptr;
         bool const passesOnce = callsPerElement.terms == Poly::constant(1).terms;
-        return {idOf(call), size.value * callsPerElement, element, std::move(name), size.partitionOf, body, passesOnce};
+        Visits const visits = visitsOf(range.what->getType());
+        return {.id = idOf(call),
+                .iterations = size.value * callsPerElement,
+                .variable = element,
+                .range = std::move(name),
+                .partitionOf = size.partitionOf,
+                .body = body,
+                .passesOnce = passesOnce,
+                .visits = visits,
+                .isApart = visits == Visits::elements,
+                .changed = body ? std::make_shared<Changed const>(std::vector{body}, symbols_) : nullptr};
     }
 
     // an algorithm over a range that is not known
@@ -176,14 +199,15 @@ export class LoopNest {
     Scope enterFunction(FunctionDecl const *function) { return {*this, function}; }
 
     struct Size {
-        Poly value;
+        Poly value = {};
         std::optional<LoopId> partitionOf = {}; // the enclosing loop that a part belongs to, if it is one
+        bool isKnown = true;                    // or else `value` means nothing
     };
 
-    // when something that depends on the variable of an enclosing loop is taken for the part that belongs to it
+    // where to look for a part that belongs to an iteration of an enclosing loop
     enum class PartRule {
-        element,   // if it is (in) an element of the range that the loop walks: every element is a part of its own
-        mentioned, // if the variable occurs in it at all, as in `indptr[row + 1]`
+        element,   // only what is (in) an element of the range that the loop walks
+        mentioned, // anything in which the variable occurs, as in `indptr[row + 1]`. This is for the bounds of loops
     };
 
     // the iteration count of a loop without a known size
@@ -194,7 +218,8 @@ export class LoopNest {
     }
 
     // The size of `range` inside the current nest. This is the one place that decides whether that is a part of
-    // something, for loops, algorithms and arguments alike.
+    // something, for loops, algorithms and arguments alike. It is always known for PartRule::element and for a
+    // container.
     Size sizeOf(Range const &range, PartRule rule) {
         if (auto const strings = concatenated(range.what)) {
             Combined all;
@@ -210,21 +235,28 @@ export class LoopNest {
         else
             outer = elementOfEnclosing(range.what, &via);
         Name name = symbols_.name(range.what);
+        auto const mentioned = outer;
         if (outer && enclosing_[*outer].body) // an element that is changed is no longer the one of the range
             if (auto const *root = rootVariable(range.what);
                 root && (via ? root == via : root == enclosing_[*outer].variable) &&
                 mayChange(Symbol{range.kind, name}, root, enclosing_[*outer].body))
                 outer.reset();
+        if (outer && !isHinted(name)) {
+            Walk const walk = walkOf(*outer);
+            if (!(range.isPointee ? walk.isAtElement(range.what) : walk.isElement(range.what)))
+                outer.reset();
+        }
         if (range.fixedCount) // it is still a part: what is in its elements adds up to the total
             return {Poly::constant(*range.fixedCount), outer ? std::optional(enclosing_[*outer].id) : std::nullopt};
         if (outer)
             return {Poly::symbol(part(*outer, partName(range.what, *outer, via))), enclosing_[*outer].id};
-        if (rule == PartRule::mentioned)
-            for (auto const &hint : partitioned_)
-                if (name.text.contains(hint)) { // which loop the parts belong to is not known: assume the nearest one
-                    Symbol const size = closeOverCaller({SizeKind::part, std::move(name), callerLoop});
-                    return {Poly::symbol(size), size.openOver()};
-                }
+        if (rule == PartRule::mentioned &&
+            isHinted(name)) { // which loop the parts belong to is not known: assume the nearest
+            Symbol const size = closeOverCaller({SizeKind::part, std::move(name), callerLoop});
+            return {Poly::symbol(size), size.openOver()};
+        }
+        if (mentioned && rule == PartRule::mentioned && range.kind == SizeKind::plain)
+            return sizeOfComputed(range.what, *mentioned, std::move(name));
         return {Poly::symbol(Symbol{range.kind, std::move(name)})};
     }
 
@@ -268,6 +300,62 @@ export class LoopNest {
     // the same loop has the same id each time it is analyzed (a lambda body can be analyzed more than once)
     LoopId idOf(Stmt const *loop) {
         return ids_.try_emplace(loop, LoopId{static_cast<int>(ids_.size()) + 1}).first->second;
+    }
+
+    bool isHinted(Name const &name) const {
+        return std::ranges::any_of(partitioned_, [&](auto const &hint) { return name.text.contains(hint); });
+    }
+
+    // what csa.partitions has to know about an enclosing loop
+    Walk walkOf(std::size_t loop) const {
+        Loop const &walked = enclosing_[loop];
+        std::shared_ptr<Walk const> around;
+        if (walked.partitionOf && !walked.isApart)
+            for (std::size_t i = loop; i-- > 0 && !around;)
+                if (enclosing_[i].id == *walked.partitionOf)
+                    around = std::make_shared<Walk const>(walkOf(i));
+        return {walked.variable, walked.visits, walked.changed, std::move(around), symbols_};
+    }
+
+    // whether the loop that counts to `count` goes from one end of a part to the other, in the enclosing loop `outer`
+    bool areEnds(Count const &count, LoopId outer) const {
+        auto const loop = std::ranges::find(enclosing_, outer, &Loop::id);
+        return loop != enclosing_.end() && count.starts.size() == 1 &&
+               walkOf(static_cast<std::size_t>(loop - enclosing_.begin())).areEnds(count.starts.front(), count.bound);
+    }
+
+    // The size of the number `e`, for what starts at one of `from` and can become as large as that. A stored number is
+    // then not a part: a row ends at a much larger number than it has elements.
+    std::optional<Poly> mostOf(Expr const *e, std::vector<Expr const *> const &from = {}) {
+        bool isKnown = true;
+        auto const sizeOfNumber = [&](Range const &range) {
+            Size size = sizeOf(range, PartRule::mentioned);
+            isKnown = isKnown && size.isKnown;
+            return size.partitionOf && range.kind == SizeKind::plain
+                       ? Poly::symbol(Symbol{SizeKind::plain, symbols_.name(range.what)})
+                       : std::move(size.value);
+        };
+        Poly result = sizeOfDistance(from, e, ctx_, sizeOfNumber, signs_);
+        return isKnown ? std::optional(std::move(result)) : std::nullopt;
+    }
+
+    // The most that a number can be that depends on the variable of the enclosing loop `outer`, but is not a part. An
+    // element of a container has a name, which stands for the largest one.
+    Size sizeOfComputed(Expr const *e, std::size_t outer, Name name) {
+        Loop const &loop = enclosing_[outer];
+        auto const *ref = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts());
+        if (ref && ref->getDecl() == loop.variable && loop.visits != Visits::elements)
+            // it is negated if what matters is how far it is below zero
+            return loop.most && (loop.isLeastKnown || !signs_.isNegated(loop.variable)) ? Size{*loop.most}
+                                                                                        : Size{.isKnown = false};
+        if (auto const call = standardCall(e); call && call->name == "min" && call->arguments.size() == 2)
+            for (auto const *argument : call->arguments)
+                if (!mentionsEnclosing(argument, nullptr))
+                    if (auto most = mostOf(argument))
+                        return {*std::move(most)};
+        if (walkOf(outer).isStored(e))
+            return {Poly::symbol(Symbol{SizeKind::plain, std::move(name)})};
+        return {.isKnown = false};
     }
 
     // the innermost enclosing loop whose variable occurs in `e`, if any. A structured binding (`auto [a, b] : range`)
@@ -328,6 +416,8 @@ export class LoopNest {
         if (!count)
             return {idOf(loop), placeholder(loop)};
         Size size = sizeOf(*count);
+        if (!size.isKnown)
+            return {.id = idOf(loop), .iterations = placeholder(loop)};
         return {.id = idOf(loop), .iterations = std::move(size.value), .partitionOf = size.partitionOf};
     }
 
@@ -335,13 +425,21 @@ export class LoopNest {
     Size sizeOf(Count const &count) {
         if (count.container)
             return sizeOf(Range{SizeKind::count, count.container}, PartRule::mentioned);
+        if (auto const outer = mentionsEnclosing(count.bound, nullptr);
+            outer && count.firstPlace &&
+            walkOf(*outer).isPartBetween(count.firstPlace, count.bound)) // `data + row[i]` to `data + row[i + 1]`
+            return {Poly::symbol(part(*outer, symbols_.name(count.bound))), enclosing_[*outer].id};
         Combined all;
-        Poly value = sizeOfDistance(
-            count.starts, count.bound, ctx_,
-            [&](Range const &range) { return all.add(sizeOf(range, PartRule::mentioned)); }, signs_);
+        bool isKnown = true;
+        auto const sizeOfPart = [&](Range const &range) {
+            Size size = sizeOf(range, PartRule::mentioned);
+            isKnown = isKnown && size.isKnown;
+            return all.add(std::move(size));
+        };
+        Poly value = sizeOfDistance(count.starts, count.bound, ctx_, sizeOfPart, signs_);
         bool const isSum = std::ranges::all_of(
             value.terms, [](auto const &term) { return term.first.size() == 1 && term.first.begin()->second == 1; });
-        return {std::move(value), isSum ? all.partitionOf() : std::nullopt};
+        return {std::move(value), isSum ? all.partitionOf() : std::nullopt, isKnown};
     }
 };
 

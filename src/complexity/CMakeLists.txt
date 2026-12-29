@@ -20,6 +20,7 @@ target_sources(
                 changes.cppm
                 ranges.cppm
                 counters.cppm
+                partitions.cppm
                 loops.cppm
                 library.cppm
                 calls.cppm

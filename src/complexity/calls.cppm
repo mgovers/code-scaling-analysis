@@ -1238,7 +1238,8 @@ export class CallAnalyzer {
 
     // The size of the container that `object` is or points to, which is called `name`: in a loop, the largest of those.
     Poly sizeOfContainer(Expr const *object, Name const &name) {
-        Poly const size = loops_.sizeOf({SizeKind::count, object}, LoopNest::PartRule::element).value;
+        Range const range{.kind = SizeKind::count, .what = object, .isPointee = !isContainer(object->getType())};
+        Poly const size = loops_.sizeOf(range, LoopNest::PartRule::element).value;
         Symbol const &symbol = size.terms.begin()->first.begin()->first;
         return symbol.name() == symbols_.name(object) ? Poly::symbol(symbol.withName(name)) : size;
     }

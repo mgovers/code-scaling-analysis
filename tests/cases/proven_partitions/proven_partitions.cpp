@@ -1,0 +1,308 @@
+// SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The parts that a loop walks only add up to the total if it never comes back to one, and if each is stored, instead of
+// computed from the counter. If not, every iteration can walk the largest part.
+//
+// The counter is set back, or stays where it is, so a row can be walked again. How often is not known.
+//
+// CHECK: ex::set_back O(iter@N*ptr[...]) incomplete
+// CHECK: ex::one_back O(iter@N*ptr[...]) incomplete
+// CHECK: ex::stays O(iter@N*ptr[...]) incomplete
+//
+// The same row for several counters, or for several elements of `order`
+//
+// CHECK: ex::every_row_twice O(n*ptr[...]) complete
+// CHECK: ex::short_index O(n*ptr[...]) complete
+// CHECK: ex::in_order O(count(order)*ptr[...]) complete
+//
+// Every i starts again at the first rows of `b`: together at most all of `a` times the longest row of `b`
+//
+// CHECK: ex::first_rows O(b[...]*total(a[...]) + n) complete
+//
+// The loop makes every row n long itself
+//
+// CHECK: ex::written O(a[...]*n) complete
+//
+// Ranges that are computed: the first i elements, windows of `size` elements, and n times the same
+//
+// CHECK: ex::prefixes O(count(prefix(...))*n) complete
+// CHECK: ex::windows O(count(v | views::slide(...))*count(window)) complete
+// CHECK: ex::same_again O(count(row)*count(views::repeat(...)))
+// from every element to the end, of which only the first one is the whole of `v`
+// CHECK: ex::suffixes O(count(place)*count(v)) complete
+// a class with a `[]` that computes, and a member that all elements share
+// CHECK: ex::computed O(iter@N*n) incomplete
+// CHECK: ex::shared O(count(item.shared)*count(items)) complete
+//
+// controls: rows that are each walked once. Counting down does not change that.
+//
+// CHECK: ex::rows_down O(iter@N + total(ptr[...]))
+// CHECK: ex::rows_from O(n + total(ptr[...])) complete
+// CHECK: ex::rows_by_index O(count(rows) + total(rows[...])) complete
+// CHECK: ex::rows_in_items O(count(items) + total(items[...].own)) complete
+// CHECK: ex::slices O(n + total(data.subspan(...))) complete
+// CHECK: ex::by_accessor O(m.n + total(m.end(...))) complete
+// CHECK: ex::by_other_name O(m.n + total(starts[...])) complete
+// CHECK: ex::by_iterator O(count(m) + total(it->second)) complete
+// CHECK: ex::between_pointers O(n + total(data + ptr[...])) complete
+// CHECK: ex::by_pointer O(last + total(p->own)) complete
+// CHECK: ex::own_container O(count(own) + total(own)) complete
+// CHECK: ex::by_number O(count(views::iota(...)) + total(ptr[...])) complete
+// rows of rows: `outer[i]` to `outer[i + 1]` are other numbers for every i
+// CHECK: ex::two_levels O(n + total(inner[...]) + total(outer[...])) complete
+// CHECK: ex::three_indices O(count(planes) + total(planes[...]) + total(planes[...][...])) complete
+
+#include <algorithm>
+#include <cstddef>
+#include <map>
+#include <ranges>
+#include <span>
+#include <vector>
+
+namespace ex {
+using Row = std::vector<int>;
+using Rows = std::vector<Row>;
+
+void set_back(int const *ptr, bool const *again, int n) {
+    for (int row = 0; row < n; ++row) {
+        for (int k = ptr[row]; k < ptr[row + 1]; ++k) {
+        }
+        if (again[row]) {
+            row = 0;
+        }
+    }
+}
+void one_back(int const *ptr, bool const *again, int n) {
+    for (int row = 0; row < n; ++row) {
+        for (int k = ptr[row]; k < ptr[row + 1]; ++k) {
+        }
+        if (again[row]) {
+            --row;
+        }
+    }
+}
+void stays(int const *ptr, bool const *again, int n) {
+    for (int row = 0; row < n;) {
+        for (int k = ptr[row]; k < ptr[row + 1]; ++k) {
+        }
+        if (!again[row]) {
+            ++row;
+        }
+    }
+}
+
+void every_row_twice(int const *ptr, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int k = ptr[i / 2]; k < ptr[i / 2 + 1]; ++k) {
+        }
+    }
+}
+void short_index(int const *ptr, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int k = 0; k < ptr[static_cast<unsigned char>(i)]; ++k) {
+        }
+    }
+}
+void in_order(int const *ptr, std::vector<int> const &order) {
+    for (int row : order) {
+        for (int k = ptr[row]; k < ptr[row + 1]; ++k) {
+        }
+    }
+}
+void first_rows(int const *a, int const *b, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < a[i]; ++j) {
+            for (int k = 0; k < b[j]; ++k) {
+            }
+        }
+    }
+}
+void written(int *a, int n) {
+    for (int i = 0; i < n; ++i) {
+        a[i] = n;
+        for (int j = 0; j < a[i]; ++j) {
+        }
+    }
+}
+
+std::span<int const> prefix(Row const &v, int i) { return {v.data(), v.data() + i}; }
+int prefixes(Row const &v, int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        for (int x : prefix(v, i)) {
+            sum += x;
+        }
+    }
+    return sum;
+}
+int windows(std::span<int const> v, int size) {
+    int sum = 0;
+    for (auto window : v | std::views::slide(size)) {
+        for (int x : window) {
+            sum += x;
+        }
+    }
+    return sum;
+}
+int same_again(Row const &v, int n) {
+    int sum = 0;
+    for (auto const &row : std::views::repeat(v, n)) {
+        for (int x : row) {
+            sum += x;
+        }
+    }
+    return sum;
+}
+int suffixes(Row const &v, Row::const_iterator first) {
+    int found = 0;
+    for (auto place = first; place != v.end(); ++place) {
+        found += std::find(place, v.end(), 3) != v.end() ? 1 : 0;
+    }
+    return found;
+}
+struct Counting {
+    int operator[](int i) const { return i; }
+};
+void computed(Counting const &lengths, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < lengths[i]; ++j) {
+        }
+    }
+}
+struct Item {
+    static Row shared;
+    Row own;
+};
+int shared(std::vector<Item> const &items) {
+    int sum = 0;
+    for (auto const &item : items) {
+        for (int x : item.shared) {
+            sum += x;
+        }
+    }
+    return sum;
+}
+
+void rows_down(int const *ptr, int n) {
+    for (int row = n - 1; row >= 0; --row) {
+        for (int k = ptr[row]; k < ptr[row + 1]; ++k) {
+        }
+    }
+}
+void rows_from(int const *ptr, int first, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int k = ptr[first + i]; k < ptr[first + i + 1]; ++k) {
+        }
+    }
+}
+void rows_by_index(Rows const &rows) {
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        for (std::size_t j = 0; j < rows[i].size(); ++j) {
+        }
+    }
+}
+int rows_in_items(std::vector<Item> const &items) {
+    int sum = 0;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        for (int x : items[i].own) {
+            sum += x;
+        }
+    }
+    return sum;
+}
+int slices(std::span<int const> data, int const *ptr, int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        for (int x : data.subspan(ptr[i], ptr[i + 1] - ptr[i])) {
+            sum += x;
+        }
+    }
+    return sum;
+}
+struct Matrix {
+    int n;
+    Row starts;
+    int end(int row) const { return starts[row + 1]; }
+};
+void by_accessor(Matrix const &m) {
+    for (int row = 0; row < m.n; ++row) {
+        for (int k = m.starts[row]; k < m.end(row); ++k) {
+        }
+    }
+}
+void by_other_name(Matrix const &m) {
+    for (int row = 0; row < m.n; ++row) {
+        auto const &starts = m.starts;
+        for (int k = starts[row]; k < starts[row + 1]; ++k) {
+        }
+    }
+}
+int by_iterator(std::map<int, Row> const &m) {
+    int sum = 0;
+    for (auto it = m.begin(); it != m.end(); ++it) {
+        for (int x : it->second) {
+            sum += x;
+        }
+    }
+    return sum;
+}
+int between_pointers(int const *data, int const *ptr, int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        for (int const *p = data + ptr[i]; p != data + ptr[i + 1]; ++p) {
+            sum += *p;
+        }
+    }
+    return sum;
+}
+int by_pointer(Item const *first, Item const *last) {
+    int sum = 0;
+    for (auto const *p = first; p != last; ++p) {
+        for (int x : p->own) {
+            sum += x;
+        }
+    }
+    return sum;
+}
+struct Own {
+    Rows rows;
+    auto begin() const { return rows.begin(); }
+    auto end() const { return rows.end(); }
+};
+int own_container(Own const &own) {
+    int sum = 0;
+    for (auto const &row : own) {
+        for (int x : row) {
+            sum += x;
+        }
+    }
+    return sum;
+}
+void by_number(int const *ptr, int n) {
+    for (int row : std::views::iota(0, n)) {
+        for (int k = ptr[row]; k < ptr[row + 1]; ++k) {
+        }
+    }
+}
+void two_levels(int const *outer, int const *inner, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int j = outer[i]; j < outer[i + 1]; ++j) {
+            for (int k = inner[j]; k < inner[j + 1]; ++k) {
+            }
+        }
+    }
+}
+int three_indices(std::vector<Rows> const &planes) {
+    int sum = 0;
+    for (std::size_t i = 0; i < planes.size(); ++i) {
+        for (std::size_t j = 0; j < planes[i].size(); ++j) {
+            for (std::size_t k = 0; k < planes[i][j].size(); ++k) {
+                sum += planes[i][j][k];
+            }
+        }
+    }
+    return sum;
+}
+} // namespace ex

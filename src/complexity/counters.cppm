@@ -18,6 +18,7 @@ module;
 #include <cstdint>
 #include <initializer_list>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <string>
 #include <utility>
@@ -39,6 +40,8 @@ export struct Count {
     Expr const *bound;
     std::vector<Expr const *> starts = {}; // what the counter can start at; without any, it is like a parameter
     Expr const *container = nullptr;       // if the counter is an iterator that goes to the end of this one
+    Expr const *firstPlace = nullptr;      // where the counter starts, if it is a pointer and that is known
+    bool isKeptWithin = false;             // whether the counter is at most `bound`, or one more, in all of the body
 };
 
 // the parts of a loop
@@ -107,8 +110,10 @@ bool isAssignment(Operation const &op) {
     return op.rhs && (op.kind == OO_Equal || CXXOperatorCallExpr::isAssignmentOp(op.kind));
 }
 
-// Every way in which a statement uses a variable: how it counts up, what else is assigned to it, and whether that is
-// all that happens to it.
+enum class Direction { up, down };
+
+// Every way in which a statement uses a variable: how it counts in one direction, what else is assigned to it, and
+// whether that is all that happens to it.
 class Moves {
   public:
     struct Step {
@@ -116,8 +121,8 @@ class Moves {
         Expr const *size; // or null for one
     };
 
-    Moves(VarDecl const *variable, ASTContext const &ctx, int depth = 0)
-        : variable_(variable), ctx_(ctx), depth_(depth) {}
+    Moves(VarDecl const *variable, ASTContext const &ctx, Direction direction = Direction::up, int depth = 0)
+        : variable_(variable), ctx_(ctx), direction_(direction), depth_(depth) {}
 
     void add(Stmt const *s) {
         s = withoutWrappers(s);
@@ -159,17 +164,19 @@ class Moves {
   private:
     VarDecl const *variable_;
     ASTContext const &ctx_;
+    Direction direction_;
     int depth_; // of the functions that it is passed to
     std::vector<Stmt const *> parents_;
     bool isKnown_ = true;
     std::vector<Step> steps_;
     std::vector<Expr const *> assigned_;
 
-    // `++i`, `i += 2`, `i = i + 2` and `i = n`
+    // `++i`, `i += 2`, `i = i + 2` and `i = n`, or the same with a minus if it counts down
     bool addChange(Expr const *e, Operation const &op) {
-        if (isIncrement(op)) {
+        bool const isUp = direction_ == Direction::up;
+        if (op.kind == (isUp ? OO_PlusPlus : OO_MinusMinus)) {
             steps_.push_back({e, nullptr});
-        } else if (op.kind == OO_PlusEqual) {
+        } else if (op.kind == (isUp ? OO_PlusEqual : OO_MinusEqual)) {
             steps_.push_back({e, op.rhs});
             add(op.rhs);
         } else if (op.kind == OO_Equal) {
@@ -185,14 +192,15 @@ class Moves {
         return true;
     }
 
-    // `2` in `i + 2` and `2 + i`
+    // `2` in `i + 2` and `2 + i`, or in `i - 2`
     Expr const *addedTo(Expr const *e) const {
         auto const *sum = dyn_cast<BinaryOperator>(e->IgnoreParenImpCasts());
-        if (!sum || sum->getOpcode() != BO_Add)
+        bool const isUp = direction_ == Direction::up;
+        if (!sum || sum->getOpcode() != (isUp ? BO_Add : BO_Sub))
             return nullptr;
         if (variableOf(sum->getLHS()->IgnoreParenImpCasts()) == variable_)
             return sum->getRHS();
-        return variableOf(sum->getRHS()->IgnoreParenImpCasts()) == variable_ ? sum->getLHS() : nullptr;
+        return isUp && variableOf(sum->getRHS()->IgnoreParenImpCasts()) == variable_ ? sum->getLHS() : nullptr;
     }
 
     // Whether what is around `e`, which refers to the variable, only reads it. What is not recognized may change it.
@@ -252,7 +260,7 @@ class Moves {
                 continue;
             if (i - first >= def->getNumParams())
                 return false;
-            Moves inside{def->getParamDecl(i - first), ctx_, depth_ + 1};
+            Moves inside{def->getParamDecl(i - first), ctx_, direction_, depth_ + 1};
             inside.add(def->getBody());
             return inside.isKnown() && inside.steps().empty() && inside.assigned().empty();
         }
@@ -260,8 +268,10 @@ class Moves {
     }
 };
 
-// what a loop changes other than its counter, as far as it is written in the loop itself
-class Changed {
+} // namespace
+
+// what a loop changes, as far as it is written in the loop itself
+export class Changed {
   public:
     Changed(std::vector<Stmt const *> const &parts, Symbols const &symbols) : symbols_(symbols) {
         for (auto const *part : parts)
@@ -274,13 +284,18 @@ class Changed {
             return false;
         if (auto const *ref = dyn_cast<DeclRefExpr>(e); ref && declared_.contains(ref->getDecl()))
             return true;
-        if (isa<DeclRefExpr, MemberExpr, CXXDependentScopeMemberExpr, ArraySubscriptExpr, CXXOperatorCallExpr>(e) ||
-            (isa<UnaryOperator>(e) && cast<UnaryOperator>(e)->getOpcode() == UO_Deref)) {
-            std::string const text = symbols_.print(e);
-            if (changed_.contains(text) || (!orLess && decreased_.contains(text)))
-                return true;
-        }
+        if (writes(e, orLess))
+            return true;
         return std::ranges::any_of(e->children(), [&](Stmt const *child) { return contains(child, orLess); });
+    }
+
+    // whether something is assigned to `e` itself, or added to it
+    bool writes(Stmt const *e, bool orLess) const {
+        if (!isa<DeclRefExpr, MemberExpr, CXXDependentScopeMemberExpr, ArraySubscriptExpr, CXXOperatorCallExpr>(e) &&
+            !(isa<UnaryOperator>(e) && cast<UnaryOperator>(e)->getOpcode() == UO_Deref))
+            return false;
+        std::string const text = symbols_.print(e);
+        return changed_.contains(text) || (!orLess && decreased_.contains(text));
     }
 
     // Whether elements are added to `container`, or something is assigned to it. Which one it is was decided before the
@@ -322,6 +337,8 @@ class Changed {
             add(child);
     }
 };
+
+namespace {
 
 // Whether adding an element to this container makes its iterators invalid. Then a loop to an iterator from before
 // cannot add any. The end of a list, on the other hand, stays the end.
@@ -596,6 +613,11 @@ bool goUp(std::vector<Moves::Step> const &steps, Changed const &changed, ASTCont
     });
 }
 
+bool contains(Stmt const *s, Stmt const *part) {
+    return s &&
+           (s == part || std::ranges::any_of(s->children(), [&](Stmt const *child) { return contains(child, part); }));
+}
+
 bool isOne(Moves::Step const &step, ASTContext const &ctx) {
     return !step.size || constantValue(step.size->IgnoreParenImpCasts(), ctx) == 1;
 }
@@ -638,7 +660,10 @@ export bool addsTo(Expr const *container, Stmt const *body, Symbols const &symbo
 // the same thing in every iteration, is not one.
 export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symbols, ASTContext const &ctx) {
     std::optional<Changed> changed;
-    for (auto [op, lhs, rhs] : comparisons(loop)) {
+    std::vector<Comparison> inCondition;
+    addComparisons(loop.cond, false, inCondition);
+    for (auto const &[index, comparison] : std::views::enumerate(comparisons(loop))) { // those of the condition first
+        auto [op, lhs, rhs] = comparison;
         for (int side = 0; side < 2; ++side, std::swap(lhs, rhs), op = BinaryOperator::reverseComparisonOp(op)) {
             if (op != BO_LT && op != BO_LE && op != BO_NE)
                 continue;
@@ -664,6 +689,11 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
             // it has to hit the bound exactly
             if (op == BO_NE && (moves.steps().size() != 1 || !isOne(moves.steps().front(), ctx)))
                 continue;
+            bool const isKeptWithin =
+                std::cmp_less(index, inCondition.size()) &&
+                std::ranges::all_of(moves.steps(), [&](Moves::Step const &step) {
+                    return contains(loop.inc, step.where) || (contains(loop.cond, step.where) && isOne(step, ctx));
+                });
             QualType const type = counter->getType().getNonReferenceType();
             // an iterator can only get to another one of the same container
             if (auto const *container = type->isIntegerType() ? nullptr : iteratedContainer(rhs)) {
@@ -675,8 +705,13 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
             }
             if (type->isPointerType()) {
                 if (rhs->isValueDependent() ||
-                    !rhs->isNullPointerConstant(const_cast<ASTContext &>(ctx), Expr::NPC_ValueDependentIsNotNull))
-                    return Count{.counter = counter, .bound = rhs};
+                    !rhs->isNullPointerConstant(const_cast<ASTContext &>(ctx), Expr::NPC_ValueDependentIsNotNull)) {
+                    auto const starts = startsOf(counter, loop, all, ctx);
+                    return Count{.counter = counter,
+                                 .bound = rhs,
+                                 .firstPlace = starts && starts->size() == 1 ? starts->front() : nullptr,
+                                 .isKeptWithin = isKeptWithin};
+                }
                 continue;
             }
             if (!type->isDependentType() && !type->isIntegerType())
@@ -693,10 +728,46 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
                 if (!bound || isBeyond || (op == BO_NE && starts->empty() && *bound < 1))
                     continue;
             }
-            return Count{.counter = counter, .bound = rhs, .starts = *std::move(starts)};
+            return Count{.counter = counter, .bound = rhs, .starts = *std::move(starts), .isKeptWithin = isKeptWithin};
         }
     }
     return std::nullopt;
+}
+
+// What is known about the values of a variable in the body of a loop.
+export struct Course {
+    bool isOnce = false;              // whether every iteration has another one
+    Expr const *most = nullptr;       // what it is at most, or one more; null if that is not known
+    std::vector<Expr const *> from{}; // what it is at least, as in Count::starts
+    bool isLeastKnown = false;        // whether `from` says that
+};
+
+// The course of `counter`, which `loop` declares. `count`: what the loop counts up to, if that is known.
+export Course courseOf(VarDecl const *counter, LoopParts const &loop, std::optional<Count> const &count,
+                       ASTContext const &ctx) {
+    FunctionDecl const *def = nullptr;
+    if (counter->getType()->isReferenceType() || !isOwn(counter) || !owner(counter)->hasBody(def))
+        return {};
+    if (count && count->counter == counter)
+        return {.isOnce = true,
+                .most = count->isKeptWithin ? count->bound : nullptr,
+                .from = count->starts,
+                .isLeastKnown = true};
+    for (auto const direction : {Direction::up, Direction::down}) {
+        Moves moves{counter, ctx, direction};
+        for (auto const *part : loop.repeated())
+            moves.add(part);
+        Moves all{counter, ctx, direction}; // see findCount
+        all.add(def->getBody());
+        // without a bound, a step of an unknown size can be zero
+        bool const isOneWay = !moves.steps().empty() && std::ranges::all_of(moves.steps(), [&](auto const &step) {
+            return !step.size || constantValue(step.size->IgnoreParenImpCasts(), ctx).value_or(0) > 0;
+        });
+        if (isOneWay && moves.isKnown() && moves.assigned().empty() && all.isKnown() &&
+            Progress{moves.steps()}.isMade(loop))
+            return {.isOnce = true, .most = direction == Direction::down ? initialValue(counter) : nullptr};
+    }
+    return {};
 }
 
 } // namespace csa
