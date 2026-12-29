@@ -73,14 +73,14 @@ class CheckTidy(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "--no-verify", "-m", "change")
 
-    def check(self, base="HEAD^1"):
+    def check(self, base="HEAD^1", directory="."):
         """The files that run-clang-tidy is asked to check, as it selects them with its patterns."""
         calls = self.fake.with_suffix(".calls")
         calls.unlink(missing_ok=True)
         environment = {**os.environ, "PATH": f"{self.fake.parent}{os.pathsep}{os.environ['PATH']}"}
         command = [sys.executable, str(SCRIPT), "--base", base]
         status = subprocess.run(
-            command, check=False, cwd=self.root, env=environment, stdout=subprocess.DEVNULL
+            command, check=False, cwd=self.root / directory, env=environment, stdout=subprocess.DEVNULL
         ).returncode
         if not calls.exists():
             self.assertEqual(status, 0)
@@ -137,7 +137,7 @@ class CheckTidy(unittest.TestCase):
 
     def test_uncommitted(self):
         self.change(XCALLS)
-        self.assertEqual(self.check("HEAD"), [XCALLS])
+        self.assertEqual(self.check("HEAD", directory="src"), [XCALLS])
 
     def test_partitions(self):
         self.write(LOOPS, TEXTS[LOOPS] + "import :part;\n")
