@@ -530,6 +530,29 @@ export class Library {
         return false;
     }
 
+    // The function that a view gets to call for its elements, if `fd` makes that view or is an adaptor such as
+    // `std::views::filter`, with `arguments` that start with the object. Null if there is none: all other arguments are
+    // ranges, sizes and values, which can have a call operator as well, such as `m(row, column)` of a matrix.
+    static Expr const *keptFunction(FunctionDecl const *fd, std::vector<Expr const *> const &arguments) {
+        auto const *constructor = dyn_cast<CXXConstructorDecl>(fd);
+        bool const isMaker =
+            constructor ? !constructor->isCopyOrMoveConstructor() : fd->getOverloadedOperator() == OO_Call;
+        std::size_t const first = constructor ? 0 : 1;
+        if (!isMaker || !isInView(fd) || arguments.size() <= first)
+            return nullptr;
+        auto const *maker = constructor ? constructor->getParent()
+                                        : arguments.front()->IgnoreParenImpCasts()->getType()->getAsCXXRecordDecl();
+        std::string name = maker ? nameOfObject(maker) : std::string{};
+        std::erase(name, '_'); // `_TakeWhile`, `__take_while::__fn` or `take_while_view`
+        if (name.ends_with("view"))
+            name.resize(name.size() - 4);
+        if (name == "ziptransform")
+            return arguments[first];
+        return Names{"transform", "filter", "takewhile", "dropwhile", "chunkby", "adjacenttransform"}.contains(name)
+                   ? arguments.back()
+                   : nullptr;
+    }
+
     // `std::ranges::min({a, b})` for numbers, with `arguments` that start with the object: the list is written in the
     // call. One in a variable can have any length.
     static bool isMinimumOfWritten(FunctionDecl const *fd, std::vector<Expr const *> const &arguments) {

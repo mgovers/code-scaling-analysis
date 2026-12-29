@@ -579,7 +579,8 @@ export class CallAnalyzer {
     // functions that were given to a view and are counted where that is walked, by the function that this is in: the
     // instances of a template share the expression
     std::set<std::pair<FunctionDecl const *, Expr const *>> counted_;
-    Expr const *returnedVariable_ = nullptr; // a local variable in a `return` that the caller gets without a copy
+    std::set<FunctionDecl const *> inDefaults_; // whose default arguments are being evaluated, see defaultsCost
+    Expr const *returnedVariable_ = nullptr;    // a local variable in a `return` that the caller gets without a copy
 
     static std::vector<Expr const *> arguments(Expr const *call) {
         if (auto const *ce = dyn_cast<CallExpr>(call))
@@ -794,12 +795,18 @@ export class CallAnalyzer {
     // what the default arguments of `called` cost: they run in each call, and are not in the cost of the function
     Poly defaultsCost(std::vector<FunctionDecl const *> const &called) {
         Poly result;
-        for (auto const *fd : called)
+        for (auto const *fd : called) {
+            if (!inDefaults_.insert(fd).second) { // a default argument of `fd` gives `fd` to a view
+                result += unknownCall(fd);
+                continue;
+            }
             for (auto const *parameter : fd->parameters())
                 if (parameter->hasUninstantiatedDefaultArg())
                     result += unknownCall(fd);
                 else if (parameter->hasDefaultArg())
                     result += evaluator_.cost(parameter->getDefaultArg());
+            inDefaults_.erase(fd);
+        }
         return result;
     }
 
@@ -821,21 +828,15 @@ export class CallAnalyzer {
         return record ? symbols_.nameOfCallee(record).text : describeCallee(function).text; // `Adder{1}`
     }
 
-    // Making a view does not call the functions that it is given. Lists those that are not constant, unless walkCost
-    // counted them: it is not known how often they run. `fd` is what makes the view, or an adaptor, and is called
-    // `name`.
+    // Making a view does not call the function that it is given. Lists that if it is not constant, unless walkCost
+    // counted it: it is not known how often it runs. `fd` is what makes the view, or an adaptor, and is called `name`.
     void listKept(FunctionDecl const *fd, std::vector<Expr const *> const &args, Name const &name) {
-        auto const *constructor = dyn_cast<CXXConstructorDecl>(fd);
-        bool const isMaker =
-            constructor ? !constructor->isCopyOrMoveConstructor() : fd->getOverloadedOperator() == OO_Call;
-        if (!isMaker || !Library::isInView(fd) || library_.isSystem(evaluator_.currentFunction()))
+        if (library_.isSystem(evaluator_.currentFunction()))
             return;
-        std::size_t const objects = args.size() > fd->getNumParams() ? args.size() - fd->getNumParams() : 0;
-        for (auto const *arg : args | std::views::drop(objects)) {
-            if (!counted_.contains({evaluator_.currentFunction(), arg}) && !isConstantFunction(arg))
-                evaluator_.leaveOut(std::format("({} in {})", describeKept(arg),
-                                                name.text.empty() ? symbols_.nameOfCallee(fd).text : name.text));
-        }
+        auto const *function = Library::keptFunction(fd, args);
+        if (function && !counted_.contains({evaluator_.currentFunction(), function}) && !isConstantFunction(function))
+            evaluator_.leaveOut(std::format("({} in {})", describeKept(function),
+                                            name.text.empty() ? symbols_.nameOfCallee(fd).text : name.text));
     }
 
     // The cost of `fd` if it is proven that all it does is copying a container of the library, element by element: a
@@ -1050,7 +1051,15 @@ export class CallAnalyzer {
             called.push_back(fd);
             result += passingCost(fd) + hiddenCallCost(fd);
         };
-        for (auto const *member : record->lookup(ctx_.DeclarationNames.getCXXOperatorName(OO_Call))) {
+        auto const callOperator = ctx_.DeclarationNames.getCXXOperatorName(OO_Call);
+        if (record->lookup(callOperator).empty())
+            for (auto const &base : record->bases())
+                if (auto const *parent = base.getType()->getAsCXXRecordDecl();
+                    parent && parent->hasDefinition() && hasMember(parent->getDefinition(), callOperator)) {
+                    found = true;
+                    result += objectCost(parent->getDefinition(), called, at);
+                }
+        for (auto const *member : record->lookup(callOperator)) {
             auto const *function = member->getUnderlyingDecl(); // also those from a `using`
             if (auto const *pattern = dyn_cast<FunctionTemplateDecl>(function))
                 for (auto const *instance : pattern->specializations())
@@ -1058,7 +1067,7 @@ export class CallAnalyzer {
             else if (auto const *fd = dyn_cast<FunctionDecl>(function))
                 addFunction(fd);
         }
-        // it is inherited, or a template that is not instantiated here
+        // it can be a template that is not instantiated here
         return found ? result : unknownCall(symbols_.nameOfCallee(record), at);
     }
 

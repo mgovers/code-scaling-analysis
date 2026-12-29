@@ -40,6 +40,15 @@
 // controls: a constant function, and one with a constant default argument
 // CHECK: ex::returns_cheap O(1) complete
 // CHECK: ex::walks_with_constant_default O(count(numbers | views::transform(...))) complete
+// and ranges with a call operator, which the view does not call
+// CHECK: ex::multiplies O(count(views::zip(...))) complete
+// CHECK: ex::copies_elements O(count(views::transform(...))) complete
+// and a call operator that is inherited
+// CHECK: ex::walks_with_inherited O(count(numbers | views::transform(...))) complete
+//
+// a default argument that gives the same function to a view: what that costs is not known
+// CHECK: ex::returns_with_itself O(1) incomplete
+// CHECK: ex::collects_with_itself O(count(numbers | views::transform(...))) incomplete
 //
 // Two instances of a template share the function, but only one of them goes through the view.
 // CHECK: ex::makes<std::vector<int>> O(count(rows)*unknown(ex::sum)) incomplete
@@ -193,6 +202,56 @@ int walks_with_constant_default(Row const &numbers) {
         result += x;
     }
     return result;
+}
+struct Sparse {
+    std::vector<double> values;
+    Row places;
+    double operator()(int place) const {
+        for (std::size_t i = 0; i < places.size(); ++i) {
+            if (places[i] == place) {
+                return values[i];
+            }
+        }
+        return 0;
+    }
+    auto begin() const { return values.begin(); }
+    auto end() const { return values.end(); }
+};
+double multiplies(Sparse const &a, Sparse const &b) {
+    double result = 0;
+    for (auto const [x, y] : std::views::zip(a, b)) {
+        result += x * y;
+    }
+    return result;
+}
+double copies_elements(Sparse const &a) {
+    double result = 0;
+    for (double const x : std::views::transform(a, [](double value) { return value; })) {
+        result += x;
+    }
+    return result;
+}
+struct Next {
+    int operator()(int number) const { return number + 1; }
+};
+struct Inheriting : Next {};
+int walks_with_inherited(Row const &numbers) {
+    int result = 0;
+    for (int const x : numbers | std::views::transform(Inheriting{})) {
+        result += x;
+    }
+    return result;
+}
+struct Itself {
+    int operator()(Row const &row) const { return row[0]; }
+    int operator()(int number,
+                   Row const &all = Rows{} | std::views::transform(Itself{}) | std::ranges::to<std::vector>()) const {
+        return number + all[0];
+    }
+};
+auto returns_with_itself(Row const &numbers) { return numbers | std::views::transform(Itself{}); }
+Row collects_with_itself(Row const &numbers) {
+    return numbers | std::views::transform(Itself{}) | std::ranges::to<std::vector>();
 }
 struct Unread {
     template <std::ranges::range Range> Unread(std::from_range_t /*tag*/, Range && /*range*/) {}
