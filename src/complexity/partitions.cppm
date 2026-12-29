@@ -220,9 +220,10 @@ export class Walk {
         if (!type->isDependentType() && !type->isIntegerType()) {
             auto const end = pointerSum(last);
             auto const start = pointerSum(first);
-            if (!end || !areSame(start ? start->first : first, end->first) || partOf(end->second) == Part::none)
+            if (!end || !areSame(start ? start->first : first, end->first))
                 return Part::none;
-            return start && areEnds(start->second, end->second) && isUnchanged(end->first) ? Part::apart : Part::size;
+            Part const part = start ? partBetween(start->second, end->second) : partOf(end->second);
+            return part == Part::apart && !(start && isUnchanged(end->first)) ? Part::size : part;
         }
         if (partOf(last) == Part::none)
             return Part::none;

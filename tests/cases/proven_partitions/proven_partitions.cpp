@@ -50,6 +50,16 @@
 // CHECK: ex::written_for_call O(count(items)*item.degree) complete
 // CHECK: ex::exchanged O(count(row)*count(rows)) complete
 //
+// CHECK: ex::written_by_view O(count(a | views::reverse)*n + count(views::iota(...))*n) complete
+//
+// Gap: written by another name
+//
+// XFAIL: ex::written_by_other_name O(m->ptr[...]*n) complete
+//
+// A row that starts before the pointer can have any length.
+//
+// CHECK: ex::before_pointer O(count(span(...))*n) complete
+//
 // Different numbers can be the same key. Only the name says what a function of another class or comparison does.
 //
 // CHECK: ex::by_key O(count(rows.at(...))*n + log(count(rows))*n) complete
@@ -68,6 +78,7 @@
 //
 // The function can go on to other rows from the one that it gets the address of.
 //
+// CHECK: ex::rows_by_address O(count(&row)*count(rows)) incomplete
 // CHECK: ex::by_moved_address O(count(*sum_of_other::row)*count(rows)) complete
 //
 // A constant that is defined by its own size, as an offset
@@ -125,10 +136,17 @@
 // CHECK: ex::cleared O(count(rows) + total(rows[...])) complete
 // CHECK: ex::marked O(n + total(items[...].degree)) complete
 // CHECK: ex::summed O(count(rows) + total(rows)) complete
+// what may be written, but is not: a view copies its numbers, and only gives the elements of a container
+// CHECK: ex::changeable_ends O(n + total(views::iota(...))) complete
+// CHECK: ex::changeable_backwards O(n + total(views::iota(...) | views::reverse)) complete
+// CHECK: ex::changeable_shared O(n + total(views::iota(...))) complete
+// CHECK: ex::changeable_row O(count(rows) + total(row | views::reverse)) complete
+// CHECK: ex::changeable_span O(count(rows) + total(span(...))) complete
 // through a shared pointer, which gets its operators from a base class in libstdc++
 // CHECK: ex::through_shared O(m->n + total(m->ptr[...])) complete
 // CHECK: ex::shared_rows O(count(rows) + total(rows)) complete
 // CHECK: ex::by_address O(count(rows) + total(row)) complete
+// CHECK: ex::size_by_address O(count(rows) + total(rows)) complete
 // CHECK: ex::local_pointer O(n + total(p[...])) complete
 // CHECK: ex::moved_pointer O(n*p[...]) complete
 // CHECK: ex::between_addresses O(n + total(span(...))) complete
@@ -144,6 +162,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <ranges>
 #include <span>
 #include <vector>
@@ -537,6 +556,88 @@ int by_address(Rows const &rows) {
     int sum = 0;
     for (Row const &row : rows) {
         sum += sum_of(&row);
+    }
+    return sum;
+}
+std::size_t steps_in(Row const *row) {
+    std::size_t steps = 0;
+    for (std::size_t i = 0; i < row->size(); ++i) {
+        ++steps;
+    }
+    return steps;
+}
+std::size_t size_by_address(Rows &rows) {
+    std::size_t steps = 0;
+    for (Row &row : rows) {
+        steps += steps_in(&row);
+    }
+    return steps;
+}
+int count_from(Row const *first, int length) {
+    return std::accumulate(first, first + length, 0, [](int sum, Row const &) { return sum + 1; });
+}
+int rows_by_address(Rows const &rows, int length) {
+    int sum = 0;
+    for (Row const &row : rows) {
+        sum += count_from(&row, length);
+    }
+    return sum;
+}
+void changeable_ends(std::vector<int> &ptr, int n) {
+    for (int i = 0; i < n; ++i) {
+        for ([[maybe_unused]] int const k : std::views::iota(ptr[i], ptr[i + 1])) {
+        }
+    }
+}
+void changeable_backwards(int *ptr, int n) {
+    for (int i = 0; i < n; ++i) {
+        for ([[maybe_unused]] int const k : std::views::iota(ptr[i], ptr[i + 1]) | std::views::reverse) {
+        }
+    }
+}
+void changeable_shared(std::shared_ptr<Counts> const &m, int n) {
+    for (int i = 0; i < n; ++i) {
+        for ([[maybe_unused]] int const k : std::views::iota(m->ptr[i], m->ptr[i + 1])) {
+        }
+    }
+}
+void changeable_row(Rows &rows) {
+    for (Row &row : rows) {
+        for (int &x : row | std::views::reverse) {
+            ++x;
+        }
+    }
+}
+void changeable_span(Rows &rows) {
+    for (Row &row : rows) {
+        for (int &x : std::span<int>(row)) {
+            ++x;
+        }
+    }
+}
+void written_by_view(std::vector<int> &a, int n) {
+    for (int i = 0; i < n; ++i) {
+        for (int &x : a | std::views::reverse) {
+            x = n;
+        }
+        for ([[maybe_unused]] int const k : std::views::iota(0, a[i])) {
+        }
+    }
+}
+void written_by_other_name(std::shared_ptr<Counts> const &m, int n) {
+    auto &same = *m;
+    for (int i = 0; i < n; ++i) {
+        for (int k = 0; k < m->ptr[i]; ++k) {
+        }
+        same.ptr[i + 1] = n;
+    }
+}
+int before_pointer(int const *data, int const *ptr, int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        for (int x : std::span<int const>(&data[-n], &data[ptr[i]])) {
+            sum += x;
+        }
     }
     return sum;
 }

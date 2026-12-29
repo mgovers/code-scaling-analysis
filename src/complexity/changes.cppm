@@ -559,7 +559,8 @@ class Uses {
                     return true;
                 if (!isa<ImplicitCastExpr>(cast) || !isKnownCast(cast))
                     return false;
-            } else if (place_ && place_->isElement && isa<CXXConstructExpr>(outer) && e->getType().isConstQualified()) {
+            } else if (isReadBySpan(outer, part) || (place_ && place_->isElement && isa<CXXConstructExpr>(outer) &&
+                                                     e->getType().isConstQualified())) {
                 return true; // what is written through a pointer in a copy is written by another name
             } else if (!isa<ParenExpr, FullExpr, MaterializeTemporaryExpr, CXXBindTemporaryExpr>(outer)) {
                 return false;
@@ -639,7 +640,7 @@ class Uses {
             auto const *callee = call->getDirectCallee();
             return callee && callee->isInStdNamespace() && isOneOf(callee, {"advance"});
         }
-        if (isRangeAccess(call, e, part) || isReadByFunction(call, e, part))
+        if (isRangeAccess(call, e, part) || isReadByView(call, e, part) || isReadByFunction(call, e, part))
             return true;
         auto const *member = dyn_cast<CXXMemberCallExpr>(call);
         return member && isHarmless(e->getType()) && copiesIntoElement(member->getMethodDecl());
@@ -669,6 +670,44 @@ class Uses {
                                                                    def->getBody(), def->getBody());
     }
 
+    // whether `part` is the container of which the number of elements matters
+    bool isContainerItself(Part const &part) const {
+        return place_ && place_->isContainer && place_->steps == part.steps;
+    }
+
+    // Whether `call` makes a view of the standard library, which copies the numbers that it is given, such as the ends
+    // of `iota`. Through a view of a container, only the elements can be written.
+    bool isReadByView(CallExpr const *call, Expr const *e, Part const &part) const {
+        auto const *op = dyn_cast<CXXOperatorCallExpr>(call);
+        if (op && op->getOperator() == OO_Pipe)
+            return isContainerItself(part) && op->getArg(0) == e && isStandardView(op->getArg(1));
+        return op && place_ && op->getOperator() == OO_Call && op->getArg(0) != e && isStandardView(op->getArg(0)) &&
+               e->getType()->isArithmeticType();
+    }
+
+    // the same for a `std::span` of the container
+    bool isReadBySpan(Expr const *made, Part const &part) const {
+        auto const *construct = dyn_cast<CXXConstructExpr>(made);
+        auto const *record = construct ? construct->getConstructor()->getParent() : nullptr;
+        return record && record->isInStdNamespace() && isOneOf(record, {"span"}) && isContainerItself(part);
+    }
+
+    // whether `e` is `std::views::x` or `std::views::x(...)`
+    static bool isStandardView(Expr const *e) {
+        e = e->IgnoreImplicit()->IgnoreParenImpCasts();
+        if (auto const *op = dyn_cast<CXXOperatorCallExpr>(e); op && op->getOperator() == OO_Call)
+            e = op->getArg(0)->IgnoreParenImpCasts();
+        auto const *ref = dyn_cast<DeclRefExpr>(e);
+        bool isInViews = false;
+        for (auto const *dc = ref ? ref->getDecl()->getDeclContext() : nullptr; dc; dc = dc->getParent()) {
+            auto const *space = dyn_cast<NamespaceDecl>(dc);
+            isInViews = isInViews || (space && isOneOf(space, {"views"}));
+            if (dc->isStdNamespace())
+                return isInViews;
+        }
+        return false;
+    }
+
     // Whether `call` is to a standard function that takes any range, but can only read or write its elements:
     // `std::ranges::size(v)`, `std::begin(v)`, `std::ranges::sort(v)`.
     bool isRangeAccess(CallExpr const *call, Expr const *e, Part const &part) const {
@@ -685,8 +724,7 @@ class Uses {
             return false;
         if (isOneOf(callee, {"size", "ssize", "empty"}))
             return true;
-        bool const isContainer = place_ && place_->isContainer && place_->steps == part.steps;
-        return (subject_ == Subject::container || isContainer) &&
+        return (subject_ == Subject::container || isContainerItself(part)) &&
                (isInRanges ? !isOneOf(callee, {"swap"}) : isOneOf(callee, {"begin", "end", "data"}));
     }
 

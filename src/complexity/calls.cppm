@@ -1644,6 +1644,24 @@ export class CallAnalyzer {
         return std::ranges::fold_left(values, Poly{}, std::plus{});
     }
 
+    // whether `p` is only used as `*p` or `p->` in `s`, or to see if it is null
+    static bool isOnlyFollowed(ValueDecl const *p, Stmt const *s) {
+        if (!s)
+            return true;
+        if (auto const *ref = dyn_cast<DeclRefExpr>(s))
+            return ref->getDecl() != p;
+        auto const *member = dyn_cast<MemberExpr>(s);
+        auto const *unary = dyn_cast<UnaryOperator>(s);
+        auto const *cast = dyn_cast<ImplicitCastExpr>(s);
+        Expr const *followed = member && member->isArrow()                          ? member->getBase()
+                               : unary && unary->getOpcode() == UO_Deref            ? unary->getSubExpr()
+                               : cast && cast->getCastKind() == CK_PointerToBoolean ? cast->getSubExpr()
+                                                                                    : nullptr;
+        auto const *ref = followed ? dyn_cast<DeclRefExpr>(followed->IgnoreParenImpCasts()) : nullptr;
+        return (ref && ref->getDecl() == p) ||
+               std::ranges::all_of(s->children(), [&](Stmt const *child) { return isOnlyFollowed(p, child); });
+    }
+
     // `x`, if the argument is `&x` and the function only uses its parameter as `*p` or `p->`, so that `size` is of `x`
     // and not of an element next to it
     Expr const *pointee(Symbol const &size, Expr const *arg) const {
@@ -1654,7 +1672,11 @@ export class CallAnalyzer {
             return nullptr;
         std::string const name = parameter->getNameAsString();
         std::string const &text = size.name().text;
-        bool const isDirect = text == "*" + name || text.starts_with(name + "->");
+        // `count(p)` is that of `p->size()`, but also that of an algorithm over `p` to `p + n`
+        auto const *record = arg->getType()->getPointeeType()->getAsCXXRecordDecl();
+        bool const isSize = text == name && size.kind() == SizeKind::count && record && isInStd(record) &&
+                            isOnlyFollowed(parameter, callee->getBody());
+        bool const isDirect = isSize || text == "*" + name || text.starts_with(name + "->");
         return isDirect && !mayChange(Symbol{SizeKind::plain, symbols_.name(parameter)}, parameter, callee->getBody())
                    ? address->getSubExpr()
                    : nullptr;
@@ -1684,10 +1706,10 @@ export class CallAnalyzer {
         Name const argument = symbols_.name(range.what);
         if (argument.text.empty())
             return std::nullopt;
-        if (isParameter && size.kind() == SizeKind::count)
-            return sizeOf(range).value;
-        Name name = size.name().withRoot(argument);
         auto const *object = pointee(size, arg);
+        if (isParameter && size.kind() == SizeKind::count)
+            return sizeOf(object ? describeRange(object) : range).value;
+        Name name = size.name().withRoot(argument);
         auto const part = sizeOf(object ? describeRange(object) : range).partitionOf;
         if (part && (size.kind() == SizeKind::plain || size.kind() == SizeKind::count)) // of something in the element
             return Poly::symbol(Symbol{SizeKind::part, std::move(name), part});
