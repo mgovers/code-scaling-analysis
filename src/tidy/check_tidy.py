@@ -59,7 +59,8 @@ def sources(root, build):
     """The checked files in the compilation database: path in the repository to path in the database."""
     found = {}
     for entry in json.loads((build / "compile_commands.json").read_text()):
-        path = os.path.normpath(os.path.join(entry["directory"], entry["file"]))
+        # as run-clang-tidy writes it, to which its patterns are applied; pathlib does not collapse ".."
+        path = os.path.normpath(Path(entry["directory"], entry["file"]))
         real = Path(path).resolve()
         if (
             real.is_file()
@@ -70,9 +71,9 @@ def sources(root, build):
     return found
 
 
-def with_importers(changed, names):
+def with_importers(root, changed, names):
     """`changed` and the files of `names` that import one of them, also indirectly. None if that cannot be told."""
-    texts = {name: Path(name).read_text(errors="replace") for name in names}
+    texts = {name: (root / name).read_text(errors="replace") for name in names}
     imports = {name: set(IMPORTS.findall(text)) for name, text in texts.items()}
     # the names of partitions are relative to their module, which is not followed here
     if any(":" in module for modules in imports.values() for module in modules):
@@ -86,7 +87,7 @@ def with_importers(changed, names):
     return selected
 
 
-def select(base, names):
+def select(root, base, names):
     """Which of `names` to check, and why."""
     if not base:
         return names, "all files: no base given"
@@ -97,7 +98,7 @@ def select(base, names):
     for name in changed:
         if not CHECKED.fullmatch(name) and not NO_EFFECT.fullmatch(name):
             return names, f"all files: {name!r} changed"
-    selected = with_importers([name for name in names if name in changed], names)
+    selected = with_importers(root, [name for name in names if name in changed], names)
     if selected is None:
         return names, "all files: a module has partitions"
     return [name for name in names if name in selected], f"what changed against {base!r} and what imports it"
@@ -111,16 +112,14 @@ def main():
     parser.add_argument("--list", action="store_true", help="only show which files would be checked")
     options = parser.parse_args()
 
-    build = options.build.resolve() if options.build else None
     root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").removesuffix(b"\n"))).resolve()
-    os.chdir(root)
-    build = build or root / "tmp" / "build"
+    build = (options.build or root / "tmp" / "build").resolve()
     database = sources(root, build)
     if not database:
         print(f"error: no sources of this project in {str(build)!r}", file=sys.stderr)
         return 2
 
-    names, reason = select(options.base, sorted(database))
+    names, reason = select(root, options.base, sorted(database))
     print(f"clang-tidy on {len(names)} of {len(database)} files, {reason}", flush=True)
     for name in names:
         print(f"  {name!r}", flush=True)
@@ -129,7 +128,7 @@ def main():
         return 0
     patterns = [f"^{re.escape(database[name])}$" for name in names]
     command = ["run-clang-tidy", "-p", str(build), "-quiet", "-j", str(options.jobs), *patterns]
-    return subprocess.run(command, check=False).returncode
+    return subprocess.run(command, check=False, cwd=root).returncode
 
 
 if __name__ == "__main__":
