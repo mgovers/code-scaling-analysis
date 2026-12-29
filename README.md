@@ -231,9 +231,9 @@ The analysis does not check a bound. A result is only as good as its hints, so k
 
 #### Example: sparse LU on a power grid
 
-`tests/cases/graph_bounds` is a sparse LU factorization in the shape of the one in power-grid-model. **Derived from the
-code** is `O(max(row_indptr_[...])*total(row_indptr_[...]) + size_)`: the number of nonzeros times the longest row, plus
-the number of rows.
+`tests/cases/graph_bounds` is a sparse LU factorization. **Derived from the code** is
+`O(max(row_indptr_[...])*total(row_indptr_[...]) + size_)`: the number of nonzeros times the longest row, plus the number of
+rows.
 
 The matrix has one row per node of the grid. The rest is **not in the code**, but knowledge about grids: if nodes with few
 neighbours are eliminated first, the `n_tree` nodes in the radial part create no fill-in, and have `O(n_tree)` nonzeros and
@@ -243,7 +243,7 @@ With the hints in that file, the result of `factorize` is `O(n_cycle^2 + n_tree)
 - The hints replace the product `max(...)*total(...)` as a whole. The longest row is in the meshed part, so multiplying it
   by all nonzeros would give a term `n_tree*n_cycle` that no pivot costs.
 - `n_cycle^2` for the work, unlike for the nonzeros, is an assumption about how much the meshed part fills in, not a bound.
-  A sparse matrix alone does not rule out `n_cycle^3`: random 3-regular graphs, measured with power-grid-model's ordering,
+  A sparse matrix alone does not rule out `n_cycle^3`: random 3-regular graphs, measured with a minimum degree ordering,
   are cubic. Hint `n_tree + n_cycle^3` for a worst case.
 
 ### Compiler flags
