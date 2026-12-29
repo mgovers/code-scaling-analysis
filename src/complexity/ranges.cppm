@@ -45,6 +45,8 @@ export struct Range {
     SizeKind kind{};
     Expr const *what{};
     std::optional<long> fixedCount = {}; // see csa::fixedCount
+    bool isPointee = false;              // whether it is what `what` points to
+    CallExpr const *size = nullptr;      // the call that gives the number of elements, if it is in the code
 };
 
 // what `e` is a copy or implicit conversion of; an object that is constructed explicitly (`IdxRange{3}`) is itself
@@ -80,11 +82,11 @@ export Expr const *subjectOf(Expr const *e, std::initializer_list<char const *> 
 }
 
 // a call to a function or function object of the standard library, as in `std::min(a, b)` or `std::ranges::min(v)`
-struct StandardCall {
+export struct StandardCall {
     std::string name;
     std::vector<Expr const *> arguments;
 };
-std::optional<StandardCall> standardCall(Expr const *e) {
+export std::optional<StandardCall> standardCall(Expr const *e) {
     auto const *call = dyn_cast<CallExpr>(e);
     if (!call || isa<CXXMemberCallExpr>(call))
         return std::nullopt;
@@ -533,7 +535,8 @@ template <class SizeOf> class ValueSize {
         // `size()` of the current object is left as it is: `count(this)` would seem to be about the object of a caller
         if (auto const *container = subjectOf(e, {"size", "ssize", "length"});
             container && !isa<CXXThisExpr>(container))
-            return sizeOf_(Range{SizeKind::count, container->IgnoreParenImpCasts()});
+            return sizeOf_(Range{
+                .kind = SizeKind::count, .what = container->IgnoreParenImpCasts(), .size = dyn_cast<CallExpr>(e)});
         return sizeOf_(Range{SizeKind::plain, e});
     }
 
@@ -810,7 +813,7 @@ bool isNamed(CXXRecordDecl const *record, std::initializer_list<StringRef> names
 }
 
 // also in a namespace inside `std`, and what libstdc++ has outside of it, such as iterators
-bool isOfLibrary(CXXRecordDecl const *record) {
+export bool isOfLibrary(CXXRecordDecl const *record) {
     DeclContext const *outermost = record;
     while (!outermost->getParent()->isTranslationUnit())
         outermost = outermost->getParent();

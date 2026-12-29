@@ -891,7 +891,8 @@ export class CallAnalyzer {
         if ((root && (root->isImplicit() || !root->getIdentifier())) || name.text.contains(' '))
             return std::nullopt;
         auto size = loops_.sizeOf(Range{SizeKind::count, source}, LoopNest::PartRule::element);
-        if (size.partitionOf) // the loop can swap each element in turn with the same large one, and copy that
+        if (size.partitionOf ||
+            loops_.isElement(source)) // the loop can swap each element in turn with the same large one, and copy that
             return std::nullopt;
         if (levels == 2)
             size.value += Poly::symbol(Symbol{SizeKind::total, std::move(name)});
@@ -1406,7 +1407,8 @@ export class CallAnalyzer {
 
     // The size of the container that `object` is or points to, which is called `name`: in a loop, the largest of those.
     Poly sizeOfContainer(Expr const *object, Name const &name) {
-        Poly const size = loops_.sizeOf({SizeKind::count, object}, LoopNest::PartRule::element).value;
+        Range const range{.kind = SizeKind::count, .what = object, .isPointee = !isContainer(object->getType())};
+        Poly const size = loops_.sizeOf(range, LoopNest::PartRule::element).value;
         Symbol const &symbol = size.terms.begin()->first.begin()->first;
         return symbol.name() == symbols_.name(object) ? Poly::symbol(symbol.withName(name)) : size;
     }
@@ -1810,6 +1812,44 @@ export class CallAnalyzer {
         return std::ranges::fold_left(values, Poly{}, std::plus{});
     }
 
+    // whether `p` is only used as `*p` or `p->` in `s`, or to see if it is null
+    static bool isOnlyFollowed(ValueDecl const *p, Stmt const *s) {
+        if (!s)
+            return true;
+        if (auto const *ref = dyn_cast<DeclRefExpr>(s))
+            return ref->getDecl() != p;
+        auto const *member = dyn_cast<MemberExpr>(s);
+        auto const *unary = dyn_cast<UnaryOperator>(s);
+        auto const *cast = dyn_cast<ImplicitCastExpr>(s);
+        Expr const *followed = member && member->isArrow()                          ? member->getBase()
+                               : unary && unary->getOpcode() == UO_Deref            ? unary->getSubExpr()
+                               : cast && cast->getCastKind() == CK_PointerToBoolean ? cast->getSubExpr()
+                                                                                    : nullptr;
+        auto const *ref = followed ? dyn_cast<DeclRefExpr>(followed->IgnoreParenImpCasts()) : nullptr;
+        return (ref && ref->getDecl() == p) ||
+               std::ranges::all_of(s->children(), [&](Stmt const *child) { return isOnlyFollowed(p, child); });
+    }
+
+    // `x`, if the argument is `&x` and the function only uses its parameter as `*p` or `p->`, so that `size` is of `x`
+    // and not of an element next to it
+    Expr const *pointee(Symbol const &size, Expr const *arg) const {
+        auto const *address = dyn_cast<UnaryOperator>(arg->IgnoreParenImpCasts());
+        auto const *parameter = dyn_cast<ParmVarDecl>(symbols_.declaration(*size.variable()));
+        auto const *callee = parameter ? dyn_cast<FunctionDecl>(parameter->getDeclContext()) : nullptr;
+        if (!address || address->getOpcode() != UO_AddrOf || !callee || !callee->getBody())
+            return nullptr;
+        std::string const name = parameter->getNameAsString();
+        std::string const &text = size.name().text;
+        // `count(p)` is that of `p->size()`, but also that of an algorithm over `p` to `p + n`
+        auto const *record = arg->getType()->getPointeeType()->getAsCXXRecordDecl();
+        bool const isSize = text == name && size.kind() == SizeKind::count && record && isInStd(record) &&
+                            isOnlyFollowed(parameter, callee->getBody());
+        bool const isDirect = isSize || text == "*" + name || text.starts_with(name + "->");
+        return isDirect && !mayChange(Symbol{SizeKind::plain, symbols_.name(parameter)}, parameter, callee->getBody())
+                   ? address->getSubExpr()
+                   : nullptr;
+    }
+
     // `size`, which depends on a parameter, for the argument `arg`; nothing if the argument has no name
     std::optional<Poly> argumentSize(Symbol const &size, Expr const *arg) {
         if (size.isLog()) {
@@ -1834,10 +1874,11 @@ export class CallAnalyzer {
         Name const argument = symbols_.name(range.what);
         if (argument.text.empty())
             return std::nullopt;
+        auto const *object = pointee(size, arg);
         if (isParameter && size.kind() == SizeKind::count)
-            return sizeOf(range).value;
+            return sizeOf(object ? describeRange(object) : range).value;
         Name name = size.name().withRoot(argument);
-        auto const part = sizeOf(range).partitionOf;
+        auto const part = sizeOf(object ? describeRange(object) : range).partitionOf;
         if (part && (size.kind() == SizeKind::plain || size.kind() == SizeKind::count)) // of something in the element
             return Poly::symbol(Symbol{SizeKind::part, std::move(name), part});
         if (part && size.kind() == SizeKind::total && !size.openOver()) // all of this part: summed over the parts

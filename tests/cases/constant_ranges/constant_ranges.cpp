@@ -2,11 +2,15 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap: a range of literal size (`IdxRange{3}`) is not constant, and a partition bound read into a local first
-// (`diag_idx = diag[row]`) is not a partition (power-grid-model: main_core/y_bus.hpp, sparse_lu_solver.hpp).
+// A range class of literal size (`IdxRange{3}`) is constant, and so is a triangle in it.
 //
-// XFAIL: ex::three O(1)
-// XFAIL: ex::per_side O(count(v))
+// CHECK: ex::three O(1)
+// CHECK: ex::per_side O(count(v))
+// CHECK: ex::triangle O(1)
+//
+// Gap: a partition bound read into a local first (`diag_idx = diag[row]`) is not a partition (power-grid-model:
+// main_core/y_bus.hpp, sparse_lu_solver.hpp).
+//
 // the same loop as lower_direct
 // XFAIL: ex::lower_through_local O(n + total(diag[...]))
 //
@@ -27,6 +31,16 @@ int three() {
     int sum = 0;
     for (int side : IdxRange{3}) {
         sum += side;
+    }
+    return sum;
+}
+
+int triangle() {
+    int sum = 0;
+    for (auto const row : IdxRange{3}) {
+        for (auto const column : IdxRange{row}) {
+            sum += column;
+        }
     }
     return sum;
 }
