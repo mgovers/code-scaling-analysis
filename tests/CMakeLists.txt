@@ -76,6 +76,14 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_compare_tools.py
 )
 
+# which files clang-tidy checks
+add_test(
+    NAME csa_check_tidy
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tidy/test_check_tidy.py
+)
+
 # In seconds, for each test above. The slowest takes about 45 s in CI. The scripts also limit each run of the tool.
 get_directory_property(tests TESTS)
 set_tests_properties(${tests} PROPERTIES TIMEOUT 300)

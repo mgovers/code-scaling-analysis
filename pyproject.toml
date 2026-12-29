@@ -2,8 +2,8 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
-# Python is used for comparing results (src/compare, standard library only) and for the development environment (linting,
-# formatting and license checks).
+# Python is used for comparing results (src/compare) and choosing what clang-tidy checks (src/tidy), both with the standard
+# library only, and for the development environment (linting, formatting and license checks).
 [project]
 name = "code-scaling-analysis"
 version = "0.0.0"
