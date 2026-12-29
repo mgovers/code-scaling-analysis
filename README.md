@@ -229,7 +229,8 @@ calling a member function that is not `const` on the object that has it. The res
 
 The ends of the rows are taken to increase, `indptr[g] <= indptr[g + 1]`: with `0, 1, 0, 1, ...` the loop walks the same
 row again and again, and the result is too low. The same goes for pointers, views or references in different elements
-that lead to the same rows, and for a loop that changes the rows by another name (`auto &same = *m;`).
+that lead to the same rows, for a loop that changes the rows by another name (`auto &same = *m;`), and for a lambda that
+an algorithm such as `std::for_each` calls for each row, if it changes them by the name of their container.
 
 `total(a[...])` is then the sum of all parts: of the lengths of the rows from `a[i]` to `a[i + 1]`, but of the numbers in
 `a` themselves for a loop from 0 to `a[i]`. If `a` has the ends of rows, that is much more.

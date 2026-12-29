@@ -22,6 +22,10 @@
 // CHECK: ex::swaps_in_plane O(count(planes) + count(row)*total(planes)) complete
 // CHECK: ex::swaps_in_planes O(count(planes) + count(row)*total(planes)) complete
 //
+// Gap: an algorithm that calls a lambda for each row. The container is not known where the lambda is looked at.
+//
+// XFAIL: ex::swaps_in_lambda O(count(row)*count(rows)) complete
+//
 // Controls: every row is walked once if the loop only reads the rows, asks for their number, writes to the numbers in
 // them, or swaps other rows.
 //
@@ -211,6 +215,19 @@ int swaps_in_planes(std::vector<Rows> &planes) {
         }
         ++p;
     }
+    return sum;
+}
+int swaps_in_lambda(Rows &rows) {
+    int sum = 0;
+    std::size_t i = 0;
+    std::for_each(rows.begin(), rows.end(), [&](Row const &row) {
+        for (int const x : row) {
+            sum += x;
+        }
+        if (++i < rows.size()) {
+            std::swap(rows[i - 1], rows[i]);
+        }
+    });
     return sum;
 }
 
