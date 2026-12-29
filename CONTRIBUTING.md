@@ -147,7 +147,7 @@ the order can change.
 
 [clang-tidy](.clang-tidy) 23 looks for mistakes and for part of this style. Every warning is an error, and the "Build and
 test" check runs it. To run it yourself on what you changed against `main`, and on what imports that, build first, after every
-change to a module, and then:
+change to a module, and then (untracked files are not seen):
 
 ```bash
 uv run src/tidy/check_tidy.py --base main

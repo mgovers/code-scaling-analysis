@@ -2,7 +2,10 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
-"""Tests of src/tidy/check_tidy.py, in a made-up repository, with a run-clang-tidy that only writes down its arguments."""
+"""Tests of src/tidy/check_tidy.py, in a made-up repository.
+
+Its run-clang-tidy only writes down its arguments.
+"""
 
 import json
 import os
@@ -108,7 +111,12 @@ class CheckTidy(unittest.TestCase):
         self.assertEqual(self.check(), [])
 
     def test_what_can_change_other_files(self):
-        for name in (".clang-tidy", ".github/actions/install-llvm/action.yml", "something/new"):
+        for name in (
+            ".clang-tidy",
+            ".github/actions/install-llvm/action.yml",
+            "something/new",
+            "tests/cases/CMakeLists.txt",
+        ):
             with self.subTest(name):
                 self.change(name)
                 self.commit()

@@ -6,11 +6,13 @@
 
 Usage, in the repository, after a build: check_tidy.py [--base commit] [-j jobs] [-p build directory] [--list]
 
-With --base, the files that differ between the merge base with that commit and the working tree are checked, and those that
-import a module of one of them, directly or through other modules. All are checked if a file differs that is not known to leave the findings in other files as they are, or if the difference
-cannot be determined. Untracked files are not seen.
+With --base, the files that differ between the merge base with that commit and the working tree are checked, and those
+that import a module of one of them, directly or through other modules. All are checked if a file differs that is not
+known to leave the findings in other files as they are, or if the difference cannot be determined. Untracked files are
+not seen.
 
-Exit status: that of run-clang-tidy; 0 if there is nothing to check; 2 if the compilation database has none of the sources.
+Exit status: that of run-clang-tidy; 0 if there is nothing to check; 2 if the compilation database has none of the
+sources.
 """
 
 import argparse
@@ -28,8 +30,8 @@ EXPORTS = re.compile(r"^\s*export\s+module\s+([\w.:]+)", re.MULTILINE)
 # a unit that implements a module imports it
 IMPORTS = re.compile(r"(?:\bimport|^\s*module)\s+([\w.:]+)", re.MULTILINE)
 
-# What cannot change what clang-tidy finds in a checked file. A change of anything else that is not checked itself, such as
-# the configuration, the version of LLVM, the compiler flags or this script, is a reason to check all files.
+# What cannot change what clang-tidy finds in a checked file. A change of anything else that is not checked itself,
+# such as the configuration, the version of LLVM, the compiler flags or this script, is a reason to check all files.
 NO_EFFECT = re.compile(
     r""".*\.md
     | LICENSE | LICENSES/.* | REUSE\.toml
@@ -37,7 +39,7 @@ NO_EFFECT = re.compile(
     | \.agents/.* | \.claude/.* | \.vscode/.*
     | \.github/(ISSUE_TEMPLATE/.* | dependabot\.yml | workflows/weekly\.yml)
     | src/compare/.*
-    | tests/(cases|cli|compare)/.*   # code to analyze and tests that no checked file includes
+    | tests/(cases|cli|compare)/(?!(.*/)?CMakeLists\.txt$).*   # code to analyze and tests that no checked file includes
     """,
     re.VERBOSE,
 )
