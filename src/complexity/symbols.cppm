@@ -61,7 +61,7 @@ std::string shortTypeName(std::string_view type) {
     std::string bare;
     for (std::size_t i = 0; i < type.size(); ++i) {
         if (type[i] == '<') {
-            std::size_t end = closing(type, i);
+            std::size_t const end = closing(type, i);
             if (end == std::string_view::npos)
                 break;
             i = end - 1;
@@ -69,11 +69,11 @@ std::string shortTypeName(std::string_view type) {
             bare += type[i];
         }
     }
-    if (auto scope = bare.rfind("::"); scope != std::string::npos)
+    if (auto const scope = bare.rfind("::"); scope != std::string::npos)
         bare.erase(0, scope + 2);
     std::erase_if(bare, [](char c) { return c == '*' || c == '&'; });
-    for (std::string_view cv : {"const ", "volatile ", " const", " volatile"})
-        for (std::size_t pos; (pos = bare.find(cv)) != std::string::npos;)
+    for (std::string_view const cv : {"const ", "volatile ", " const", " volatile"})
+        for (std::size_t pos = 0; (pos = bare.find(cv)) != std::string::npos;)
             bare.erase(pos, cv.size());
     while (!bare.empty() && bare.back() == ' ')
         bare.pop_back();
@@ -93,7 +93,7 @@ std::string shortTypeName(std::string_view type) {
         {"out_edge_iterator", "out_edges"},
         {"in_edge_iterator", "in_edges"},
     };
-    if (auto it = graphIterators.find(bare); it != graphIterators.end())
+    if (auto const it = graphIterators.find(bare); it != graphIterators.end())
         return it->second;
     return bare;
 }
@@ -102,8 +102,8 @@ std::string shortTypeName(std::string_view type) {
 // `this` (`*static_cast<Derived const *>(this)`) is named after the type. A template-id (`name<args>`) loses its
 // arguments, and library namespaces (`boost::`, `detail::`, `iterators::`) their qualification.
 std::string simplifyTypes(std::string text) {
-    for (std::string_view cast : {"static_cast<", "const_cast<", "reinterpret_cast<", "dynamic_cast<"}) {
-        for (std::size_t pos; (pos = text.find(cast)) != std::string::npos;) {
+    for (std::string_view const cast : {"static_cast<", "const_cast<", "reinterpret_cast<", "dynamic_cast<"}) {
+        for (std::size_t pos = 0; (pos = text.find(cast)) != std::string::npos;) {
             std::size_t const typeOpen = pos + cast.size() - 1;
             std::size_t const typeEnd = closing(text, typeOpen);
             if (typeEnd == std::string::npos || typeEnd >= text.size() || text[typeEnd] != '(')
@@ -134,7 +134,7 @@ std::string simplifyTypes(std::string text) {
         }
         text.erase(pos, end - pos);
     }
-    for (std::string_view scope : {"boost::", "iterators::", "detail::", "graph_detail::"})
+    for (std::string_view const scope : {"boost::", "iterators::", "detail::", "graph_detail::"})
         for (std::size_t pos = 0; (pos = text.find(scope, pos)) != std::string::npos;) {
             if (pos > 0 && isIdentifierChar(text[pos - 1])) {
                 ++pos;
@@ -149,19 +149,19 @@ std::string simplifyTypes(std::string text) {
 // casts and template arguments dropped (see simplifyTypes), and the contents of brackets/parentheses/braces
 // collapsed (`indptr[i + 1]` -> `indptr[...]`).
 std::string normalizeSymbol(std::string text) {
-    auto replaceAll = [&](std::string_view from, std::string_view to) {
+    auto const replaceAll = [&](std::string_view from, std::string_view to) {
         for (std::size_t pos = 0; (pos = text.find(from, pos)) != std::string::npos; pos += to.size())
             text.replace(pos, from.size(), to);
     };
     replaceAll("std::", "");
     replaceAll("this->", "");
     text = simplifyTypes(std::move(text));
-    for (std::string_view suffix : {".begin()", ".end()", ".cbegin()", ".cend()"})
+    for (std::string_view const suffix : {".begin()", ".end()", ".cbegin()", ".cend()"})
         if (text.size() > suffix.size() && text.ends_with(suffix))
             text.resize(text.size() - suffix.size());
     std::string out;
     int depth = 0;
-    for (char c : text) {
+    for (char const c : text) {
         if (c == '(' || c == '[' || c == '{') {
             if (depth++ == 0) {
                 out += c;
@@ -170,10 +170,9 @@ std::string normalizeSymbol(std::string text) {
         } else if (c == ')' || c == ']' || c == '}') {
             if (--depth == 0)
                 out += c;
-        } else if (depth == 0) {
-            // the space that is printed before an overloaded operator (` *it`, ` a | b`)
-            if (c != ' ' || out.find_first_not_of("*&") != std::string::npos)
-                out += c;
+        } else if (depth == 0 && (c != ' ' || out.find_first_not_of("*&") != std::string::npos)) {
+            // not the space that is printed before an overloaded operator (` *it`, ` a | b`)
+            out += c;
         }
     }
     return out;
@@ -338,7 +337,7 @@ export std::string parameterTypes(FunctionDecl const *fd, PrintingPolicy const &
 // template arguments: `lib::Shape::area`, `apply::callback`. A lambda is `lambda@<line>`.
 // `lambda`: gets the class of that lambda, if there is one.
 export std::string qualifiedName(NamedDecl const *decl, ASTContext const &ctx, CXXRecordDecl const **lambda = nullptr) {
-    auto lambdaName = [&](CXXRecordDecl const *closure) {
+    auto const lambdaName = [&](CXXRecordDecl const *closure) {
         if (lambda)
             *lambda = closure;
         return "lambda@" + std::to_string(ctx.getSourceManager().getPresumedLineNumber(closure->getBeginLoc()));
@@ -460,7 +459,7 @@ export class Symbols {
         std::string const scope = function ? functionName(function) + "::" : "";
         bool const own = !function || isWithin(reader, function);
         if (name.length > 0) {
-            std::string spelled = variable->getNameAsString();
+            std::string const spelled = variable->getNameAsString();
             return name.withRoot(Name::of(own ? spelled : scope + spelled, *name.variable));
         }
         // the variable cannot be replaced inside the text, so qualify all of it: `f::(end - begin)`

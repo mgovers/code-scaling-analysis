@@ -200,12 +200,12 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
     bool shouldVisitTemplateInstantiations() const { return true; }
 
     bool VisitFunctionDecl(FunctionDecl *fd) {
-        auto &sm = ctx_.getSourceManager();
+        auto const &sm = ctx_.getSourceManager();
         if (!fd->isThisDeclarationADefinition() || fd->isImplicit())
             return true;
-        bool wanted = sm.isInMainFile(fd->getLocation()) ||
-                      (!opts_.pathFilter.empty() &&
-                       sm.getFilename(sm.getSpellingLoc(fd->getLocation())).contains(opts_.pathFilter));
+        bool const wanted = sm.isInMainFile(fd->getLocation()) ||
+                            (!opts_.pathFilter.empty() &&
+                             sm.getFilename(sm.getSpellingLoc(fd->getLocation())).contains(opts_.pathFilter));
         if (!wanted)
             return true;
         // a template pattern with instantiations is reported through its instantiations
@@ -299,6 +299,8 @@ class Action : public ASTFrontendAction {
   public:
     Action(Options const &opts, std::vector<Result> &results, std::size_t &analyzed, bool &hasErrors)
         : opts_(opts), results_(results), analyzed_(analyzed), hasErrors_(hasErrors) {}
+
+  protected:
     std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &, StringRef) override {
         return std::make_unique<Consumer>(opts_, results_, analyzed_);
     }

@@ -14,7 +14,6 @@ module;
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
-#include "clang/AST/ExprConcepts.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/Type.h"
 #include "clang/Basic/Builtins.h"
@@ -457,7 +456,7 @@ export class Library {
         std::vector<QualType> given;
         for (auto const *parameter : fd->parameters())
             given.push_back(parameter->getType());
-        auto isIteratorOf = [&](QualType type) {
+        auto const isIteratorOf = [&](QualType type) {
             return !isSame(type, key) &&
                    (isSame(type, memberType(record, "iterator")) || isSame(type, memberType(record, "const_iterator")));
         };
@@ -713,8 +712,7 @@ export class Library {
     bool isUnspecialized(CXXRecordDecl const *record) const {
         auto const *instance = dyn_cast<ClassTemplateSpecializationDecl>(record);
         return instance && !instance->isExplicitSpecialization() &&
-               isa_and_nonnull<ClassTemplateDecl>(
-                   instance->getSpecializedTemplateOrPartial().dyn_cast<ClassTemplateDecl *>()) &&
+               isa<ClassTemplateDecl *>(instance->getSpecializedTemplateOrPartial()) &&
                ctx_.getSourceManager().isInSystemHeader(record->getLocation());
     }
 
@@ -1421,7 +1419,7 @@ export class LibraryCode {
                 (op && op->getOperator() == OO_Call ? op->getArg(0) : expression->getCallee())->getType();
             for (std::string_view const name : {"key_compare", "key_equal", "hasher"})
                 if (QualType const policy = code.library_.memberType(container, name);
-                    !policy.isNull() && code.ctx_.hasSameUnqualifiedType(policy, type))
+                    !policy.isNull() && ASTContext::hasSameUnqualifiedType(policy, type))
                     return name;
             return {};
         }

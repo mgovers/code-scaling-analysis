@@ -20,7 +20,6 @@ module;
 #include "clang/Basic/CharInfo.h"
 
 #include <algorithm>
-#include <compare>
 #include <cstddef>
 #include <initializer_list>
 #include <iterator>

@@ -61,7 +61,7 @@ export struct Name {
         std::string middle = root.text;
         std::string suffix = text.substr(begin + length);
         std::size_t dropped = 0; // characters removed from the start of `middle`
-        auto dropFirst = [&](std::size_t n) {
+        auto const dropFirst = [&](std::size_t n) {
             middle.erase(0, n);
             dropped += n;
         };
@@ -140,7 +140,7 @@ export class Symbol {
     // the symbol that is printed as `text`
     static Symbol parse(std::string_view text) {
         // `text` is `<function>(...)`
-        auto argumentOf = [&](std::string_view function) -> std::optional<std::string_view> {
+        auto const argumentOf = [&](std::string_view function) -> std::optional<std::string_view> {
             if (!text.starts_with(function) || !text.ends_with(')'))
                 return std::nullopt;
             int depth = 0;
@@ -153,7 +153,7 @@ export class Symbol {
         };
         if (auto argument = argumentOf("log("))
             return parse(*argument).logarithm();
-        for (auto kind : {SizeKind::count, SizeKind::total, SizeKind::max, SizeKind::depth})
+        for (auto const kind : {SizeKind::count, SizeKind::total, SizeKind::max, SizeKind::depth})
             if (auto argument = argumentOf(prefix(kind, false)))
                 return {kind, {std::string(*argument)}};
         // a call to a function of the analyzed code that is called `unknown` is printed as `unknown(...)`
@@ -428,14 +428,15 @@ export Poly logarithm(Poly const &size) {
 // If the loop itself walks one part per iteration of the loop `partitionOf`, the sums only cover that part, and stay
 // open over that other loop.
 export Poly repeat(Poly const &iterations, LoopId loop, std::optional<LoopId> partitionOf, Poly const &body) {
-    Poly multiplied, summed;
+    Poly multiplied;
+    Poly summed;
     for (auto const &[m, c] : body.terms) {
         auto isOpen = [&](Symbol const &s, SizeKind kind) { return s.openOver() == loop && s.kind() == kind; };
         bool covered =
             std::ranges::any_of(m, [&](auto const &f) { return !f.first.isLog() && isOpen(f.first, SizeKind::total); });
         bool absorbed = covered;
         Monomial closed;
-        auto multiplyBy = [&](Symbol const &s, int exponent) { closed[s] = saturatingAdd(closed[s], exponent); };
+        auto const multiplyBy = [&](Symbol const &s, int exponent) { closed[s] = saturatingAdd(closed[s], exponent); };
         for (auto const &[sym, e] : m) {
             if (isOpen(sym, SizeKind::total)) {
                 multiplyBy(sym.as(SizeKind::total, sym.isLog() ? std::nullopt : partitionOf), e);
@@ -489,7 +490,7 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
         pos = static_cast<std::size_t>(end - text.data());
     };
     auto parseSum = [&](this auto &&self) -> std::expected<Poly, std::string> {
-        auto parseFactor = [&]() -> std::expected<Poly, std::string> {
+        auto parseFactor = [&] -> std::expected<Poly, std::string> {
             skip();
             Poly base;
             if (pos < text.size() && text[pos] == '(') {
@@ -511,14 +512,15 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
                 int depth = 0;
                 for (; pos < text.size(); ++pos) {
                     char const c = text[pos];
-                    if (c == '(' || c == '[' || c == '{')
+                    if (c == '(' || c == '[' || c == '{') {
                         ++depth;
-                    else if (c == ')' || c == ']' || c == '}') {
+                    } else if (c == ')' || c == ']' || c == '}') {
                         if (depth == 0)
                             break;
                         --depth;
-                    } else if (depth == 0 && (c == ' ' || c == '+' || c == '*' || c == '^'))
+                    } else if (depth == 0 && (c == ' ' || c == '+' || c == '*' || c == '^')) {
                         break;
+                    }
                 }
                 if (depth != 0)
                     return fail("unbalanced brackets");
@@ -544,7 +546,7 @@ export std::expected<Poly, std::string> parsePoly(std::string_view text) {
             }
             return base;
         };
-        auto parseProduct = [&]() -> std::expected<Poly, std::string> {
+        auto const parseProduct = [&] -> std::expected<Poly, std::string> {
             auto product = parseFactor();
             while (product) {
                 skip();
@@ -608,7 +610,8 @@ export std::expected<std::pair<Monomial, Poly>, std::string> parseBound(std::str
 
 // (polynomial degree, log degree)
 std::pair<int, int> degrees(Monomial const &m, bool withPlaceholders = true) {
-    int d = 0, l = 0;
+    int d = 0;
+    int l = 0;
     for (auto const &[s, e] : m)
         if (withPlaceholders || !isPlaceholder(s.kind()))
             (s.isLog() ? l : d) = saturatingAdd(s.isLog() ? l : d, e);
@@ -635,7 +638,7 @@ std::vector<std::pair<Monomial, long>> sortedTerms(Poly const &p) {
 }
 
 export std::string toString(Poly const &p) {
-    auto v = sortedTerms(p);
+    auto const v = sortedTerms(p);
     if (v.empty())
         return "0";
     std::string s;
@@ -653,7 +656,7 @@ export std::string toString(Poly const &p) {
 // `a` grows no faster than `b` for all (large) sizes: every symbol of `a` occurs in `b` with at least its exponent
 bool dominatedBy(Monomial const &a, Monomial const &b) {
     return std::ranges::all_of(a, [&](auto const &sym) {
-        auto it = b.find(sym.first);
+        auto const it = b.find(sym.first);
         return it != b.end() && it->second >= sym.second;
     });
 }
