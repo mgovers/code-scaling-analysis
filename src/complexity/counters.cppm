@@ -15,6 +15,7 @@ module;
 #include "clang/AST/StmtCXX.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <initializer_list>
 #include <optional>
@@ -268,6 +269,34 @@ class Moves {
     }
 };
 
+// Members, and functions of the same name, of the standard library that never make a container larger. Those that
+// change the order of a list are not here: an iterator can then have more elements in front of it.
+constexpr auto neverEnlarge = std::to_array<StringRef>(
+    {"begin",     "end",      "rbegin",        "rend",          "data",         "at",        "front",
+     "back",      "top",      "value",         "find",          "erase",        "extract",   "clear",
+     "pop",       "pop_back", "lower_bound",   "upper_bound",   "equal_range",  "pop_front", "remove",
+     "remove_if", "unique",   "reserve",       "size",          "ssize",        "empty",     "cbegin",
+     "cend",      "fill",     "remove_prefix", "remove_suffix", "shrink_to_fit"});
+
+// Whether calling `method` may make its object larger. What a member of another class does is only guessed from its
+// name.
+bool mayEnlarge(CXXMethodDecl const *method) {
+    auto const *identifier = method->getIdentifier();
+    if (!isOfLibrary(method->getParent()))
+        return identifier &&
+               llvm::is_contained({"push_back", "push_front", "push", "emplace_back", "emplace_front", "emplace",
+                                   "try_emplace", "insert", "insert_or_assign", "append", "assign", "resize", "swap"},
+                                  identifier->getName());
+    if (method->isConst() || method->isStatic())
+        return false;
+    if (method->getOverloadedOperator() == OO_Subscript) // that of a map adds what it does not find
+        return !llvm::is_contained({"vector", "basic_string", "array", "deque", "span", "valarray", "bitset"},
+                                   method->getParent()->getName());
+    if (llvm::is_contained({OO_Star, OO_Arrow}, method->getOverloadedOperator()))
+        return false;
+    return !identifier || !llvm::is_contained(neverEnlarge, identifier->getName());
+}
+
 // what a loop changes other than its counter, as far as it is written in the loop itself
 class Changed {
   public:
@@ -304,6 +333,32 @@ class Changed {
     std::set<std::string> changed_;
     std::set<std::string> decreased_;
 
+    // `p->swap(v)` and `std::swap(*p, v)` change both `*p` and what is reached with `p->`
+    void enlarge(Expr const *container) {
+        container = container->IgnoreParenImpCasts();
+        changed_.insert(symbols_.print(container));
+        auto const op = operation(container);
+        if (op && !op->rhs && llvm::is_contained({OO_Star, OO_Arrow}, op->kind))
+            container = op->lhs->IgnoreParenImpCasts();
+        else if (!container->getType()->isPointerType())
+            return;
+        std::string const pointer = symbols_.print(container);
+        changed_.insert({pointer, "*" + pointer});
+    }
+
+    // A function of the standard library can add elements to every container that it can change. `callee` is null if it
+    // is not known.
+    void enlargeArguments(StandardCall const &call, FunctionDecl const *callee) {
+        if (!callee || llvm::is_contained(neverEnlarge, call.name))
+            return;
+        for (auto const &[parameter, argument] : std::views::zip(callee->parameters(), call.arguments)) {
+            QualType const type = parameter->getType().getNonReferenceType();
+            if (parameter->getType()->isLValueReferenceType() && !type.isConstQualified() &&
+                (isContainer(type) || call.name == "swap")) // also of what holds or points to one
+                enlarge(argument);
+        }
+    }
+
     void add(Stmt const *s) {
         if (!s)
             return;
@@ -316,13 +371,20 @@ class Changed {
                                 op->kind == OO_GreaterGreaterEqual;
             if (isLess || isIncrement(*op) || isAssignment(*op))
                 (isLess ? decreased_ : changed_).insert(symbols_.print(op->lhs->IgnoreParens()));
+            auto const *call = dyn_cast<CXXOperatorCallExpr>(s);
+            auto const *method = call ? dyn_cast_or_null<CXXMethodDecl>(call->getDirectCallee()) : nullptr;
+            if (method && !isLess && mayEnlarge(method))
+                enlarge(op->lhs);
         } else if (auto const *call = dyn_cast<CXXMemberCallExpr>(s)) {
             auto const *method = call->getMethodDecl();
-            if (method && method->getIdentifier() &&
-                llvm::is_contained({"push_back", "push_front", "push", "emplace_back", "emplace_front", "emplace",
-                                    "try_emplace", "insert", "insert_or_assign", "append", "assign", "resize"},
-                                   method->getName()))
-                changed_.insert(symbols_.print(call->getImplicitObjectArgument()->IgnoreParenImpCasts()));
+            if (method && mayEnlarge(method)) {
+                enlarge(call->getImplicitObjectArgument());
+                if (method->getIdentifier() && method->getName() == "swap")
+                    std::ranges::for_each(call->arguments(), [&](Expr const *other) { enlarge(other); });
+            }
+        } else if (auto const *e = dyn_cast<Expr>(s)) {
+            if (auto const standard = standardCall(e); standard && !movedFrom(e))
+                enlargeArguments(*standard, cast<CallExpr>(e)->getDirectCallee());
         }
         if (auto const *lambda = dyn_cast<LambdaExpr>(s))
             return add(lambda->getBody());
@@ -378,10 +440,7 @@ class MayGrow {
         if (method && (method->isConst() || method->isStatic()))
             return true;
         return fd && (method ? method->getParent()->isInStdNamespace() : fd->isInStdNamespace()) &&
-               fd->getIdentifier() &&
-               llvm::is_contained({"begin", "end", "rbegin", "rend", "front", "back", "find", "lower_bound",
-                                   "upper_bound", "equal_range", "at", "erase", "pop_front", "pop_back", "clear"},
-                                  fd->getName());
+               fd->getIdentifier() && llvm::is_contained(neverEnlarge, fd->getName());
     }
 
     bool in(Stmt const *s) const {
