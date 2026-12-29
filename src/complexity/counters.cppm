@@ -307,7 +307,7 @@ class Changed {
 
     // whether `e` may have another value in each iteration; it may become smaller if `orLess`
     bool contains(Stmt const *e, bool orLess) const {
-        if (!e)
+        if (!e || isa<UnaryExprOrTypeTraitExpr>(e)) // the size of a type stays the same
             return false;
         if (auto const *ref = dyn_cast<DeclRefExpr>(e); ref && declared_.contains(ref->getDecl()))
             return true;

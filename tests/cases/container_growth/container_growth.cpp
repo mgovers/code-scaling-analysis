@@ -32,6 +32,7 @@
 // CHECK: ex::removes_last O(count(v)) complete
 // CHECK: ex::clears O(count(v)) complete
 // CHECK: ex::swaps_elements O(count(v)) complete
+// CHECK: ex::adds_to_fixed_array O(1) complete
 // CHECK: ex::adds_to_other_by_key O(count(v)*log(count(m))) complete
 // this one leaves the size alone and visits v each time, but not every function of the library is known for that
 // XFAIL: ex::reads_by_range_algorithm O(count(v)^2)
@@ -140,6 +141,12 @@ void clears(std::vector<int> &v) {
 void swaps_elements(std::vector<int> &v) {
     for (std::size_t i = 0; i < v.size(); ++i) {
         std::swap(v[i], v[0]);
+    }
+}
+void adds_to_fixed_array() {
+    std::vector<int> rows[4];
+    for (std::size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        rows[i].push_back(1);
     }
 }
 void adds_to_other_by_key(std::vector<int> const &v, std::map<int, int> &m) {
