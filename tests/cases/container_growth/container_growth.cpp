@@ -49,6 +49,7 @@
 // a member of another class can change what is in the object
 // CHECK: ex::sets_own_rows O(count(grid)) complete
 // CHECK: ex::swaps_own_rows O(count(grid)) complete
+// CHECK: ex::Stack::fills O(most) complete
 // CHECK: ex::adds_to_other_member O(count(shelf->full)) complete
 // swapping what two pointers are at does not move them
 // CHECK: ex::reverses O(last) complete
@@ -259,6 +260,14 @@ void sets_own_rows(Grid &grid) {
         grid.set(i, 0);
     }
 }
+struct Stack : std::vector<int> {
+    std::size_t most;
+    void fills() {
+        for (std::size_t i = 0; i < most; ++i) {
+            push_back(0);
+        }
+    }
+};
 struct Shelf {
     std::vector<int> *full;
     std::vector<int> copy;

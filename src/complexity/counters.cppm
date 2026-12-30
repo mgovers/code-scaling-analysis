@@ -382,7 +382,8 @@ class Changed {
     void enlarge(Expr const *container) {
         container = container->IgnoreParenImpCasts();
         enlarged_.insert(symbols_.print(container));
-        if (container->getType()->isPointerType())
+        // `push_back(x)` in a class that derives from a container leaves its other members alone
+        if (container->getType()->isPointerType() && !isa<CXXThisExpr>(container))
             enlarged_.insert(whatIsAt(container));
     }
 
