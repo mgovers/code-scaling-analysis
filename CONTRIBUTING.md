@@ -79,6 +79,18 @@ Each test has a time limit, and so has each time that one runs the tool: 300 and
 - Keep each expectation on a line of its own, with an empty comment line or code around the list. The formatter can merge
   it into running text otherwise, and then the test fails.
 
+The tests in `tests/counted/` run the functions of a test case at growing sizes, count the steps, and fail if those grow
+faster than the prediction. They are not a part of the normal tests. So far they cover one case, `loop_spellings`:
+
+```bash
+uv run cmake --build --preset default --target counted_tests
+```
+
+They can show that a prediction is too low, but never that it is right: only an input that reaches the bad case shows an
+error, and the inputs are chosen by hand. They do not see a prediction that is too high, compare nothing if a result is
+incomplete, and do not count what compiled code of a library does, such as `memmove`. Only add code of this project: it is
+built and run.
+
 ## When results change
 
 Compare the results before and after your change, on the test cases and on at least one larger code base. Explain in the

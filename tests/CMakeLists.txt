@@ -91,3 +91,4 @@ set_tests_properties(${tests} PROPERTIES TIMEOUT 300)
 # the cases are code to analyze, in which a warning is no mistake
 set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)
 add_subdirectory(cases)
+add_subdirectory(counted)
