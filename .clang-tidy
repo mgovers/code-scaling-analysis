@@ -36,10 +36,6 @@
 #   modernize-use-nodiscard: every function that returns a member, such as `text()`;
 #   performance-enum-size: nothing keeps enough of these to matter;
 #   readability-avoid-nested-conditional-operator: a chain that reads as a table
-#
-# Worth it, but not on yet, because of a few findings in the modules from csa.changes to csa.loops and in csa.calls:
-#   llvm-prefer-isa-or-dyn-cast-in-conditionals, readability-inconsistent-ifelse-braces, readability-qualified-auto,
-#   readability-redundant-nested-if, readability-static-accessed-through-instance
 
 Checks: >
   -*,
@@ -58,6 +54,7 @@ Checks: >
   -cppcoreguidelines-pro-type-const-cast,
   -cppcoreguidelines-special-member-functions,
   llvm-formatv-string,
+  llvm-prefer-isa-or-dyn-cast-in-conditionals,
   llvm-redundant-casting,
   llvm-twine-local,
   llvm-type-switch-case-types,
@@ -78,13 +75,9 @@ Checks: >
   -readability-function-cognitive-complexity,
   -readability-identifier-length,
   -readability-implicit-bool-conversion,
-  -readability-inconsistent-ifelse-braces,
   -readability-magic-numbers,
   -readability-named-parameter,
-  -readability-qualified-auto,
   -readability-redundant-member-init,
-  -readability-redundant-nested-if,
-  -readability-static-accessed-through-instance,
   -readability-trailing-comma
 
 WarningsAsErrors: "*"

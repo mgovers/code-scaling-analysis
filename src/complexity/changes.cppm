@@ -294,8 +294,7 @@ class Uses {
         if (name.starts_with(spelled))
             for (name.remove_prefix(spelled.size()); name.starts_with('.');) {
                 name.remove_prefix(1);
-                auto const end = std::ranges::find_if_not(name, isAsciiIdentifier);
-                std::string field{name.begin(), end};
+                auto field = name | std::views::take_while(isAsciiIdentifier) | std::ranges::to<std::string>();
                 name.remove_prefix(field.size());
                 if (name.starts_with('('))
                     break; // a member function
@@ -523,10 +522,11 @@ class Uses {
                     part.isElement = true;
                     if (op->getOperator() != OO_Arrow) // which is followed by a member
                         part.steps.emplace_back(op->getOperator() == OO_Star ? "*" : "[]");
-                } else if (movedFrom(call) != e)
+                } else if (movedFrom(call) != e) {
                     return false;
-                else if (i > 1 && isTaken(parents_[i - 2], part))
+                } else if (i > 1 && isTaken(parents_[i - 2], part)) {
                     return true;
+                }
             } else if (auto const *unary = dyn_cast<UnaryOperator>(outer)) {
                 if (unary->isIncrementDecrementOp())
                     return mayMove() && part.steps.empty();
