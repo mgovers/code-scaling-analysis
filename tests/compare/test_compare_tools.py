@@ -437,6 +437,7 @@ class CsaTest(ToolsTest):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--without"]:  # all classes but these
-        tests = [name for name, value in globals().items() if isinstance(value, type) and issubclass(value, ToolsTest)]
+        classes = {name: value for name, value in globals().items() if isinstance(value, type)}
+        tests = [name for name, value in classes.items() if issubclass(value, unittest.TestCase)]
         sys.argv[1:] = [name for name in tests if name not in sys.argv[2:]]
     unittest.main()

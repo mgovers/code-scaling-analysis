@@ -38,10 +38,10 @@ foreach(case IN LISTS CSA_TEST_CASES)
     )
     list(APPEND CSA_ANALYSIS_TARGETS analyze_${case})
 
-    # verifies the `// CHECK:` and `// XFAIL:` expectations of the case
+    # verifies the `// CHECK:` and `// XFAIL:` expectations of the case. `-scfl=1`: subcases within it are not filtered
     add_test(
         NAME case_${case}
-        COMMAND csa_tests "-tc=${CSA_CASES_TEST}" -sc=${case}
+        COMMAND csa_tests "-tc=${CSA_CASES_TEST}" -sc=${case} -scfl=1
     )
     set_tests_properties(
         case_${case}
