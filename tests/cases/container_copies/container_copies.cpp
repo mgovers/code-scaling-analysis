@@ -96,8 +96,7 @@
 // CHECK: ex::copies_swapped_result O(1) incomplete
 // CHECK: ex::copies_swapped_member O(1) incomplete
 // CHECK: ex::copies_swapped_row_in_call O(count(rows)) incomplete
-// the row is swapped back before the next element, but a loop that swaps what it goes through has no known size
-// XFAIL: ex::copies_swapped_row_in_row O(count(rows) + total(rows)) incomplete
+// CHECK: ex::copies_swapped_row_in_row O(count(rows) + total(rows)) incomplete
 // the caller copies `v` and `small` to pass them, which is counted, and the function copies something again
 // CHECK: ex::copies_value_in_call O(count(v)) incomplete
 // CHECK: ex::copies_swapped_in_closure O(count(small)) incomplete

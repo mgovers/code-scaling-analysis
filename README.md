@@ -149,12 +149,13 @@ checked. These are choices:
   key is there already. The same goes for giving the container to a function of the standard library that could change it
   itself, except for printing, formatting and what is in `std::ranges` other than `std::ranges::swap`. One that only
   passes it on, such as `std::make_unique` or `std::ref`, is like any other function that the loop calls, see below.
+  Swapping two rows of the same matrix does not count, because a name such as `rows[...]` stands for the largest row.
 
 And these are known gaps, which do not show in the result:
 
 - An overrider in another source file is not seen if there is one in this file.
 - A loop does not notice that a function that it calls makes a container, a bound or a row larger, or that this happens
-  through another name for it, such as a pointer. It also does not notice if the step becomes zero (`i += step`, or
+  through another name for it, such as a pointer, or `rows[b]` for `rows[a]` if `a` and `b` are the same. It also does not notice if the step becomes zero (`i += step`, or
   `i += block.size()` after reading an empty block).
 - A loop to an end that is kept in a variable does not notice that a constant or static member function, a lambda, or a
   function that gets a pointer to the container adds elements to it, as `tool.add(list)` can.

@@ -11,13 +11,17 @@ module;
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/PrettyPrinter.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtCXX.h"
+#include "clang/Basic/LangOptions.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <initializer_list>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -272,11 +276,13 @@ class Moves {
 // Members, and functions of the same name, of the standard library that never make a container larger. Those that
 // change the order of a list are not here: an iterator can then have more elements in front of it.
 constexpr auto neverEnlarge = std::to_array<StringRef>(
-    {"begin",     "end",      "rbegin",        "rend",          "data",          "at",        "front",
-     "back",      "top",      "value",         "find",          "erase",         "extract",   "clear",
-     "pop",       "pop_back", "lower_bound",   "upper_bound",   "equal_range",   "pop_front", "remove",
-     "remove_if", "unique",   "reserve",       "size",          "ssize",         "empty",     "cbegin",
-     "cend",      "fill",     "remove_prefix", "remove_suffix", "shrink_to_fit", "erase_if",  "flip"});
+    {"begin",         "end",           "rbegin",       "rend",          "data",          "at",
+     "front",         "back",          "top",          "value",         "find",          "erase",
+     "extract",       "clear",         "pop",          "pop_back",      "lower_bound",   "upper_bound",
+     "equal_range",   "pop_front",     "remove",       "remove_if",     "unique",        "reserve",
+     "size",          "ssize",         "empty",        "cbegin",        "cend",          "fill",
+     "remove_prefix", "remove_suffix", "before_begin", "cbefore_begin", "shrink_to_fit", "erase_if",
+     "flip"});
 
 // whether the function that has this parameter can change what it is given
 bool canChange(ParmVarDecl const *parameter) {
@@ -340,33 +346,40 @@ class Changed {
     bool contains(Stmt const *e, bool orLess) const {
         if (!e)
             return false;
-        if (auto const *trait = dyn_cast<UnaryExprOrTypeTraitExpr>(e);
-            trait && !trait->getTypeOfArgument()->isVariablyModifiedType()) // the size of a type stays the same
+        if (isSizeOfType(e))
             return false;
         if (auto const *ref = dyn_cast<DeclRefExpr>(e); ref && declared_.contains(ref->getDecl()))
             return true;
         if (isa<DeclRefExpr, MemberExpr, CXXDependentScopeMemberExpr, ArraySubscriptExpr, CXXOperatorCallExpr>(e) ||
             (isa<UnaryOperator>(e) && cast<UnaryOperator>(e)->getOpcode() == UO_Deref)) {
             std::string const text = symbols_.print(e);
-            if (changed_.contains(text) || enlarged_.contains(text) || (!orLess && decreased_.contains(text)))
+            if (changed_.contains(text) || (!orLess && decreased_.contains(text)))
                 return true;
         }
-        if (auto const *member = dyn_cast<MemberExpr>(e);
-            member && member->isArrow() && enlarged_.contains(whatIsAt(member->getBase())))
-            return true;
         return std::ranges::any_of(e->children(), [&](Stmt const *child) { return contains(child, orLess); });
     }
 
-    // Whether elements are added to `container`, or something is assigned to it. Which one it is was decided before the
-    // loop: `i` may change in a loop over `rows[i]`.
+    // Whether elements are added to `container` by a member with a known name, or something is assigned to it. Which
+    // one it is was decided before the loop: `i` may change in a loop over `rows[i]`.
     bool grows(Expr const *container) const {
-        std::string const name = symbols_.print(container->IgnoreParenImpCasts());
-        return changed_.contains(name) || enlarged_.contains(name);
+        return changed_.contains(symbols_.print(container->IgnoreParenImpCasts()));
     }
 
-    // the same for a loop to an end from before, for which MayGrow has the other ways to add elements
-    bool growsBeforeEnd(Expr const *container) const {
-        return changed_.contains(symbols_.print(container->IgnoreParenImpCasts()));
+    // Whether anything in `e` may be made larger in another way, which is less certain: the loop then has no known
+    // size, also if it has another bound.
+    bool enlarges(Stmt const *e) const {
+        if (!e || isSizeOfType(e))
+            return false;
+        if (auto const *member = dyn_cast<MemberExpr>(e); member && member->isArrow()) {
+            auto const *pointer = member->getBase()->IgnoreParenImpCasts();
+            if (isEnlarged("*" + symbols_.print(pointer), "*" + spelled(pointer)))
+                return true;
+        }
+        if (auto const *part = dyn_cast<Expr>(e);
+            part && isa<DeclRefExpr, MemberExpr, ArraySubscriptExpr, CXXOperatorCallExpr, UnaryOperator>(part) &&
+            isEnlarged(symbols_.print(part), spelled(part)))
+            return true;
+        return std::ranges::any_of(e->children(), [&](Stmt const *child) { return enlarges(child); });
     }
 
   private:
@@ -374,17 +387,39 @@ class Changed {
     std::set<ValueDecl const *> declared_;
     std::set<std::string> changed_;
     std::set<std::string> decreased_;
-    std::set<std::string> enlarged_; // what may have more elements, or be another one
+    std::map<std::string, std::set<std::string>> enlarged_; // names, and how they are written in the code
 
-    std::string whatIsAt(Expr const *pointer) const { return "*" + symbols_.print(pointer->IgnoreParenImpCasts()); }
+    // `sizeof`, unless it is that of an array of variable length
+    static bool isSizeOfType(Stmt const *e) {
+        auto const *trait = dyn_cast<UnaryExprOrTypeTraitExpr>(e);
+        return trait && !trait->getTypeOfArgument()->isVariablyModifiedType();
+    }
+
+    static std::string spelled(Expr const *e) {
+        std::string result;
+        llvm::raw_string_ostream out{result};
+        e->printPretty(out, nullptr, PrintingPolicy{LangOptions{}});
+        return result;
+    }
+
+    // `rows[a]` and `rows[b]` have the same name, `rows[...]`, but are not the same.
+    bool isEnlarged(std::string const &name, std::string const &spelling) const {
+        auto const found = enlarged_.find(name);
+        return found != enlarged_.end() && (!name.contains("...") || found->second.contains(spelling));
+    }
 
     // `p->swap(v)` and `std::swap(*p, v)` change what `p` is at. The second one leaves `p` itself alone.
     void enlarge(Expr const *container) {
         container = container->IgnoreParenImpCasts();
-        enlarged_.insert(symbols_.print(container));
+        enlarged_[symbols_.print(container)].insert(spelled(container));
         // `push_back(x)` in a class that derives from a container leaves its other members alone
         if (container->getType()->isPointerType() && !isa<CXXThisExpr>(container))
-            enlarged_.insert(whatIsAt(container));
+            enlarged_["*" + symbols_.print(container)].insert("*" + spelled(container));
+    }
+
+    // A name for elements stands for the largest one, which is still there if two of them are swapped.
+    bool isSameName(Expr const *a, Expr const *b) const {
+        return symbols_.print(a->IgnoreParenImpCasts()) == symbols_.print(b->IgnoreParenImpCasts());
     }
 
     // A function of the standard library can add elements to every container that it can change. `callee` is null if it
@@ -395,6 +430,8 @@ class Changed {
             llvm::is_contained({"make_format_args", "ref", "addressof"}, call.name))
             return;
         bool const isSwap = call.name == "swap"; // also of what holds or points to a container
+        if (isSwap && call.arguments.size() == 2 && isSameName(call.arguments[0], call.arguments[1]))
+            return;
         for (unsigned i = 0; i < std::min<std::size_t>(callee->getNumParams(), call.arguments.size()); ++i) {
             auto const *parameter = callee->getParamDecl(i);
             QualType const type = parameter->getType().getNonReferenceType();
@@ -424,9 +461,12 @@ class Changed {
             auto const *method = call->getMethodDecl();
             if (method && addsByName(method))
                 changed_.insert(symbols_.print(call->getImplicitObjectArgument()->IgnoreParenImpCasts()));
-            if (method && mayEnlarge(method)) {
+            bool const isSwap = method && method->getIdentifier() && method->getName() == "swap";
+            if (method && mayEnlarge(method) &&
+                !(isSwap && call->getNumArgs() == 1 &&
+                  isSameName(call->getImplicitObjectArgument(), call->getArg(0)))) {
                 enlarge(call->getImplicitObjectArgument());
-                if (method->getIdentifier() && method->getName() == "swap")
+                if (isSwap)
                     std::ranges::for_each(call->arguments(), [&](Expr const *other) { enlarge(other); });
             }
         } else if (auto const *e = dyn_cast<Expr>(s)) {
@@ -751,9 +791,10 @@ std::optional<std::vector<Expr const *>> startsOf(VarDecl const *counter, LoopPa
 
 } // namespace
 
-// Whether `body`, which runs for every element of `container`, visibly adds elements to that.
+// Whether `body`, which runs for every element of `container`, visibly adds elements to that. The loop keeps its end.
 export bool addsTo(Expr const *container, Stmt const *body, Symbols const &symbols) {
-    return Changed{{body}, symbols}.grows(container);
+    Changed const changed{{body}, symbols};
+    return changed.grows(container) || (!losesEnd(container) && changed.enlarges(container));
 }
 
 // What `loop` counts up to, if every iteration brings it closer to that. A bound that grows in the loop, or that is not
@@ -798,14 +839,18 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
             // an iterator can only get to another one of the same container
             if (auto const *container = type->isIntegerType() ? nullptr : iteratedContainer(rhs)) {
                 bool const isKept = variableOf(rhs->IgnoreImplicit()) != nullptr; // from before the loop
-                if ((isKept ? changed->growsBeforeEnd(container) : changed->grows(container)) ||
+                if (changed->grows(container) ||
                     (isKept && !losesEnd(container) && MayGrow{container, symbols}.in(loop.repeated())))
                     continue;
+                if (!isKept && (changed->enlarges(rhs) || changed->enlarges(container)))
+                    return std::nullopt;
                 return Count{.counter = counter, .bound = rhs, .container = container};
             }
             if (type->isPointerType()) {
                 if (rhs->isValueDependent() ||
                     !rhs->isNullPointerConstant(const_cast<ASTContext &>(ctx), Expr::NPC_ValueDependentIsNotNull)) {
+                    if (changed->enlarges(rhs))
+                        return std::nullopt;
                     auto const starts = startsOf(counter, loop, all, ctx);
                     return Count{.counter = counter,
                                  .bound = rhs,
@@ -828,6 +873,8 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
                 if (!bound || isBeyond || (op == BO_NE && starts->empty() && *bound < 1))
                     continue;
             }
+            if (changed->enlarges(rhs))
+                return std::nullopt;
             return Count{.counter = counter, .bound = rhs, .starts = *std::move(starts), .isKeptWithin = isKeptWithin};
         }
     }

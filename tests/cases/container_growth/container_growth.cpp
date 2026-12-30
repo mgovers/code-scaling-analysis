@@ -25,6 +25,8 @@
 // CHECK: ex::adds_by_inserter O(count(w)*iter@N) incomplete
 // CHECK: ex::adds_in_the_middle O(count(w)*iter@N) incomplete
 // CHECK: ex::adds_by_key O(iter@N*log(count(m))) incomplete
+// so it is unknown with another bound too, which a function can make larger
+// CHECK: ex::adds_by_key_up_to O(iter@N*log(count(m))) incomplete
 // CHECK: ex::adds_by_range_algorithm O(iter@N) incomplete
 // CHECK: ex::adds_behind_unique_pointer O(iter@N) incomplete
 //
@@ -32,6 +34,9 @@
 // CHECK: ex::adds_to_length O(iter@N) incomplete
 // the inserter is another name for the vector, made before the loop
 // XFAIL: ex::adds_by_kept_inserter O(iter@N)
+// these are not recognized as the same object
+// XFAIL: ex::Stack::doubles O(iter@N)
+// XFAIL: ex::assigns_pointee O(iter@N)
 //
 // controls: these only read the container, make it smaller, or change what is in it or another one
 //
@@ -63,6 +68,12 @@
 // CHECK: ex::reads_other_part O(count(p.first)) complete
 // the function gets a copy of the span
 // CHECK: ex::reads_copy O(count(s)) incomplete
+// another element than the one that the loop goes through
+// CHECK: ex::counts_next O(count(ways[...])*log(count(ways[...]))) complete
+// two rows of the same matrix, of which a name stands for the largest
+// CHECK: ex::swaps_rows O(count(rows[...])) complete
+// the end of a loop over a vector is kept, and what it is at goes with the swap
+// CHECK: ex::swaps_in_range_loop O(count(v)) complete
 // CHECK: ex::prints_arguments O(count(v)) incomplete
 // CHECK: ex::refers O(count(v)) complete
 // CHECK: ex::takes_address O(count(v)) complete
@@ -70,6 +81,8 @@
 // CHECK: ex::passes_on O(count(v)) incomplete
 // these visit v each time, which is not counted but listed
 // CHECK: ex::reads_by_range_algorithm O(count(v)) incomplete
+// sorting a list keeps its size, but can put more elements in front of an iterator
+// XFAIL: ex::sorts_list O(count(l)^2*log(count(l)))
 // CHECK: ex::sorts_by_range_algorithm O(count(v)) incomplete
 // CHECK: ex::prints O(count(v)) incomplete
 //
@@ -187,6 +200,13 @@ void adds_by_key(std::map<int, int> &m) {
         m[it->first + 1] = 0;
     }
 }
+void enlarge(std::size_t &n) { ++n; }
+void adds_by_key_up_to(std::map<int, int> &m, std::size_t n) {
+    for (std::size_t i = 0; i < m.size() && i < n; ++i) {
+        m[0] = 1;
+        enlarge(n);
+    }
+}
 void adds_by_range_algorithm(std::vector<int> &v, std::vector<int> const &w) {
     for (std::size_t i = 0; i < v.size(); ++i) {
         std::ranges::copy(w, std::back_inserter(v));
@@ -267,7 +287,17 @@ struct Stack : std::vector<int> {
             push_back(0);
         }
     }
+    void doubles() {
+        for (std::size_t i = 0; i < size(); ++i) {
+            push_back(0);
+        }
+    }
 };
+void assigns_pointee(std::vector<int> *v, std::vector<int> const *w) {
+    for (std::size_t i = 0; i < v->size(); ++i) {
+        *v = *w;
+    }
+}
 struct Shelf {
     std::vector<int> *full;
     std::vector<int> copy;
@@ -340,6 +370,27 @@ int reads_other_part(std::pair<std::vector<int>, int> &p) {
 void reads_copy(std::span<int> s) {
     for (std::size_t i = 0; i < s.size(); ++i) {
         auto const bytes = std::as_bytes(s);
+    }
+}
+void counts_next(std::vector<std::map<int, int>> &ways, std::size_t i) {
+    for (auto const &[sum, count] : ways[i]) {
+        ways[i + 1][sum] += count;
+    }
+}
+void swaps_rows(std::vector<std::vector<int>> &rows, std::size_t row) {
+    for (std::size_t i = 0; i < rows[0].size(); ++i) {
+        std::swap(rows[0], rows[row]);
+        rows[0].swap(rows[row]);
+    }
+}
+void swaps_in_range_loop(std::vector<int> &v, std::vector<int> &w) {
+    for (int const x : v) {
+        v.swap(w);
+    }
+}
+void sorts_list(std::list<int> &l) {
+    for (std::size_t i = 0; i < l.size(); ++i) {
+        l.sort();
     }
 }
 void prints_arguments(std::vector<int> &v) {
