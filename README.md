@@ -144,7 +144,9 @@ checked. These are choices:
 - The start of a loop is taken as not negative, unless the function shows that it can be.
 - The size of a loop is what it is at the start. If the loop itself visibly makes it larger, the loop is `iter@N`. So is
   a loop to an end that is kept in a variable (`it != end`), if it does more with the container than reading it, unless
-  adding elements would make that end invalid, as for a vector.
+  adding elements would make that end invalid, as for a vector. Calling a member function that can change a container of
+  the standard library counts as making it larger, unless it is known never to do that. So `m[key]` counts, also if the
+  key is there already.
 
 And these are known gaps, which do not show in the result:
 
