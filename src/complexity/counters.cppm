@@ -272,11 +272,40 @@ class Moves {
 // Members, and functions of the same name, of the standard library that never make a container larger. Those that
 // change the order of a list are not here: an iterator can then have more elements in front of it.
 constexpr auto neverEnlarge = std::to_array<StringRef>(
-    {"begin",     "end",      "rbegin",        "rend",          "data",         "at",        "front",
-     "back",      "top",      "value",         "find",          "erase",        "extract",   "clear",
-     "pop",       "pop_back", "lower_bound",   "upper_bound",   "equal_range",  "pop_front", "remove",
-     "remove_if", "unique",   "reserve",       "size",          "ssize",        "empty",     "cbegin",
-     "cend",      "fill",     "remove_prefix", "remove_suffix", "shrink_to_fit"});
+    {"begin",     "end",      "rbegin",        "rend",          "data",          "at",        "front",
+     "back",      "top",      "value",         "find",          "erase",         "extract",   "clear",
+     "pop",       "pop_back", "lower_bound",   "upper_bound",   "equal_range",   "pop_front", "remove",
+     "remove_if", "unique",   "reserve",       "size",          "ssize",         "empty",     "cbegin",
+     "cend",      "fill",     "remove_prefix", "remove_suffix", "shrink_to_fit", "erase_if",  "flip"});
+
+// functions of the standard library that only read or copy what they are given
+constexpr auto onlyRead =
+    std::to_array<StringRef>({"print", "println", "format", "format_to", "format_to_n", "formatted_size",
+                              "make_format_args", "make_wformat_args", "make_pair", "make_tuple"});
+
+bool isInStdRanges(Decl const *decl) {
+    for (auto const *dc = decl->getDeclContext(); dc; dc = dc->getParent())
+        if (auto const *space = dyn_cast<NamespaceDecl>(dc);
+            space && space->getName() == "ranges" && space->getParent()->isStdNamespace())
+            return true;
+    return false;
+}
+
+// Whether `call` calls a function of the standard library that never makes larger what it is given. What is in
+// `std::ranges` gets a range of any type, and changes at most its elements. The exceptions there are functions for
+// objects, which can be containers.
+bool neverEnlarges(CallExpr const *call) {
+    auto const *callee = call->getDirectCallee();
+    if (auto const *method = isa<CXXMemberCallExpr>(call) ? dyn_cast_or_null<CXXMethodDecl>(callee) : nullptr)
+        return method->getParent()->isInStdNamespace() && method->getIdentifier() &&
+               llvm::is_contained(neverEnlarge, method->getName());
+    auto const standard = standardCall(call);
+    if (!standard || !callee)
+        return false;
+    if (isInStdRanges(callee))
+        return !llvm::is_contained({"swap", "construct_at"}, standard->name);
+    return llvm::is_contained(neverEnlarge, standard->name) || llvm::is_contained(onlyRead, standard->name);
+}
 
 // Whether calling `method` may make its object larger. What a member of another class does is only guessed from its
 // name.
@@ -289,9 +318,11 @@ bool mayEnlarge(CXXMethodDecl const *method) {
                                   identifier->getName());
     if (method->isConst() || method->isStatic())
         return false;
+    StringRef const name = method->getParent()->getName();
+    if (name == "bitset") // its size is part of the type
+        return false;
     if (method->getOverloadedOperator() == OO_Subscript) // that of a map adds what it does not find
-        return !llvm::is_contained({"vector", "basic_string", "array", "deque", "span", "valarray", "bitset"},
-                                   method->getParent()->getName());
+        return !llvm::is_contained({"vector", "basic_string", "array", "deque", "span", "valarray"}, name);
     if (llvm::is_contained({OO_Star, OO_Arrow}, method->getOverloadedOperator()))
         return false;
     return !identifier || !llvm::is_contained(neverEnlarge, identifier->getName());
@@ -349,7 +380,7 @@ class Changed {
     // A function of the standard library can add elements to every container that it can change. `callee` is null if it
     // is not known.
     void enlargeArguments(StandardCall const &call, FunctionDecl const *callee) {
-        if (!callee || llvm::is_contained(neverEnlarge, call.name))
+        if (!callee)
             return;
         for (auto const &[parameter, argument] : std::views::zip(callee->parameters(), call.arguments)) {
             QualType const type = parameter->getType().getNonReferenceType();
@@ -383,7 +414,7 @@ class Changed {
                     std::ranges::for_each(call->arguments(), [&](Expr const *other) { enlarge(other); });
             }
         } else if (auto const *e = dyn_cast<Expr>(s)) {
-            if (auto const standard = standardCall(e); standard && !movedFrom(e))
+            if (auto const standard = standardCall(e); standard && !movedFrom(e) && !neverEnlarges(cast<CallExpr>(e)))
                 enlargeArguments(*standard, cast<CallExpr>(e)->getDirectCallee());
         }
         if (auto const *lambda = dyn_cast<LambdaExpr>(s))
@@ -410,8 +441,14 @@ class MayGrow {
     MayGrow(Expr const *container, Symbols const &symbols) : symbols_(symbols) {
         for (Expr const *e = container->IgnoreParenImpCasts(); e;) {
             names_.insert(symbols_.print(e));
+            if (e->getType()->isPointerType())
+                names_.insert("*" + symbols_.print(e));
             auto const *member = dyn_cast<MemberExpr>(e);
-            e = member ? member->getBase()->IgnoreParenImpCasts() : nullptr;
+            auto const *unary = dyn_cast<UnaryOperator>(e);
+            if (member)
+                e = member->getBase()->IgnoreParenImpCasts();
+            else
+                e = unary && unary->getOpcode() == UO_Deref ? unary->getSubExpr()->IgnoreParenImpCasts() : nullptr;
             if (e && isa<CXXThisExpr>(e)) {
                 isOwnMember_ = true;
                 break;
@@ -435,34 +472,49 @@ class MayGrow {
                                          names_.contains(symbols_.print(e));
     }
 
-    static bool onlyReads(FunctionDecl const *fd) {
-        auto const *method = dyn_cast_or_null<CXXMethodDecl>(fd);
-        if (method && (method->isConst() || method->isStatic()))
+    // whether nothing can be added through an expression of this type
+    static bool isReadOnly(QualType type) {
+        return (type->isPointerType() ? type->getPointeeType() : type).isConstQualified();
+    }
+
+    // The types of the callee count as well: in a template, Clang has not converted the arguments to them yet.
+    bool inCall(CallExpr const *call) const {
+        auto const *callee = call->getDirectCallee();
+        auto const *method = dyn_cast_or_null<CXXMethodDecl>(callee);
+        bool const isKept = neverEnlarges(call);
+        auto mayGrow = [&](Expr const *operand, bool isConstant) {
+            return isPart(operand) ? !isKept && !isConstant && !isReadOnly(operand->getType()) : in(operand);
+        };
+        bool const isConstMember = method && method->isConst();
+        auto const *member = method ? dyn_cast<MemberExpr>(call->getCallee()->IgnoreParens()) : nullptr;
+        if (member ? !method->isStatic() && mayGrow(member->getBase(), isConstMember) : in(call->getCallee()))
             return true;
-        return fd && (method ? method->getParent()->isInStdNamespace() : fd->isInStdNamespace()) &&
-               fd->getIdentifier() && llvm::is_contained(neverEnlarge, fd->getName());
+        // the object of an operator is its first argument, but not a parameter
+        unsigned const first = isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction();
+        for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+            bool const isParameter = callee && i >= first && i - first < callee->getNumParams();
+            bool const isConstant =
+                i < first ? isConstMember
+                          : isParameter && isReadOnly(callee->getParamDecl(i - first)->getType().getNonReferenceType());
+            if (mayGrow(call->getArg(i), isConstant))
+                return true;
+        }
+        return false;
     }
 
     bool in(Stmt const *s) const {
         if (!s)
             return false;
         if (auto const *cast = dyn_cast<ImplicitCastExpr>(s)) { // read, or passed as a constant
-            QualType const type = cast->getType();
-            bool const isRead = cast->getCastKind() == CK_LValueToRValue || type.isConstQualified() ||
-                                (type->isPointerType() && type->getPointeeType().isConstQualified());
+            bool const isRead = cast->getCastKind() == CK_LValueToRValue || isReadOnly(cast->getType());
             if (isRead && isPart(cast->getSubExpr()))
                 return false;
         } else if (auto const *member = dyn_cast<MemberExpr>(s);
                    member && !isa<CXXMethodDecl>(member->getMemberDecl())) {
             if (!isPart(member) && isPart(member->getBase())) // another part of the same object
                 return false;
-        } else if (auto const *call = dyn_cast<CallExpr>(s); call && onlyReads(call->getDirectCallee())) {
-            auto const *method = dyn_cast<CXXMemberCallExpr>(call);
-            auto const *object = method ? method->getImplicitObjectArgument() : nullptr;
-            if (object && !isPart(object) && in(object))
-                return true;
-            return std::ranges::any_of(call->arguments(),
-                                       [&](Expr const *argument) { return !isPart(argument) && in(argument); });
+        } else if (auto const *call = dyn_cast<CallExpr>(s)) {
+            return inCall(call);
         } else if (auto const *range = dyn_cast<CXXForRangeStmt>(s)) {
             return (!isPart(range->getRangeInit()) && in(range->getRangeInit())) || in(range->getBody());
         }

@@ -146,7 +146,8 @@ checked. These are choices:
   a loop to an end that is kept in a variable (`it != end`), if it does more with the container than reading it, unless
   adding elements would make that end invalid, as for a vector. Calling a member function that can change a container of
   the standard library counts as making it larger, unless it is known never to do that. So `m[key]` counts, also if the
-  key is there already.
+  key is there already. The same goes for giving the container to a function of the standard library that could change it,
+  except for printing and formatting, and those in `std::ranges` other than `std::ranges::swap`.
 
 And these are known gaps, which do not show in the result:
 

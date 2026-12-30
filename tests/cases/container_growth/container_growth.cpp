@@ -21,6 +21,7 @@
 // CHECK: ex::adds_by_inserter O(count(w)*iter@N) incomplete
 // CHECK: ex::adds_in_the_middle O(count(w)*iter@N) incomplete
 // CHECK: ex::adds_by_key O(iter@N*log(count(m))) incomplete
+// CHECK: ex::adds_by_range_algorithm O(iter@N) incomplete
 // the inserter is another name for the vector, made before the loop
 // XFAIL: ex::adds_by_kept_inserter O(iter@N)
 //
@@ -34,15 +35,41 @@
 // CHECK: ex::swaps_elements O(count(v)) complete
 // CHECK: ex::adds_to_fixed_array O(1) complete
 // CHECK: ex::adds_to_other_by_key O(count(v)*log(count(m))) complete
-// this one leaves the size alone and visits v each time, but not every function of the library is known for that
-// XFAIL: ex::reads_by_range_algorithm O(count(v)^2)
+// CHECK: ex::copies_into_pair O(count(v)) incomplete
+// CHECK: ex::removes_some O(count(v)^2) complete
+// CHECK: ex::sets_bits O(1) incomplete
+// these visit v each time, which is not counted but listed
+// CHECK: ex::reads_by_range_algorithm O(count(v)) incomplete
+// CHECK: ex::sorts_by_range_algorithm O(count(v)) incomplete
+// CHECK: ex::prints O(count(v)) incomplete
+//
+// The end of a list stays valid when the list grows, so a loop to an end from before can get elements that it adds.
+// A function that is given the list can add some, also if it is a constant member of its own class:
+//
+// CHECK: ex::adds_by_const_member O(iter@N) incomplete
+// CHECK: ex::adds_by_static_member O(iter@N) incomplete
+// CHECK: ex::adds_by_lambda O(iter@N) incomplete
+// CHECK: ex::adds_to_constant O(iter@N) incomplete
+// CHECK: ex::adds_through_pointer O(iter@N) incomplete
+// CHECK: ex::adds_to_pointee O(iter@N) incomplete
+//
+// controls: the function gets the list as a constant, or is one of the library that does not add elements
+//
+// CHECK: ex::passes_to_const_member O(count(l)) complete
+// CHECK: ex::passes_constant O(count(l)) complete
+// CHECK: ex::passes_to_lambda O(count(l)) complete
+// CHECK: ex::passes_pointer_to_constant O(count(l)) complete
+// CHECK: ex::passes_to_range_algorithm O(count(l)) incomplete
+// CHECK: ex::prints_list O(count(l)) incomplete
 
 #include <algorithm>
+#include <bitset>
 #include <cstddef>
 #include <iterator>
 #include <list>
 #include <map>
 #include <optional>
+#include <print>
 #include <utility>
 #include <vector>
 
@@ -103,6 +130,11 @@ void adds_by_key(std::map<int, int> &m) {
         m[it->first + 1] = 0;
     }
 }
+void adds_by_range_algorithm(std::vector<int> &v, std::vector<int> const &w) {
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        std::ranges::copy(w, std::back_inserter(v));
+    }
+}
 
 int reads(std::vector<int> &v) {
     int sum = 0;
@@ -122,6 +154,31 @@ int reads_by_range_algorithm(std::vector<int> &v) {
         sum += std::ranges::max(v);
     }
     return sum;
+}
+void sorts_by_range_algorithm(std::vector<int> &v) {
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        std::ranges::sort(v);
+    }
+}
+void prints(std::vector<int> &v) {
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        std::println("{}", v);
+    }
+}
+void copies_into_pair(std::vector<int> &v) {
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        auto const copy = std::make_pair(i, v);
+    }
+}
+void removes_some(std::vector<int> &v) {
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        std::erase_if(v, [](int x) { return x < 0; });
+    }
+}
+void sets_bits(std::bitset<64> &bits) {
+    for (std::size_t i = 0; i < bits.size(); ++i) {
+        bits.set(i);
+    }
 }
 void finds(std::map<int, int> &m) {
     for (std::size_t i = 0; i < m.size(); ++i) {
@@ -152,6 +209,88 @@ void adds_to_fixed_array() {
 void adds_to_other_by_key(std::vector<int> const &v, std::map<int, int> &m) {
     for (std::size_t i = 0; i < v.size(); ++i) {
         m[v[i]] = 0;
+    }
+}
+
+struct Tool {
+    void add(std::list<int> &l) const { l.push_back(1); }
+    void add_to(std::list<int> *l) const { l->push_back(1); }
+    static void add_static(std::list<int> &l) { l.push_back(1); }
+    bool look(std::list<int> const &l) const { return l.empty(); }
+    bool look_at(std::list<int> const *l) const { return l->empty(); }
+};
+void adds_by_const_member(Tool const &tool, std::list<int> &l) {
+    auto const end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        tool.add(l);
+    }
+}
+void adds_by_static_member(std::list<int> &l) {
+    auto const end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        Tool::add_static(l);
+    }
+}
+void adds_by_lambda(std::list<int> &l) {
+    auto const add = [](std::list<int> &list) { list.push_back(1); };
+    auto const end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        add(l);
+    }
+}
+void adds_to_constant(std::list<int> const &l) {
+    auto const end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        const_cast<std::list<int> &>(l).push_back(1);
+    }
+}
+void adds_through_pointer(Tool const &tool, std::list<int> *l) {
+    auto const end = l->end();
+    for (auto it = l->begin(); it != end; ++it) {
+        tool.add_to(l);
+    }
+}
+void adds_to_pointee(Tool const &tool, std::list<int> *l) {
+    auto const end = l->end();
+    for (auto it = l->begin(); it != end; ++it) {
+        tool.add(*l);
+    }
+}
+void passes_to_const_member(Tool const &tool, std::list<int> &l) {
+    auto const end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        tool.look(l);
+    }
+}
+void passes_constant(Tool const &tool, std::list<int> const &l) {
+    auto const end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        tool.look(l);
+    }
+}
+void passes_to_lambda(std::list<int> &l) {
+    auto const look = [](auto const &list) { return list.empty(); };
+    auto const end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        look(l);
+    }
+}
+void passes_pointer_to_constant(Tool const &tool, std::list<int> *l) {
+    auto const end = l->end();
+    for (auto it = l->begin(); it != end; ++it) {
+        tool.look_at(l);
+    }
+}
+void passes_to_range_algorithm(std::list<int> &l) {
+    auto const end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        std::ranges::replace(l, 1, 2);
+    }
+}
+void prints_list(std::list<int> &l) {
+    auto const end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        std::println("{}", l);
     }
 }
 } // namespace ex
