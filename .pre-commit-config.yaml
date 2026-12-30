@@ -42,6 +42,14 @@ repos:
         language: system
         pass_filenames: false
         files: ^\.github/
+      - id: links
+        name: links
+        # Files, directories and headings that Markdown links to; web links are not checked. "." skips what git ignores, and
+        # --hidden adds .agents. All files, always: removing or renaming a file breaks links in files that did not change
+        entry: uv run --frozen lychee --offline --include-fragments=anchor-only --hidden --extensions=md --no-progress .
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: hidden-characters
         name: hidden-characters
         # Characters that a reader does not see, or that look like a space but are none. A line shows what is refused, as

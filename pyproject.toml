@@ -21,6 +21,7 @@ lint = [
     "reuse[charset-normalizer,chardet]", # license check
     "ruff",                              # Python linter and formatter
     "zizmor",                            # security of the GitHub workflows
+    "lychee-bin",                        # broken links in the documentation
 ]
 build = ["cmake>=4", "ninja"]
 dev = [{ include-group = "lint" }, { include-group = "build" }]
