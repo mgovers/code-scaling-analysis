@@ -278,41 +278,15 @@ constexpr auto neverEnlarge = std::to_array<StringRef>(
      "remove_if", "unique",   "reserve",       "size",          "ssize",         "empty",     "cbegin",
      "cend",      "fill",     "remove_prefix", "remove_suffix", "shrink_to_fit", "erase_if",  "flip"});
 
-// functions of the standard library that only read what they are given
-constexpr auto onlyRead = std::to_array<StringRef>({"print", "println", "format", "format_to", "format_to_n",
-                                                    "formatted_size", "make_format_args", "make_wformat_args"});
-
-bool isInStdRanges(Decl const *decl) {
-    for (auto const *dc = decl->getDeclContext(); dc; dc = dc->getParent())
-        if (auto const *space = dyn_cast<NamespaceDecl>(dc);
-            space && space->getName() == "ranges" && space->getParent()->isStdNamespace())
-            return true;
-    return false;
-}
-
-// Whether `call` calls a function of the standard library that never makes larger what it is given. What is in
-// `std::ranges` gets a range of any type, and changes at most its elements. The exceptions there are functions for
-// objects, which can be containers.
-bool neverEnlarges(CallExpr const *call) {
-    auto const *callee = call->getDirectCallee();
-    if (auto const *method = isa<CXXMemberCallExpr>(call) ? dyn_cast_or_null<CXXMethodDecl>(callee) : nullptr)
-        return method->getParent()->isInStdNamespace() && method->getIdentifier() &&
-               llvm::is_contained(neverEnlarge, method->getName());
-    auto const standard = standardCall(call);
-    if (!standard || !callee)
-        return false;
-    if (isInStdRanges(callee))
-        return !llvm::is_contained({"swap", "construct_at"}, standard->name);
-    return llvm::is_contained(neverEnlarge, standard->name) || llvm::is_contained(onlyRead, standard->name);
-}
-
 // whether the function that has this parameter can change what it is given
 bool canChange(ParmVarDecl const *parameter) {
     QualType const type = parameter->getType();
     return type->isLValueReferenceType() && !type.getNonReferenceType().isConstQualified();
 }
 
-// Whether argument `i` is only passed on, as by `std::make_unique`: what other code does with it is not followed.
+// Whether the parameter for argument `i` takes a value of any kind (`T &&`). A function of the standard library has
+// such a parameter for a range, of which it can only change the elements, for a value to print, and for what it passes
+// on, as `std::make_unique` does. What other code does with that is not followed. The exception is `std::ranges::swap`.
 bool isForwarded(FunctionDecl const *callee, unsigned i) {
     auto const *made = callee->getPrimaryTemplate();
     auto const *pattern = made ? made->getTemplatedDecl() : nullptr;
@@ -330,27 +304,30 @@ bool hasFixedSize(CXXRecordDecl const *record) {
            llvm::is_contained({"array", "bitset"}, record->getName());
 }
 
+// whether `method` is known by its name to add elements, also in a class that is not of the library
+bool addsByName(CXXMethodDecl const *method) {
+    return method->getIdentifier() &&
+           llvm::is_contained({"push_back", "push_front", "push", "emplace_back", "emplace_front", "emplace",
+                               "try_emplace", "insert", "insert_or_assign", "append", "assign", "resize"},
+                              method->getName());
+}
+
 // Whether calling `method` may make its object larger. What a member of another class does is only guessed from its
 // name.
 bool mayEnlarge(CXXMethodDecl const *method) {
+    if (hasFixedSize(method->getParent()))
+        return false;
     auto const *identifier = method->getIdentifier();
-    if (identifier && identifier->getName() == "swap" && !hasFixedSize(method->getParent())) // or two of its elements
-        return std::ranges::any_of(method->parameters(), [](ParmVarDecl const *parameter) {
-            return canChange(parameter) && parameter->getType().getNonReferenceType()->isRecordType();
-        });
+    if (identifier && identifier->getName() == "swap") // with another object, or two elements by their numbers
+        return std::ranges::any_of(method->parameters(), canChange);
     if (!isOfLibrary(method->getParent()))
-        return identifier &&
-               llvm::is_contained({"push_back", "push_front", "push", "emplace_back", "emplace_front", "emplace",
-                                   "try_emplace", "insert", "insert_or_assign", "append", "assign", "resize"},
-                                  identifier->getName());
-    if (method->isConst() || method->isStatic() || hasFixedSize(method->getParent()))
+        return addsByName(method);
+    if (method->isConst())
         return false;
     if (method->getOverloadedOperator() == OO_Subscript) // that of a map adds what it does not find
         return !llvm::is_contained({"vector", "basic_string", "deque", "span", "valarray"},
                                    method->getParent()->getName());
-    if (llvm::is_contained({OO_Star, OO_Arrow}, method->getOverloadedOperator()))
-        return false;
-    return !identifier || !llvm::is_contained(neverEnlarge, identifier->getName());
+    return identifier && !llvm::is_contained(neverEnlarge, identifier->getName());
 }
 
 // what a loop changes other than its counter, as far as it is written in the loop itself
@@ -373,26 +350,27 @@ class Changed {
         if (isa<DeclRefExpr, MemberExpr, CXXDependentScopeMemberExpr, ArraySubscriptExpr, CXXOperatorCallExpr>(e) ||
             (isa<UnaryOperator>(e) && cast<UnaryOperator>(e)->getOpcode() == UO_Deref)) {
             std::string const text = symbols_.print(e);
-            if (changed_.contains(text) || pointers_.contains(text) || (!orLess && decreased_.contains(text)))
+            if (changed_.contains(text) || enlarged_.contains(text) || (!orLess && decreased_.contains(text)))
                 return true;
         }
+        if (auto const *pointer = pointerIn(e); pointer && enlarged_.contains(whatIsAt(pointer)))
+            return true;
         return std::ranges::any_of(e->children(), [&](Stmt const *child) { return contains(child, orLess); });
-    }
-
-    // whether the loop may have another end if it goes to `bound`
-    bool moves(Expr const *bound) const {
-        Expr const *place = bound->IgnoreParenImpCasts();
-        if (isa<DeclRefExpr>(place) && pointers_.contains(symbols_.print(place)))
-            return declared_.contains(cast<DeclRefExpr>(place)->getDecl()) ||
-                   changed_.contains(symbols_.print(place)); // a pointer stays where it is if what is there changes
-        return contains(bound, true);
     }
 
     // Whether elements are added to `container`, or something is assigned to it. Which one it is was decided before the
     // loop: `i` may change in a loop over `rows[i]`.
     bool grows(Expr const *container) const {
-        std::string const name = symbols_.print(container->IgnoreParenImpCasts());
-        return changed_.contains(name) || pointers_.contains(name);
+        container = container->IgnoreParenImpCasts();
+        std::string const name = symbols_.print(container);
+        // `*l` is also how an element of a list `l` is printed
+        return changed_.contains(name) || enlarged_.contains(name) ||
+               (!isContainer(container->getType()) && enlarged_.contains(whatIsAt(container)));
+    }
+
+    // the same for a loop to an end from before, for which MayGrow has the other ways to add elements
+    bool growsBeforeEnd(Expr const *container) const {
+        return changed_.contains(symbols_.print(container->IgnoreParenImpCasts()));
     }
 
   private:
@@ -400,39 +378,40 @@ class Changed {
     std::set<ValueDecl const *> declared_;
     std::set<std::string> changed_;
     std::set<std::string> decreased_;
-    std::set<std::string> pointers_; // to what may be made larger
+    std::set<std::string> enlarged_; // what may have more elements, or be another one
 
-    // `p->swap(v)` and `std::swap(*p, v)` change both `*p` and what is reached with `p->`, but not `p`
+    std::string whatIsAt(Expr const *pointer) const { return "*" + symbols_.print(pointer->IgnoreParenImpCasts()); }
+
+    // `p` in `p->size`, or null
+    static Expr const *pointerIn(Stmt const *e) {
+        if (auto const *member = dyn_cast<MemberExpr>(e))
+            return member->isArrow() ? member->getBase() : nullptr;
+        auto const *call = dyn_cast<CXXOperatorCallExpr>(e);
+        return call && call->getOperator() == OO_Arrow ? call->getArg(0) : nullptr;
+    }
+
+    // `p->swap(v)` and `std::swap(*p, v)` change what `p` is at. The second one leaves `p` itself alone.
     void enlarge(Expr const *container) {
         container = container->IgnoreParenImpCasts();
-        if (!container->getType()->isPointerType())
-            changed_.insert(symbols_.print(container));
-        auto const op = operation(container);
-        if (op && !op->rhs && llvm::is_contained({OO_Star, OO_Arrow}, op->kind))
-            container = op->lhs->IgnoreParenImpCasts();
-        else if (!container->getType()->isPointerType())
-            return;
-        std::string const pointer = symbols_.print(container);
-        pointers_.insert(pointer);
-        changed_.insert("*" + pointer);
+        enlarged_.insert(symbols_.print(container));
+        if (auto const *pointer = container->getType()->isPointerType() ? container : pointerIn(container))
+            enlarged_.insert(whatIsAt(pointer));
     }
 
     // A function of the standard library can add elements to every container that it can change. `callee` is null if it
     // is not known.
     void enlargeArguments(StandardCall const &call, FunctionDecl const *callee) {
-        if (!callee || llvm::is_contained({"ref", "addressof"}, call.name)) // another name for it is not followed
+        // these only read it, or give another name for it, which is not followed
+        if (!callee || llvm::is_contained(neverEnlarge, call.name) ||
+            llvm::is_contained({"make_format_args", "ref", "addressof"}, call.name))
             return;
         bool const isSwap = call.name == "swap"; // also of what holds or points to a container
         for (unsigned i = 0; i < std::min<std::size_t>(callee->getNumParams(), call.arguments.size()); ++i) {
             auto const *parameter = callee->getParamDecl(i);
             QualType const type = parameter->getType().getNonReferenceType();
-            if (!canChange(parameter) || hasFixedSize(type->getAsCXXRecordDecl()))
-                continue;
-            if (!isSwap && (!isContainer(type) || isForwarded(callee, i)))
-                continue;
-            if (isSwap && type->isPointerType()) // it points to something else then
-                changed_.insert(symbols_.print(call.arguments[i]->IgnoreParenImpCasts()));
-            enlarge(call.arguments[i]);
+            if (canChange(parameter) && !hasFixedSize(type->getAsCXXRecordDecl()) &&
+                (isSwap || (isContainer(type) && !isForwarded(callee, i))))
+                enlarge(call.arguments[i]);
         }
     }
 
@@ -450,10 +429,12 @@ class Changed {
                 (isLess ? decreased_ : changed_).insert(symbols_.print(op->lhs->IgnoreParens()));
             auto const *call = dyn_cast<CXXOperatorCallExpr>(s);
             auto const *method = call ? dyn_cast_or_null<CXXMethodDecl>(call->getDirectCallee()) : nullptr;
-            if (method && !isLess && mayEnlarge(method))
+            if (method && op->kind == OO_Subscript && mayEnlarge(method))
                 enlarge(op->lhs);
         } else if (auto const *call = dyn_cast<CXXMemberCallExpr>(s)) {
             auto const *method = call->getMethodDecl();
+            if (method && addsByName(method))
+                changed_.insert(symbols_.print(call->getImplicitObjectArgument()->IgnoreParenImpCasts()));
             if (method && mayEnlarge(method)) {
                 enlarge(call->getImplicitObjectArgument());
                 if (method->getIdentifier() && method->getName() == "swap")
@@ -462,7 +443,7 @@ class Changed {
                             enlarge(other);
             }
         } else if (auto const *e = dyn_cast<Expr>(s)) {
-            if (auto const standard = standardCall(e); standard && !movedFrom(e) && !neverEnlarges(cast<CallExpr>(e)))
+            if (auto const standard = standardCall(e); standard && !movedFrom(e))
                 enlargeArguments(*standard, cast<CallExpr>(e)->getDirectCallee());
         }
         if (auto const *lambda = dyn_cast<LambdaExpr>(s))
@@ -489,14 +470,8 @@ class MayGrow {
     MayGrow(Expr const *container, Symbols const &symbols) : symbols_(symbols) {
         for (Expr const *e = container->IgnoreParenImpCasts(); e;) {
             names_.insert(symbols_.print(e));
-            if (e->getType()->isPointerType())
-                names_.insert("*" + symbols_.print(e));
             auto const *member = dyn_cast<MemberExpr>(e);
-            auto const *unary = dyn_cast<UnaryOperator>(e);
-            if (member)
-                e = member->getBase()->IgnoreParenImpCasts();
-            else
-                e = unary && unary->getOpcode() == UO_Deref ? unary->getSubExpr()->IgnoreParenImpCasts() : nullptr;
+            e = member ? member->getBase()->IgnoreParenImpCasts() : nullptr;
             if (e && isa<CXXThisExpr>(e)) {
                 isOwnMember_ = true;
                 break;
@@ -520,59 +495,37 @@ class MayGrow {
                                          names_.contains(symbols_.print(e));
     }
 
-    // whether nothing can be added through an expression of this type
-    static bool isReadOnly(QualType type) {
-        return (type->isPointerType() ? type->getPointeeType() : type).isConstQualified();
-    }
-
-    // What is given as a constant is taken as only read if it is converted to one for the call, or if the function is a
-    // constant or static member. In other cases it can have been a constant before, which says less: a constant object
-    // can hold a pointer or reference to the container.
-    bool inCall(CallExpr const *call) const {
-        auto const *callee = call->getDirectCallee();
-        auto const *method = dyn_cast_or_null<CXXMethodDecl>(callee);
-        bool const isKept = neverEnlarges(call);
-        bool const isOnlyForReading = method && (method->isConst() || method->isStatic());
-        auto const *member = method ? dyn_cast<MemberExpr>(call->getCallee()->IgnoreParens()) : nullptr;
-        auto const mayGrowIn = [&](Expr const *object) {
-            return isPart(object) ? !isKept && !isOnlyForReading : in(object);
-        };
-        if (member ? !method->isStatic() && mayGrowIn(member->getBase()) : in(call->getCallee()))
+    static bool onlyReads(FunctionDecl const *fd) {
+        auto const *method = dyn_cast_or_null<CXXMethodDecl>(fd);
+        if (method && (method->isConst() || method->isStatic()))
             return true;
-        // the object of an operator is its first argument, but not a parameter
-        unsigned const first =
-            isa<CXXOperatorCallExpr>(call) && method && !method->isExplicitObjectMemberFunction() ? 1 : 0;
-        for (unsigned i = 0; i < call->getNumArgs(); ++i) {
-            auto const *argument = call->getArg(i);
-            if (i < first || !isPart(argument)) {
-                if (mayGrowIn(argument))
-                    return true;
-                continue;
-            }
-            // in a template, Clang has not converted the arguments yet
-            bool const isParameter = callee && i - first < callee->getNumParams();
-            bool const isConstant =
-                isReadOnly(argument->getType()) ||
-                (isParameter && isReadOnly(callee->getParamDecl(i - first)->getType().getNonReferenceType()));
-            if (!isKept && !(isConstant && (isOnlyForReading || isa<ImplicitCastExpr>(argument))))
-                return true;
-        }
-        return false;
+        return fd && (method ? method->getParent()->isInStdNamespace() : fd->isInStdNamespace()) &&
+               fd->getIdentifier() &&
+               llvm::is_contained({"begin", "end", "rbegin", "rend", "front", "back", "find", "lower_bound",
+                                   "upper_bound", "equal_range", "at", "erase", "pop_front", "pop_back", "clear"},
+                                  fd->getName());
     }
 
     bool in(Stmt const *s) const {
         if (!s)
             return false;
         if (auto const *cast = dyn_cast<ImplicitCastExpr>(s)) { // read, or passed as a constant
-            bool const isRead = cast->getCastKind() == CK_LValueToRValue || isReadOnly(cast->getType());
+            QualType const type = cast->getType();
+            bool const isRead = cast->getCastKind() == CK_LValueToRValue || type.isConstQualified() ||
+                                (type->isPointerType() && type->getPointeeType().isConstQualified());
             if (isRead && isPart(cast->getSubExpr()))
                 return false;
         } else if (auto const *member = dyn_cast<MemberExpr>(s);
                    member && !isa<CXXMethodDecl>(member->getMemberDecl())) {
             if (!isPart(member) && isPart(member->getBase())) // another part of the same object
                 return false;
-        } else if (auto const *call = dyn_cast<CallExpr>(s)) {
-            return inCall(call);
+        } else if (auto const *call = dyn_cast<CallExpr>(s); call && onlyReads(call->getDirectCallee())) {
+            auto const *method = dyn_cast<CXXMemberCallExpr>(call);
+            auto const *object = method ? method->getImplicitObjectArgument() : nullptr;
+            if (object && !isPart(object) && in(object))
+                return true;
+            return std::ranges::any_of(call->arguments(),
+                                       [&](Expr const *argument) { return !isPart(argument) && in(argument); });
         } else if (auto const *range = dyn_cast<CXXForRangeStmt>(s)) {
             return (!isPart(range->getRangeInit()) && in(range->getRangeInit())) || in(range->getBody());
         }
@@ -836,7 +789,7 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
             if (!changed)
                 changed.emplace(loop.repeated(), symbols);
             if (!moves.isKnown() || !moves.assigned().empty() || !goUp(moves.steps(), *changed, ctx) ||
-                !Progress{moves.steps()}.isMade(loop) || changed->moves(rhs))
+                !Progress{moves.steps()}.isMade(loop) || changed->contains(rhs, true))
                 continue;
             // Another name for the counter, a pointer to it or a lambda that changes it can be made before the loop.
             FunctionDecl const *def = nullptr;
@@ -858,7 +811,7 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
             // an iterator can only get to another one of the same container
             if (auto const *container = type->isIntegerType() ? nullptr : iteratedContainer(rhs)) {
                 bool const isKept = variableOf(rhs->IgnoreImplicit()) != nullptr; // from before the loop
-                if (changed->grows(container) ||
+                if ((isKept ? changed->growsBeforeEnd(container) : changed->grows(container)) ||
                     (isKept && !losesEnd(container) && MayGrow{container, symbols}.in(loop.repeated())))
                     continue;
                 return Count{.counter = counter, .bound = rhs, .container = container};

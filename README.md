@@ -147,15 +147,17 @@ checked. These are choices:
   adding elements would make that end invalid, as for a vector. Calling a member function that can change a container of
   the standard library counts as making it larger, unless it is known never to do that. So `m[key]` counts, also if the
   key is there already. The same goes for giving the container to a function of the standard library that could change it
-  itself, except for printing, formatting and the algorithms in `std::ranges`. One that only passes it on, such as
-  `std::make_unique` or `std::ref`, is like any other function that the loop calls, see below.
+  itself, except for printing, formatting and what is in `std::ranges` other than `std::ranges::swap`. One that only
+  passes it on, such as `std::make_unique` or `std::ref`, is like any other function that the loop calls, see below.
 
 And these are known gaps, which do not show in the result:
 
 - An overrider in another source file is not seen if there is one in this file.
 - A loop does not notice that a function that it calls makes a container, a bound or a row larger, or that this happens
-  through another name for it. It also does not notice if the step becomes zero (`i += step`, or `i += block.size()`
-  after reading an empty block).
+  through another name for it, such as a pointer. It also does not notice if the step becomes zero (`i += step`, or
+  `i += block.size()` after reading an empty block).
+- A loop to an end that is kept in a variable does not notice that a constant or static member function, a lambda, or a
+  function that gets a pointer to the container adds elements to it, as `tool.add(list)` can.
 - In a template that is not instantiated, a loop may not notice that its body changes the counter, such as through a call,
   and a start in braces (`for (T i{-first}; ...)`) is taken as zero.
 - Names leave out casts and `this->`, so two objects can get the same name, in loops and in copies. Examples are a
