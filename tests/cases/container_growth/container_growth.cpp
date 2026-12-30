@@ -60,6 +60,8 @@
 // CHECK: ex::reads_as_constant O(count(v)) complete
 // CHECK: ex::reads_larger O(count(v)) incomplete
 // CHECK: ex::reads_other_part O(count(p.first)) complete
+// the function gets a copy of the span
+// CHECK: ex::reads_copy O(count(s)) incomplete
 // CHECK: ex::prints_arguments O(count(v)) incomplete
 // CHECK: ex::refers O(count(v)) complete
 // CHECK: ex::takes_address O(count(v)) complete
@@ -107,6 +109,7 @@
 #include <optional>
 #include <print>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -324,6 +327,11 @@ int reads_other_part(std::pair<std::vector<int>, int> &p) {
         sum += std::get<1>(p);
     }
     return sum;
+}
+void reads_copy(std::span<int> s) {
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        auto const bytes = std::as_bytes(s);
+    }
 }
 void prints_arguments(std::vector<int> &v) {
     for (std::size_t i = 0; i < v.size(); ++i) {
