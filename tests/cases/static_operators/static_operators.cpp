@@ -5,34 +5,34 @@
 // The object of `f(n)` and `f[n]` is not a parameter of a static operator: its first parameter is `n`. `work(n)` is
 // O(n).
 //
-// XFAIL: ex::by_call O(n) complete
-// XFAIL: ex::by_subscript O(n) complete
-// XFAIL: ex::by_lambda O(n) complete
-// XFAIL: ex::by_variable O(n) complete
-// XFAIL: ex::second O(m) complete
-// XFAIL: ex::product O(m*n) complete
-// XFAIL: ex::none_and_default O(n) complete
-// XFAIL: ex::in_template O(m) complete
-// XFAIL: ex::made_by_static O(n) complete
+// CHECK: ex::by_call O(n) complete
+// CHECK: ex::by_subscript O(n) complete
+// CHECK: ex::by_lambda O(n) complete
+// CHECK: ex::by_variable O(n) complete
+// CHECK: ex::second O(m) complete
+// CHECK: ex::product O(m*n) complete
+// CHECK: ex::none_and_default O(n) complete
+// CHECK: ex::in_template O(m) complete
+// CHECK: ex::made_by_static O(n) complete
 //
 // What a function that is called in a loop does with the counter: `i` can go back, so the number of iterations is not
 // known. An explicit object is a parameter, so `i` is the second one there.
 //
-// XFAIL: ex::static_goes_back O(iter@N) incomplete
-// XFAIL: ex::explicit_goes_back O(iter@N) incomplete
+// CHECK: ex::static_goes_back O(iter@N) incomplete
+// CHECK: ex::explicit_goes_back O(iter@N) incomplete
 // CHECK: ex::member_goes_back O(iter@N) incomplete
-// XFAIL: ex::static_reads O(n) complete
+// CHECK: ex::static_reads O(n) complete
 //
 // Which row it gives: another one for each i, or n times the same one
 //
 // CHECK: ex::static_each_row O(n + total(row(...))) complete
 // CHECK: ex::static_same_row O(count(row(...))*n) complete
-// XFAIL: ex::explicit_each_row O(n + total(rows[...])) complete
-// XFAIL: ex::free_same_row O(count(first % i)*n) complete
+// CHECK: ex::explicit_each_row O(n + total(rows[...])) complete
+// CHECK: ex::free_same_row O(count(first % i)*n) complete
 //
 // The same row each time as well: `k` is a parameter of the function around the lambda, and not the one for `i`
 //
-// XFAIL: ex::captured_row O(count(row(...))*n) complete
+// CHECK: ex::captured_row O(count(row(...))*n) complete
 // CHECK: ex::captured_second O(count(row(...))*n) complete
 //
 // controls: the object is a parameter, or there is no object among the arguments

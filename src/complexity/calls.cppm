@@ -1662,9 +1662,7 @@ export class CallAnalyzer {
 
     static void bindArguments(Arguments &arguments, FunctionSummary const &summary, FunctionDecl const *def,
                               CallExpr const *call) {
-        auto const *method = dyn_cast<CXXMethodDecl>(def);
-        unsigned const offset =
-            isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction() ? 1 : 0;
+        unsigned const offset = firstArgument(call, def);
         for (unsigned i = 0; i < summary.params.size() && i + offset < call->getNumArgs(); ++i)
             if (summary.params[i])
                 arguments[*summary.params[i]].push_back(call->getArg(i + offset));
