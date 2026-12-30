@@ -37,6 +37,19 @@
 // CHECK: ex::negated_plus O(count(IntRange{...})) complete
 // CHECK: ex::changed_by_object O(count(IntRange{...})) complete
 //
+// A start can also become negative where it is easy to miss: in the initializers of a constructor, by an unsigned
+// number that stands for a negative one, by a function that casts a `const` away, or through another name.
+//
+// CHECK: ex::Initialized::Initialized O(count(IntRange{...})) complete
+// CHECK: ex::unsigned_step O(count(IntRange{...})) complete
+// CHECK: ex::cast_away O(count(IntRange{...})) complete
+// CHECK: ex::by_reference O(count(IntRange{...})) complete
+// CHECK: ex::by_parameter O(count(IntRange{...})) complete
+// CHECK: ex::by_result O(count(IntRange{...})) complete
+// CHECK: ex::in_lambda O(count(IntRange{...})) complete
+// CHECK: ex::by_capture O(count(IntRange{...})) complete
+// CHECK: ex::kept_between_calls O(count(IntRange{...})) complete
+//
 // Both loops grow, because the numbers of the outer one start at -n, or are not known to start higher
 //
 // CHECK: ex::below_zero O(count(IntRange{...})^2) complete
@@ -61,7 +74,8 @@
 // XFAIL: ex::from_member O(1)
 // XFAIL: ex::for_each_start O(count(starts))
 //
-// The outer loop counts down from 6, so the inner range never has more than 6 numbers
+// The outer loop counts down from 6, so the inner range never has more than 6 numbers. How often the outer one runs,
+// which is n + 6 times, is another gap.
 //
 // XFAIL: ex::to_falling O(iter@N)
 //
@@ -273,6 +287,63 @@ void from_written(int *numbers, std::size_t count, int n) {
         for ([[maybe_unused]] int const r : IntRange{p, size}) {
         }
     }
+}
+struct Initialized {
+    int first;
+    Initialized(int p, int n) : first{p -= n} {
+        for ([[maybe_unused]] int const r : IntRange{p, size}) {
+        }
+    }
+};
+void unsigned_step(int p, std::vector<int> const &v, std::size_t n) {
+    auto const left = v.size() - n;
+    p += left;
+    for ([[maybe_unused]] int const r : IntRange{p, size}) {
+    }
+}
+void lower(int const &number, int n) { const_cast<int &>(number) -= n; }
+void cast_away(int p, int n) {
+    lower(p, n);
+    for ([[maybe_unused]] int const r : IntRange{p, size}) {
+    }
+}
+void by_reference(int p, int n) {
+    int &same = p;
+    same -= n;
+    for ([[maybe_unused]] int const r : IntRange{p, size}) {
+    }
+}
+// both can be the same number
+void by_parameter(int const &p, int &other, int n) {
+    other -= n;
+    for ([[maybe_unused]] int const r : IntRange{p, size}) {
+    }
+}
+void by_result(int p, int n) {
+    int &same = ++p;
+    same -= n;
+    for ([[maybe_unused]] int const r : IntRange{p, size}) {
+    }
+}
+void in_lambda(int p, int n) {
+    [&] { p -= n; }();
+    for ([[maybe_unused]] int const r : IntRange{p, size}) {
+    }
+}
+void by_capture(int p, int n) {
+    [&same = p, n] { same -= n; }();
+    for ([[maybe_unused]] int const r : IntRange{p, size}) {
+    }
+}
+// from the second call on, it is the -n of the call before
+void kept_between_calls(int n) {
+    static int start = 0;
+    struct Setter {
+        static void set(int number) { start = -number; }
+    };
+    for ([[maybe_unused]] int const r : IntRange{start, size}) {
+    }
+    Setter::set(n);
 }
 void from_itself() {
     int start = start + 1;

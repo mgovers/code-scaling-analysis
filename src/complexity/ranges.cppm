@@ -182,8 +182,9 @@ export class Signs {
     void setStart(VarDecl const *variable, Expr const *start) { starts_.insert_or_assign(variable, start); }
 
     // Whether `e` is proven not to be far below zero, if parameters are not negative: a constant, or a parameter, local
-    // variable or loop variable that starts at such a number and at most counts up, plus or minus a constant. Not a
-    // parameter of a lambda: the function around it can show what that is.
+    // variable or loop variable that starts at such a number, plus or minus a constant. The function may only read the
+    // variable or add one to it. Not a parameter of a lambda, because the function around it can show what that is, nor
+    // of a constructor, which has code outside of its body.
     bool isAboveConstant(Expr const *e, ASTContext const &ctx, int depth = 0) {
         e = e->IgnoreParenImpCasts();
         auto const isConstant = [&](Expr const *n) { return !n->isValueDependent() && n->isIntegerConstantExpr(ctx); };
@@ -200,12 +201,12 @@ export class Signs {
         auto const *ref = dyn_cast<DeclRefExpr>(e);
         auto const *variable = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
         auto const *function = variable ? owner(variable) : nullptr;
-        if (!function || changeOf(ref) == Change::other)
+        if (!function || !variable->hasLocalStorage() || isa<CXXConstructorDecl>(function) || isWritten(variable))
             return false;
         if (auto const it = starts_.find(variable); it != starts_.end())
             return isAboveConstant(it->second, ctx, depth + 1);
         if (isa<ParmVarDecl>(variable))
-            return withoutLambdas(function) == function;
+            return withoutLambdas(function) == function && !variable->getType()->isReferenceType();
         auto const *init = initialValue(variable);
         return init && isAboveConstant(init, ctx, depth + 1);
     }
@@ -215,7 +216,54 @@ export class Signs {
     FunctionDecl const *function_ = nullptr;
     std::map<std::tuple<ValueDecl const *, FunctionDecl const *, std::string>, Change> changes_;
     std::set<ValueDecl const *> negated_;
-    std::map<VarDecl const *, Expr const *> starts_; // see setStart
+    std::map<VarDecl const *, Expr const *> starts_;                      // see setStart
+    std::map<FunctionDecl const *, std::set<ValueDecl const *>> written_; // see findWritten
+
+    // whether its function does more with `variable` than to read it or to add one to it
+    bool isWritten(VarDecl const *variable) {
+        auto const [it, isNew] = written_.try_emplace(owner(variable));
+        FunctionDecl const *def = nullptr;
+        if (isNew && it->first->hasBody(def))
+            findWritten(def->getBody(), nullptr, it->second);
+        return it->second.contains(variable);
+    }
+
+    // The variables that are used in `s`, a part of `parent`, for anything else than their value or `++`
+    static void findWritten(Stmt const *s, Stmt const *parent, std::set<ValueDecl const *> &written) {
+        if (!s)
+            return;
+        auto const isVariable = [](Expr const *e) { return isa<DeclRefExpr>(e->IgnoreParens()); };
+        if (auto const *ref = dyn_cast<DeclRefExpr>(s))
+            written.insert(ref->getDecl());
+        if (auto const *lambda = dyn_cast<LambdaExpr>(s)) { // capturing a variable is not a use of it
+            findWritten(lambda->getBody(), s, written);
+            for (auto const &capture : lambda->captures())
+                if (auto const *init =
+                        capture.capturesVariable() ? dyn_cast<VarDecl>(capture.getCapturedVar()) : nullptr;
+                    init && init->isInitCapture())
+                    findWritten(init->getInit(), s, written);
+            return;
+        }
+        if (auto const *cast = dyn_cast<CastExpr>(s);
+            cast && cast->getCastKind() == CK_LValueToRValue && isVariable(cast->getSubExpr()))
+            return;
+        // `++p` is p itself, which can be changed through that
+        auto const *around = dyn_cast_or_null<CastExpr>(parent);
+        bool const isValue =
+            isa_and_nonnull<CompoundStmt, ForStmt>(parent) || (around && around->getCastKind() == CK_LValueToRValue);
+        if (auto const *unary = dyn_cast<UnaryOperator>(s);
+            unary && unary->isIncrementOp() && isVariable(unary->getSubExpr()) && (isValue || unary->isPostfix()))
+            return;
+        auto const *e = dyn_cast<Expr>(s);
+        if (auto const call = e ? standardCall(e) : std::nullopt; call && call->name == "iota") { // it copies its ends
+            for (auto const *argument : call->arguments)
+                if (!isVariable(argument))
+                    findWritten(argument, s, written);
+            return;
+        }
+        for (auto const *child : s->children())
+            findWritten(child, s, written);
+    }
 
     // the function that `function` is a lambda in, which has the same current object
     static FunctionDecl const *withoutLambdas(FunctionDecl const *function) {
