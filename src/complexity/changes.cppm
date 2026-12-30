@@ -680,7 +680,7 @@ class Uses {
         auto const *op = dyn_cast<CXXOperatorCallExpr>(call);
         if (op && op->getOperator() == OO_Pipe)
             return isContainerItself(part) && op->getArg(0) == e && isStandardView(op->getArg(1));
-        return op && place_ && op->getOperator() == OO_Call && op->getArg(0) != e && isStandardView(op->getArg(0)) &&
+        return op && op->getOperator() == OO_Call && op->getArg(0) != e && isStandardView(op->getArg(0)) &&
                e->getType()->isArithmeticType();
     }
 

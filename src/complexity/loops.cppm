@@ -110,15 +110,19 @@ export class LoopNest {
         bool const isObject = ref && !ref->getDecl()->getType()->isReferenceType();
         Range range = isObject ? Range{SizeKind::count, looped} : describeRange(looped);
         range.fixedCount = fixedCount(f->getRangeInit(), ctx_);
+        auto const numbers = numbersIn(looped);
+        auto const mostNumbers = numbers ? mostBetween(*numbers) : std::nullopt;
         if (!range.fixedCount)
-            range.fixedCount = mostNumbers(looped);
+            range.fixedCount = mostNumbers;
+        if (numbers)
+            signs_.setStart(f->getLoopVariable(), numbers->first);
         Size size = addsTo(range.what, f->getBody(), symbols_) ? Size{placeholder(f)}
                                                                : sizeOf(range, PartRule::mentioned, f->getBody());
         Name name = symbols_.name(range.what);
         if (!isa<DecompositionDecl>(f->getLoopVariable()))
             symbols_.setElementOf(f->getLoopVariable(), name);
         bool const isKept = !changes_.mayChange(Place{.variable = f->getLoopVariable()}, f->getBody(), f->getBody());
-        auto const most = isKept && mostNumbers(looped) ? std::optional(size.value) : std::nullopt;
+        auto const most = isKept && mostNumbers ? std::optional(size.value) : std::nullopt;
         return {.id = idOf(f),
                 .iterations = std::move(size.value),
                 .variable = f->getLoopVariable(),
@@ -323,21 +327,34 @@ export class LoopNest {
         return ids_.try_emplace(loop, LoopId{static_cast<int>(ids_.size()) + 1}).first->second;
     }
 
-    // The most numbers in `iota(0, 3)`, or in a range class with these ends, if that is a constant. The end can also be
-    // the number of a loop around it for which that is so.
-    std::optional<long> mostNumbers(Expr const *range) const {
+    // from where to where `iota(0, 3)` goes, or a range class with these ends, if they are numbers
+    static std::optional<Ends> numbersIn(Expr const *range) {
         auto const call = standardCall(range);
         auto const ends = call && call->name == "iota" && call->arguments.size() == 2
                               ? std::optional(Ends{call->arguments[0], call->arguments[1]})
                               : endsOf(range);
-        if (!ends || !ends->first->getType()->isIntegerType() || !ends->second->getType()->isIntegerType())
+        bool const areNumbers =
+            ends && ends->first->getType()->isIntegerType() && ends->second->getType()->isIntegerType();
+        return areNumbers ? ends : std::nullopt;
+    }
+
+    // The most numbers from the one end to the other, if that is a constant: as in a loop that counts up, but only if
+    // the first one is proven not to be far below zero.
+    std::optional<long> mostBetween(Ends const &ends) {
+        auto const last = mostOfEnd(ends.second);
+        if (!last || !signs_.isAboveConstant(ends.first, ctx_))
             return std::nullopt;
-        auto const start = ends->first->isValueDependent() ? std::nullopt : ends->first->getIntegerConstantExpr(ctx_);
-        if (!start || start->isNegative())
-            return std::nullopt;
-        if (auto const last = fixedNumber(ends->second, ctx_))
+        auto const sizeOfEnd = [&](Range const &) { return Poly::constant(*last); };
+        Poly const most = sizeOfDistance({ends.first}, ends.second, ctx_, sizeOfEnd, signs_);
+        return most.terms.empty() ? 1L : static_cast<long>(most.terms.begin()->second);
+    }
+
+    // The most that the end of a range can be, if that is a constant. It can also be the number of a loop around it for
+    // which that is so.
+    std::optional<long> mostOfEnd(Expr const *end) const {
+        if (auto const last = fixedNumber(end, ctx_))
             return last;
-        auto const *ref = dyn_cast<DeclRefExpr>(ends->second->IgnoreParenImpCasts());
+        auto const *ref = dyn_cast<DeclRefExpr>(end->IgnoreParenImpCasts());
         auto const around = std::ranges::find(enclosing_, ref ? ref->getDecl() : nullptr, &Loop::variable);
         if (!ref || around == enclosing_.end() || !around->most || !around->isLeastKnown)
             return std::nullopt;

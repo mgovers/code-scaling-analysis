@@ -178,11 +178,44 @@ export class Signs {
     }
     bool isNegated(ValueDecl const *variable) const { return negated_.contains(variable); }
 
+    // `start`: the number that the range starts with that a loop takes `variable` from
+    void setStart(VarDecl const *variable, Expr const *start) { starts_.insert_or_assign(variable, start); }
+
+    // Whether `e` is proven not to be far below zero, if parameters are not negative: a constant, or a parameter, local
+    // variable or loop variable that starts at such a number and at most counts up, plus or minus a constant. Not a
+    // parameter of a lambda: the function around it can show what that is.
+    bool isAboveConstant(Expr const *e, ASTContext const &ctx, int depth = 0) {
+        e = e->IgnoreParenImpCasts();
+        auto const isConstant = [&](Expr const *n) { return !n->isValueDependent() && n->isIntegerConstantExpr(ctx); };
+        if (isConstant(e))
+            return true;
+        if (depth > 64 || !e->getType()->isIntegerType())
+            return false;
+        if (auto const *bin = dyn_cast<BinaryOperator>(e); bin && bin->isAdditiveOp()) {
+            if (isConstant(bin->getRHS()))
+                return isAboveConstant(bin->getLHS(), ctx, depth + 1);
+            return bin->getOpcode() == BO_Add && isConstant(bin->getLHS()) &&
+                   isAboveConstant(bin->getRHS(), ctx, depth + 1);
+        }
+        auto const *ref = dyn_cast<DeclRefExpr>(e);
+        auto const *variable = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+        auto const *function = variable ? owner(variable) : nullptr;
+        if (!function || changeOf(ref) == Change::other)
+            return false;
+        if (auto const it = starts_.find(variable); it != starts_.end())
+            return isAboveConstant(it->second, ctx, depth + 1);
+        if (isa<ParmVarDecl>(variable))
+            return withoutLambdas(function) == function;
+        auto const *init = variable->isCXXForRangeDecl() ? nullptr : initialValue(variable);
+        return init && isAboveConstant(init, ctx, depth + 1);
+    }
+
   private:
     Symbols const &symbols_;
     FunctionDecl const *function_ = nullptr;
     std::map<std::tuple<ValueDecl const *, FunctionDecl const *, std::string>, Change> changes_;
     std::set<ValueDecl const *> negated_;
+    std::map<VarDecl const *, Expr const *> starts_; // see setStart
 
     // the function that `function` is a lambda in, which has the same current object
     static FunctionDecl const *withoutLambdas(FunctionDecl const *function) {
