@@ -46,8 +46,10 @@
 // CHECK: ex::removes_some O(count(v)^2) complete
 // CHECK: ex::sets_bits O(1) incomplete
 // CHECK: ex::swaps_arrays O(1) incomplete
-// this swaps two rows, and not the grid itself
+// a member of another class can change what is in the object
+// CHECK: ex::sets_own_rows O(count(grid)) complete
 // CHECK: ex::swaps_own_rows O(count(grid)) complete
+// CHECK: ex::adds_to_other_member O(count(shelf->full)) complete
 // swapping what two pointers are at does not move them
 // CHECK: ex::reverses O(last) complete
 // CHECK: ex::reverses_texts O(last) complete
@@ -73,6 +75,7 @@
 // CHECK: ex::swaps_before_kept_end O(count(v)) complete
 // CHECK: ex::adds_to_constant O(iter@N) incomplete
 // CHECK: ex::adds_to_value O(iter@N) incomplete
+// CHECK: ex::adds_before_kept_end O(iter@N) incomplete
 //
 // The end of a list stays valid when the list grows. What a function does with the list is not seen if it is a constant
 // or static member, or gets the list through a pointer:
@@ -245,8 +248,23 @@ struct Grid {
     std::vector<int> firsts;
     std::size_t size() const { return firsts.size(); }
     int const *begin() const { return firsts.data(); }
+    void set(std::size_t i, int x) { firsts[i] = x; }
     void swap(std::size_t i, std::size_t j) { std::swap(firsts[i], firsts[j]); }
 };
+void sets_own_rows(Grid &grid) {
+    for (std::size_t i = 0; i < grid.size(); ++i) {
+        grid.set(i, 0);
+    }
+}
+struct Shelf {
+    std::vector<int> *full;
+    std::vector<int> copy;
+};
+void adds_to_other_member(Shelf *shelf) {
+    for (std::size_t i = 0; i < shelf->full->size(); ++i) {
+        shelf->copy.push_back(1);
+    }
+}
 void swaps_own_rows(Grid &grid) {
     for (std::size_t i = 0; i < grid.size(); ++i) {
         grid.swap(i, 0);
@@ -404,6 +422,12 @@ void adds_to_value(std::optional<std::list<int>> &l) {
     auto const end = l->end();
     for (auto it = l->begin(); it != end; ++it) {
         l.value().push_back(*it);
+    }
+}
+void adds_before_kept_end(std::unique_ptr<std::list<int>> &l) {
+    auto const end = l->end();
+    for (auto it = l->begin(); it != end; ++it) {
+        l->push_back(1);
     }
 }
 void adds_to_owned(Tool const &tool, std::unique_ptr<std::list<int>> &l) {

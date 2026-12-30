@@ -318,8 +318,6 @@ bool mayEnlarge(CXXMethodDecl const *method) {
     if (hasFixedSize(method->getParent()))
         return false;
     auto const *identifier = method->getIdentifier();
-    if (identifier && identifier->getName() == "swap") // with another object, or two elements by their numbers
-        return std::ranges::any_of(method->parameters(), canChange);
     if (!isOfLibrary(method->getParent()))
         return addsByName(method);
     if (method->isConst())
@@ -353,7 +351,8 @@ class Changed {
             if (changed_.contains(text) || enlarged_.contains(text) || (!orLess && decreased_.contains(text)))
                 return true;
         }
-        if (auto const *pointer = pointerIn(e); pointer && enlarged_.contains(whatIsAt(pointer)))
+        if (auto const *member = dyn_cast<MemberExpr>(e);
+            member && member->isArrow() && enlarged_.contains(whatIsAt(member->getBase())))
             return true;
         return std::ranges::any_of(e->children(), [&](Stmt const *child) { return contains(child, orLess); });
     }
@@ -361,11 +360,8 @@ class Changed {
     // Whether elements are added to `container`, or something is assigned to it. Which one it is was decided before the
     // loop: `i` may change in a loop over `rows[i]`.
     bool grows(Expr const *container) const {
-        container = container->IgnoreParenImpCasts();
-        std::string const name = symbols_.print(container);
-        // `*l` is also how an element of a list `l` is printed
-        return changed_.contains(name) || enlarged_.contains(name) ||
-               (!isContainer(container->getType()) && enlarged_.contains(whatIsAt(container)));
+        std::string const name = symbols_.print(container->IgnoreParenImpCasts());
+        return changed_.contains(name) || enlarged_.contains(name);
     }
 
     // the same for a loop to an end from before, for which MayGrow has the other ways to add elements
@@ -382,20 +378,12 @@ class Changed {
 
     std::string whatIsAt(Expr const *pointer) const { return "*" + symbols_.print(pointer->IgnoreParenImpCasts()); }
 
-    // `p` in `p->size`, or null
-    static Expr const *pointerIn(Stmt const *e) {
-        if (auto const *member = dyn_cast<MemberExpr>(e))
-            return member->isArrow() ? member->getBase() : nullptr;
-        auto const *call = dyn_cast<CXXOperatorCallExpr>(e);
-        return call && call->getOperator() == OO_Arrow ? call->getArg(0) : nullptr;
-    }
-
     // `p->swap(v)` and `std::swap(*p, v)` change what `p` is at. The second one leaves `p` itself alone.
     void enlarge(Expr const *container) {
         container = container->IgnoreParenImpCasts();
         enlarged_.insert(symbols_.print(container));
-        if (auto const *pointer = container->getType()->isPointerType() ? container : pointerIn(container))
-            enlarged_.insert(whatIsAt(pointer));
+        if (container->getType()->isPointerType())
+            enlarged_.insert(whatIsAt(container));
     }
 
     // A function of the standard library can add elements to every container that it can change. `callee` is null if it
@@ -438,9 +426,7 @@ class Changed {
             if (method && mayEnlarge(method)) {
                 enlarge(call->getImplicitObjectArgument());
                 if (method->getIdentifier() && method->getName() == "swap")
-                    for (auto const &[parameter, other] : std::views::zip(method->parameters(), call->arguments()))
-                        if (canChange(parameter))
-                            enlarge(other);
+                    std::ranges::for_each(call->arguments(), [&](Expr const *other) { enlarge(other); });
             }
         } else if (auto const *e = dyn_cast<Expr>(s)) {
             if (auto const standard = standardCall(e); standard && !movedFrom(e))
