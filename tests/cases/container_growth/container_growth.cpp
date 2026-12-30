@@ -38,20 +38,32 @@
 // CHECK: ex::copies_into_pair O(count(v)) incomplete
 // CHECK: ex::removes_some O(count(v)^2) complete
 // CHECK: ex::sets_bits O(1) incomplete
+// CHECK: ex::swaps_arrays O(1) incomplete
+// this swaps two rows, and not the grid itself
+// CHECK: ex::swaps_own_rows O(count(grid)) complete
+// swapping what two pointers are at does not move them
+// CHECK: ex::reverses O(last) complete
+// what the constructor does with v is not followed, as in any other call
+// CHECK: ex::passes_on O(count(v)) incomplete
 // these visit v each time, which is not counted but listed
 // CHECK: ex::reads_by_range_algorithm O(count(v)) incomplete
 // CHECK: ex::sorts_by_range_algorithm O(count(v)) incomplete
 // CHECK: ex::prints O(count(v)) incomplete
 //
 // The end of a list stays valid when the list grows, so a loop to an end from before can get elements that it adds.
-// A function that is given the list can add some, also if it is a constant member of its own class:
+// So can what gets the list in a way that lets it change, also if it is a constant member of another class:
 //
 // CHECK: ex::adds_by_const_member O(iter@N) incomplete
 // CHECK: ex::adds_by_static_member O(iter@N) incomplete
 // CHECK: ex::adds_by_lambda O(iter@N) incomplete
 // CHECK: ex::adds_to_constant O(iter@N) incomplete
+// a constant object can still have a reference to a list that is not one
+// CHECK: ex::adds_to_held O(iter@N) incomplete
+// CHECK: ex::adds_by_static_operator O(iter@N) incomplete
 // CHECK: ex::adds_through_pointer O(iter@N) incomplete
 // CHECK: ex::adds_to_pointee O(iter@N) incomplete
+// what an operator of a class gives is not recognized as the list
+// XFAIL: ex::adds_to_owned O(iter@N)
 //
 // controls: the function gets the list as a constant, or is one of the library that does not add elements
 //
@@ -63,11 +75,13 @@
 // CHECK: ex::prints_list O(count(l)) incomplete
 
 #include <algorithm>
+#include <array>
 #include <bitset>
 #include <cstddef>
 #include <iterator>
 #include <list>
 #include <map>
+#include <memory>
 #include <optional>
 #include <print>
 #include <utility>
@@ -180,6 +194,38 @@ void sets_bits(std::bitset<64> &bits) {
         bits.set(i);
     }
 }
+void swaps_arrays(std::array<int, 4> &a, std::array<int, 4> &b) {
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        std::swap(a, b);
+    }
+}
+struct Grid {
+    std::vector<int> firsts;
+    std::size_t size() const { return firsts.size(); }
+    int const *begin() const { return firsts.data(); }
+    void swap(std::size_t i, std::size_t j) { std::swap(firsts[i], firsts[j]); }
+};
+void swaps_own_rows(Grid &grid) {
+    for (std::size_t i = 0; i < grid.size(); ++i) {
+        grid.swap(i, 0);
+    }
+}
+void reverses(int *first, int *last) {
+    while (first < last) {
+        std::swap(*first, *last);
+        ++first;
+        --last;
+    }
+}
+struct Task {
+    explicit Task(std::vector<int> const &v) : size(v.size()) {}
+    std::size_t size;
+};
+void passes_on(std::vector<int> &v) {
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        auto const task = std::make_unique<Task>(v);
+    }
+}
 void finds(std::map<int, int> &m) {
     for (std::size_t i = 0; i < m.size(); ++i) {
         m.find(1)->second = 0;
@@ -242,6 +288,31 @@ void adds_to_constant(std::list<int> const &l) {
     auto const end = l.end();
     for (auto it = l.begin(); it != end; ++it) {
         const_cast<std::list<int> &>(l).push_back(1);
+    }
+}
+struct Holder {
+    std::list<int> &l;
+};
+void add_held(Holder const &holder) { holder.l.push_back(1); }
+void adds_to_held(Holder const &holder) {
+    auto const end = holder.l.end();
+    for (auto it = holder.l.begin(); it != end; ++it) {
+        add_held(holder);
+    }
+}
+struct Add {
+    static void operator()(std::list<int> &l, int const &x) { l.push_back(x); }
+};
+void adds_by_static_operator(Add const add, std::list<int> &l) {
+    auto const end = l.end();
+    for (auto it = l.begin(); it != end; ++it) {
+        add(l, 1);
+    }
+}
+void adds_to_owned(Tool const &tool, std::unique_ptr<std::list<int>> &l) {
+    auto const end = l->end();
+    for (auto it = l->begin(); it != end; ++it) {
+        tool.add(*l);
     }
 }
 void adds_through_pointer(Tool const &tool, std::list<int> *l) {
