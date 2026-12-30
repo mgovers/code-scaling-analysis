@@ -139,10 +139,7 @@ checked. These are choices:
   `(copies of a function object)` is listed.
 - The size of a container that is copied has its name, also if the function makes it larger before.
 - Finding, adding or removing one key in an unordered container of the standard library (`std::unordered_map` and the
-  like) counts as constant. **That is the average, not the worst case**, which is linear in the size of the container: it
-  assumes that the hash spreads the keys well, and that the maximum load factor is not raised. In a `std::map` or
-  `std::set` it is `log(count(m))`, also in the worst case. Removing the element that an iterator is at is constant,
-  amortized. See [below](#lookups-in-maps-and-sets).
+  like) counts as constant. **That is the average, not the worst case**: see [below](#lookups-in-maps-and-sets).
 - Destroying a parameter that is passed by value belongs to the caller, and is not in the cost of the function itself.
 - The start of a loop is taken as not negative, unless the function shows that it can be.
 - The size of a loop is what it is at the start. If the loop itself visibly makes it larger, the loop is `iter@N`. So is
@@ -168,9 +165,9 @@ The `XFAIL` lines in `tests/cases` have more, with the right answers.
 
 ### Lookups in maps and sets
 
-For the associative containers of the standard library, a lookup by key costs `log(count(m))` if they are ordered, and a
-constant on average if not. So does adding or removing one element. `count(m)` is the size when the call runs: if a loop
-fills the container, it is the size that it gets.
+For the associative containers of the standard library, a lookup by key costs `log(count(m))` if they are ordered, also in
+the worst case, and a constant on average if not. So does adding or removing one element. `count(m)` is the size when
+the call runs: if a loop fills the container, it is the size that it gets.
 
 - **Equal elements.** Counting or removing a key in a `multi` container goes through all elements with that key, and so
   does `count` with a key of another type. How many those are is printed as `count(m.equal_range(...))`, after the function
@@ -184,7 +181,9 @@ fills the container, it is the size that it gets.
 - **The element itself** is treated in the same way: a copy constructor, destructor or allocator of your own that runs is
   part of the cost, and copying or destroying a container that is in an element is `not counted`. Removing by key counts
   the destructor once per step of the search, which can be too high.
-- **On average** means that the hash spreads the keys, and that `max_load_factor` is not raised with the number of keys.
+- **On average** means that the hash spreads the keys well, and that `max_load_factor` is not raised with the number of
+  keys. The worst case is linear in the size of the container.
+- **Removing the element that an iterator is at** is constant, amortized.
 - **Behind a pointer or iterator,** the container is named as in a loop over it: `count(*p)` for `p->find(key)`.
 - **Several elements at once** are not worked out, and also under `not counted`: inserting a range or a list, erasing a
   range, `clear`, `merge`, assigning, and `equal_range` of an ordered container with a key of another type. So are

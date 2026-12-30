@@ -42,6 +42,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # for clang-tidy: in a pull request, also the base of the merge
+          fetch-depth: 2
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --frozen
       - run: uv run --frozen cmake --preset default
@@ -49,7 +51,13 @@ jobs:
       - run: uv run --frozen ctest --preset default
       # after the build: it needs the compilation database and the compiled modules
       - name: Check with clang-tidy
-        run: run-clang-tidy -p tmp/build -quiet -j 2 '/src/complexity/' '/tests/[^/]*\.cpp$'
+        # In a pull request on what changed against the base of the merge, its first parent; otherwise on all files.
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          if [ -n "$BASE" ]; then git rev-parse --verify 'HEAD^2^{commit}'; fi
+          uv run --frozen src/tidy/check_tidy.py --base "$BASE" -j 2
 
   # Not required: a changed result is for the reviewer to judge. See src/compare/compare_tools.py for when this fails.
   compare:

@@ -144,7 +144,7 @@ export class LoopNest {
     // anything.
     Loop describeAlgorithm(Expr const *call, Range const &range, Poly const &callsPerElement,
                            ParmVarDecl const *element) {
-        Size size = sizeOf(range, PartRule::element);
+        Size const size = sizeOf(range, PartRule::element);
         Name name = symbols_.name(range.what);
         if (element)
             symbols_.setElementOf(element, name);
