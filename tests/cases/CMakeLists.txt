@@ -37,7 +37,29 @@ foreach(case IN LISTS CSA_TEST_CASES)
         USES_TERMINAL
     )
     list(APPEND CSA_ANALYSIS_TARGETS analyze_${case})
+
+    # verifies the `// CHECK:` and `// XFAIL:` expectations of the case
+    add_test(
+        NAME case_${case}
+        COMMAND csa_tests "-tc=${CSA_CASES_TEST}" -sc=${case}
+    )
+    set_tests_properties(
+        case_${case}
+        PROPERTIES
+            # doctest passes if no test has the name CSA_CASES_TEST; without the case, that test fails itself
+            FAIL_REGULAR_EXPRESSION "test cases: +0 "
+            TIMEOUT ${CSA_TEST_TIMEOUT}
+    )
 endforeach()
 
-# every test case carries `// CHECK:` or `// XFAIL:` expectations that are verified by ctest
+# the list above is made when CMake runs, which ctest does not do
+add_test(
+    NAME csa_cases_complete
+    COMMAND
+        ${CMAKE_COMMAND} "-DCASES=${CSA_TEST_CASES}"
+        -DCASES_DIR=${CMAKE_CURRENT_SOURCE_DIR} -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/../check_cases.cmake
+)
+set_tests_properties(csa_cases_complete PROPERTIES TIMEOUT ${CSA_TEST_TIMEOUT})
+
 add_custom_target(analyze_cases DEPENDS ${CSA_ANALYSIS_TARGETS})
