@@ -110,12 +110,12 @@ export class LoopNest {
         bool const isObject = ref && !ref->getDecl()->getType()->isReferenceType();
         Range range = isObject ? Range{SizeKind::count, looped} : describeRange(looped);
         range.fixedCount = fixedCount(f->getRangeInit(), ctx_);
-        auto const numbers = numbersIn(looped);
-        auto const mostNumbers = numbers ? mostBetween(*numbers) : std::nullopt;
+        auto const ends = endsIn(looped);
+        auto const mostNumbers = ends ? mostBetween(*ends) : std::nullopt;
         if (!range.fixedCount)
             range.fixedCount = mostNumbers;
-        if (numbers)
-            signs_.setStart(f->getLoopVariable(), numbers->first);
+        if (ends)
+            signs_.setStart(f->getLoopVariable(), ends->first);
         Size size = addsTo(range.what, f->getBody(), symbols_) ? Size{placeholder(f)}
                                                                : sizeOf(range, PartRule::mentioned, f->getBody());
         Name name = symbols_.name(range.what);
@@ -327,15 +327,12 @@ export class LoopNest {
         return ids_.try_emplace(loop, LoopId{static_cast<int>(ids_.size()) + 1}).first->second;
     }
 
-    // from where to where `iota(0, 3)` goes, or a range class with these ends, if they are numbers
-    static std::optional<Ends> numbersIn(Expr const *range) {
+    // from where to where `iota(0, 3)` goes, or a range class with these ends
+    static std::optional<Ends> endsIn(Expr const *range) {
         auto const call = standardCall(range);
-        auto const ends = call && call->name == "iota" && call->arguments.size() == 2
-                              ? std::optional(Ends{call->arguments[0], call->arguments[1]})
-                              : endsOf(range);
-        bool const areNumbers =
-            ends && ends->first->getType()->isIntegerType() && ends->second->getType()->isIntegerType();
-        return areNumbers ? ends : std::nullopt;
+        return call && call->name == "iota" && call->arguments.size() == 2
+                   ? std::optional(Ends{call->arguments[0], call->arguments[1]})
+                   : endsOf(range);
     }
 
     // The most numbers from the one end to the other, if that is a constant: as in a loop that counts up, but only if

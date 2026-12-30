@@ -189,7 +189,7 @@ export class Signs {
         auto const isConstant = [&](Expr const *n) { return !n->isValueDependent() && n->isIntegerConstantExpr(ctx); };
         if (isConstant(e))
             return true;
-        if (depth > 64 || !e->getType()->isIntegerType())
+        if (depth > 64 || !e->getType()->isIntegerType()) // a variable can start at itself
             return false;
         if (auto const *bin = dyn_cast<BinaryOperator>(e); bin && bin->isAdditiveOp()) {
             if (isConstant(bin->getRHS()))
@@ -206,7 +206,7 @@ export class Signs {
             return isAboveConstant(it->second, ctx, depth + 1);
         if (isa<ParmVarDecl>(variable))
             return withoutLambdas(function) == function;
-        auto const *init = variable->isCXXForRangeDecl() ? nullptr : initialValue(variable);
+        auto const *init = initialValue(variable);
         return init && isAboveConstant(init, ctx, depth + 1);
     }
 

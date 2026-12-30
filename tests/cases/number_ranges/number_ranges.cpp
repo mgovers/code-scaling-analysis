@@ -34,6 +34,8 @@
 // CHECK: ex::changed_parameter O(count(IntRange{...})) complete
 // CHECK: ex::negated_local O(count(IntRange{...})) complete
 // CHECK: ex::negated_for_lambda O(count(IntRange{...})) complete
+// CHECK: ex::negated_plus O(count(IntRange{...})) complete
+// CHECK: ex::changed_by_object O(count(IntRange{...})) complete
 //
 // Both loops grow, because the numbers of the outer one start at -n, or are not known to start higher
 //
@@ -47,6 +49,11 @@
 // CHECK: ex::negated_global O(count(IntRange{...})) complete
 // CHECK: ex::negated_aligned O(count(IntRange{...})) complete
 // CHECK: ex::negated_maximum O(count(IntRange{...})) complete
+// CHECK: ex::from_written O(count(IntRange{...})*count(span{...})) complete
+//
+// This start has no value that is defined, but the tool has to finish
+//
+// CHECK: ex::from_itself O(count(IntRange{...}))
 //
 // The same goes for what the function gets from elsewhere, where the answer is too high
 //
@@ -54,19 +61,31 @@
 // XFAIL: ex::from_member O(1)
 // XFAIL: ex::for_each_start O(count(starts))
 //
+// The outer loop counts down from 6, so the inner range never has more than 6 numbers
+//
+// XFAIL: ex::to_falling O(iter@N)
+//
 // An end that is not constant: the same as ever
 //
 // CHECK: ex::to_parameter O(count(IntRange{...})) complete
 // CHECK: ex::to_parameter_iota O(count(views::iota(...))) complete
+// CHECK: ex::to_growing O(count(IntRange{...})*n) complete
 //
 // `iota` copies its ends, so p is still what it was in the plain loop after it
 //
 // CHECK: ex::plain_after_iota O(count(views::iota(...))) complete
+//
+// But the elements that a view goes through can be written: `values[0]` is -n in the plain loop. And the number of a
+// range can be changed in the loop, here to -n or a little more. How often the plain loop runs is then not known.
+//
+// CHECK: ex::plain_after_view O(count(views::take(...)) + values[...]) complete
+// CHECK: ex::plain_from_changed O(iter@N) incomplete
 
 #include <algorithm>
 #include <cstddef>
 #include <functional>
 #include <ranges>
+#include <span>
 #include <vector>
 
 namespace ex {
@@ -101,6 +120,10 @@ struct Block {
 };
 int lowest = 0;
 void set_lowest(int n) { lowest = -n; }
+struct Lower {
+    int by;
+    void operator()(int &number) const { number -= by; }
+};
 
 void from_parameter(int p) {
     for ([[maybe_unused]] int const r : IntRange{p, size}) {
@@ -231,6 +254,55 @@ void negated_global(int n) {
 }
 void negated_aligned(int n) {
     for ([[maybe_unused]] int const r : IntRange{-n & ~3, size}) {
+    }
+}
+void negated_plus(int p, int n) {
+    for ([[maybe_unused]] int const r : IntRange{-n + p, size}) {
+    }
+}
+void changed_by_object(int p, int n) {
+    Lower const lower{n};
+    lower(p);
+    for ([[maybe_unused]] int const r : IntRange{p, size}) {
+    }
+}
+// the range starts at a pointer, and its first number is -n
+void from_written(int *numbers, std::size_t count, int n) {
+    numbers[0] = -n;
+    for (int const p : std::span{numbers, count}) {
+        for ([[maybe_unused]] int const r : IntRange{p, size}) {
+        }
+    }
+}
+void from_itself() {
+    int start = start + 1;
+    for ([[maybe_unused]] int const r : IntRange{start, size}) {
+    }
+}
+void to_falling(int p, int n) {
+    for (int last = size; last > -n; --last) {
+        for ([[maybe_unused]] int const r : IntRange{p, last}) {
+        }
+    }
+}
+void to_growing(int p, int n) {
+    for (int last = 0; last < n; ++last) {
+        for ([[maybe_unused]] int const r : IntRange{p, last}) {
+        }
+    }
+}
+void plain_after_view(std::vector<int> values, int n) {
+    for (int &value : std::views::take(values, 1)) {
+        value = -n;
+    }
+    for (int r = values[0]; r < size; ++r) {
+    }
+}
+void plain_from_changed(int n) {
+    for (int p : IntRange{size}) {
+        p -= n;
+        for (int r = p; r < size; ++r) {
+        }
     }
 }
 // with this comparison, `max` gives the smaller one
