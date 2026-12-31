@@ -155,6 +155,8 @@ And these are known gaps, which do not show in the result:
 - A loop does not notice that a function that it calls makes a container, a bound or a row larger, or that this happens
   through another name for it. It also does not notice if the step becomes zero (`i += step`, or `i += block.size()`
   after reading an empty block).
+- A loop up to the size of a container does not notice every way to make that larger, such as a swap with a larger one in
+  some of the iterations, `append_range`, `std::back_inserter` or a new key in `m[key]`.
 - In a template that is not instantiated, a loop may not notice that its body changes the counter, such as through a call,
   and a start in braces (`for (T i{-first}; ...)`) is taken as zero.
 - Names leave out casts and `this->`, so two objects can get the same name, in loops and in copies. Examples are a
