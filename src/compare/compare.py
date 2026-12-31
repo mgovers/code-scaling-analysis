@@ -35,7 +35,7 @@ LEVELS = {"worse": "RED", "unknown": "YELLOW", "terms": "listed"}  # from bad to
 FEW = 5  # how many of the changes that raise no alarm the text shows
 
 
-class NotComparable(Exception):
+class NotComparableError(Exception):
     pass
 
 
@@ -162,16 +162,16 @@ def read_result(path):
     try:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise NotComparable(f"{path} cannot be read: {error}") from error
+        raise NotComparableError(f"{path} cannot be read: {error}") from error
     if not isinstance(raw, list) or not raw:
-        raise NotComparable(f"{path} has no functions")
+        raise NotComparableError(f"{path} has no functions")
     entries = []
     for number, item in enumerate(raw):
         try:
             entries.append(read_entry(item))
             complete = item["all_code_analyzed"]
         except (KeyError, TypeError, AttributeError, ValueError) as error:
-            raise NotComparable(
+            raise NotComparableError(
                 f"{path}: entry {number} is not a result of this version of csa-complexity --json ({error!r}). "
                 "Analyze the code again"
             ) from error
@@ -204,18 +204,18 @@ def read_config(path):
     try:
         raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise NotComparable(f"{path} cannot be read: {error}") from error
+        raise NotComparableError(f"{path} cannot be read: {error}") from error
     if unexpected := raw.keys() - {"functions", "harmless"}:
-        raise NotComparable(f"{path}: unknown key {', '.join(sorted(unexpected))}")
+        raise NotComparableError(f"{path}: unknown key {', '.join(sorted(unexpected))}")
     config = Config(raw.get("functions"), raw.get("harmless", {}))
     functions = config.functions
     is_list = functions and isinstance(functions, list) and all(isinstance(f, str) for f in functions)
     if functions is not None and not is_list:
-        raise NotComparable(f"{path}: `functions` must be a list of names")
+        raise NotComparableError(f"{path}: `functions` must be a list of names")
     if not isinstance(config.harmless, dict) or not all(
         isinstance(reason, str) and reason.strip() for reason in config.harmless.values()
     ):
-        raise NotComparable(f'{path}: every line in [harmless] must be "<function>" = "<reason>"')
+        raise NotComparableError(f'{path}: every line in [harmless] must be "<function>" = "<reason>"')
     return config
 
 
@@ -250,7 +250,10 @@ class Matching:
 
     def match_set(self, old, new, all_old):
         """Match entries that cannot be told apart."""
-        by_cost = lambda e: repr(e.cost.key())
+
+        def by_cost(e):
+            return repr(e.cost.key())
+
         left = grouped(old, by_cost)
         new = [e for e in new if not (left[by_cost(e)] and left[by_cost(e)].pop())]
         old = [e for entries in left.values() for e in entries]
@@ -430,7 +433,10 @@ class Report:
 
 def lost_functions(before, after, config):
     """a name that has disappeared must not end the check"""
-    last = lambda source: source.rpartition("::")[2]
+
+    def last(source):
+        return source.rpartition("::")[2]
+
     for pattern in config.functions or []:
         lost = sorted(s for s in before.keys() - after.keys() if matches(pattern, s))
         for source in lost:
@@ -620,11 +626,11 @@ def main(arguments=None):
         try:
             config = read_config(options.config) if options.config else Config()
             report = compare(read_result(options.old), read_result(options.new), config)
-        except NotComparable as error:
+        except NotComparableError as error:
             report = Report(problems=[str(error)])
         print(FORMATS[options.format](report, options.yellow_passes, options.all), flush=True)
         return report.exit_status(options.yellow_passes)
-    except Exception:  # Python would exit with 1, which means worse
+    except Exception:  # noqa: BLE001 - Python would exit with 1, which means worse
         traceback.print_exc()
         return 2
 

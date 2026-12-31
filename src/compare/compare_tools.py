@@ -30,6 +30,7 @@ import traceback
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from itertools import takewhile
 from pathlib import Path, PurePath
 
 KEY = ("function", "line", "parameters", "file")
@@ -45,7 +46,7 @@ FEW = 10  # how many names a row of the summary has
 LONG = 160  # characters that the summary shows of one text
 
 
-class NotCompared(Exception):
+class NotComparedError(Exception):
     pass
 
 
@@ -140,12 +141,12 @@ def inputs(paths, flags, options):
         if path.is_dir():
             found = sorted(p for p in path.rglob("*.cpp") if p.is_file())
             if not found:
-                raise NotCompared(f"{path} has no .cpp files")
+                raise NotComparedError(f"{path} has no .cpp files")
             files += found
         elif path.is_file():
             files.append(path)
         else:
-            raise NotCompared(f"{path} does not exist")
+            raise NotComparedError(f"{path} does not exist")
     result = []
     for path in files:
         file = os.path.abspath(path)  # noqa: PTH100 - pathlib keeps ".." or follows links
@@ -339,9 +340,9 @@ def compare(tools, items, jobs, limit):
             row.label = f"{row.label + ' in ' if row.label else ''}{row.where.pop(0)}"
 
     if not compared:
-        raise NotCompared(f"neither of the {len(items)} inputs has a result of both tools", failed)
+        raise NotComparedError(f"neither of the {len(items)} inputs has a result of both tools", failed)
     if not results:
-        raise NotCompared("the base has no results for any input", failed)
+        raise NotComparedError("the base has no results for any input", failed)
     rest.rows.sort(key=lambda row: not row.label.startswith("lower"))
     lower = sum(len(row.where) for row in rest.rows if row.label.startswith("lower"))
     if lower:
@@ -371,7 +372,7 @@ def excerpt(text, other):
     """What fits in the summary, and includes the first difference with the other text"""
     if len(text) <= LONG:
         return text
-    same = len(os.path.commonprefix([text, other]))
+    same = len(list(takewhile(lambda pair: pair[0] == pair[1], zip(text, other, strict=False))))
     start = min(max(same - 40, 0), len(text) - LONG) if other else 0
     end = start + LONG
     return f"{'…' * (start > 0)}{text[start:end]}{'…' * (end < len(text))} ({len(text)} characters)"
@@ -473,18 +474,18 @@ def main(arguments=None):
             tools = [os.path.abspath(tool) for tool in (options.base, options.new)]  # noqa: PTH100
             for tool in tools:
                 if not (Path(tool).is_file() and os.access(tool, os.X_OK)):
-                    raise NotCompared(f"{tool} is not a program")
+                    raise NotComparedError(f"{tool} is not a program")
             items = inputs(options.paths, flags, options.option)
             report, status = compare(tools, items, options.jobs, options.timeout), 0
             if report.failures:
                 status = 1
-        except NotCompared as error:
+        except NotComparedError as error:
             report, status = Report([f"NOTHING WAS COMPARED: {error.args[0]}"], [*error.args[1:]], 0), 2
         print(as_text(report), flush=True)
         if options.summary:
             Path(options.summary).write_text(as_markdown(report), encoding="utf-8")
         return status
-    except Exception:  # Python would exit with 1, which has another meaning
+    except Exception:  # noqa: BLE001 - Python would exit with 1, which has another meaning
         traceback.print_exc()
         return 2
 

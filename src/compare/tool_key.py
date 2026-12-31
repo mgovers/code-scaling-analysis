@@ -6,7 +6,7 @@
 
 Usage, in the repository: tool_key.py base --container id [--output file]
 
-`base` is the commit to build, in a directory of its own; HEAD is what runs the build. On main, both are the same commit.
+`base` is the commit to build, in a directory of its own; HEAD is what runs the build. On main, both are the same.
 Two builds have the same key only if everything is the same that can change the tool. The line `key=...` is added to the
 output, a file of GitHub Actions for a step. If something cannot be determined, this script fails, and there is no key.
 """
@@ -22,8 +22,8 @@ from pathlib import Path
 
 from needs_comparison import NO_EFFECT
 
-# The build of the base has its own sources, so those of HEAD do not matter. The rest of HEAD does: the workflow with the
-# commands and the version of LLVM, and the locked versions of CMake and Ninja.
+# The build of the base has its own sources, so those of HEAD do not matter. The rest of HEAD does: the workflow with
+# the commands and the version of LLVM, and the locked versions of CMake and Ninja.
 NOT_FROM_HEAD = re.compile(r"(src|tests)/.*")
 
 DOCKER = "/var/run/docker.sock"  # GitHub mounts it in the container of a job
