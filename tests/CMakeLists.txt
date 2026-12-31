@@ -91,6 +91,14 @@ add_test(
     COMMAND ${CSA_COMPARE_TOOLS} --without ${CSA_SLOW_CLASSES}
 )
 
+# whether two versions of the tool have to be compared
+add_test(
+    NAME csa_needs_comparison
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_needs_comparison.py
+)
+
 # which files clang-tidy checks
 add_test(
     NAME csa_check_tidy
