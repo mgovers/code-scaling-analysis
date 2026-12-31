@@ -37,7 +37,8 @@ NO_EFFECT = re.compile(
     | LICENSE | LICENSES/.* | REUSE\.toml
     | \.gitignore | \.gersemirc | \.clang-format | \.pre-commit-config\.yaml
     | \.agents/.* | \.claude/.* | \.vscode/.*
-    | \.github/(ISSUE_TEMPLATE/.* | dependabot\.yml | workflows/weekly\.yml)
+    | \.github/(ISSUE_TEMPLATE/.* | dependabot\.yml | workflows/(checks|weekly)\.yml)
+    | \.github/actions/base-tool/.*    # like these workflows, not a part of "Build and test", which is in build.yml
     | src/compare/.*
     | tests/(cases|cli|compare)/(?!(.*/)?CMakeLists\.txt$).*   # code to analyze and tests that no checked file includes
     """,
