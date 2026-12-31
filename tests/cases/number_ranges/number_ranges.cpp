@@ -24,6 +24,8 @@
 // CHECK: ex::lowered_in_lambda O(count(IntRange{...})) complete
 // CHECK: ex::lowered_in_type O(count(IntRange{...})) complete
 // CHECK: ex::lowered_by_macro O(count(IntRange{...})) complete
+// CHECK: ex::lowered_by_macro_in_type O(count(IntRange{...})) complete
+// CHECK: ex::lowered_in_loop O(count(IntRange{...})) complete
 // CHECK: ex::Lowered::Lowered O(count(IntRange{...})) complete
 // CHECK: ex::lowered_elsewhere O(count(IntRange{...})) complete
 // CHECK: ex::lowered_in_macro_argument O(count(IntRange{...})) complete
@@ -193,6 +195,19 @@ void lowered_in_type(int p, int n, void *q) {
 void lowered_by_macro(int p, int n) {
     LOWER(n);
     for ([[maybe_unused]] int const r : IntRange{p, 6}) {
+    }
+}
+#define LOWERED (p -= n) + 1
+void lowered_by_macro_in_type(int p, int n, void *q) {
+    (void)(int (*)[LOWERED])q;
+    for ([[maybe_unused]] int const r : IntRange{p, 6}) {
+    }
+}
+void lowered_in_loop(int n, void *q) {
+    for (int p : IntRange{6}) {
+        (void)(int (*)[(p -= n) + 1]) q;
+        for ([[maybe_unused]] int const r : IntRange{p, 6}) {
+        }
     }
 }
 struct Lowered {
