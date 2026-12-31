@@ -234,7 +234,7 @@ class ChangesTest(ToolsTest):
         return re.sub(r"&#(\d+);", lambda m: chr(int(m[1])), self.summary.read_text(encoding="utf-8"))
 
 
-class RunTest(ToolsTest):
+class TwoInputsTest(ToolsTest):
     good = {"results": [entry()]}
 
     def assert_runs(self, base, new, status, *options):
@@ -243,6 +243,8 @@ class RunTest(ToolsTest):
         self.assertEqual(got, status, printed)
         return printed
 
+
+class RunTest(TwoInputsTest):
     def test_crash(self):
         crash = {"abort": True}
         printed = self.assert_runs(self.good, crash, 1)
@@ -254,14 +256,6 @@ class RunTest(ToolsTest):
             printed = self.assert_runs(base, new, 0)
             self.assertEqual(self.counts(printed), {"failed": 1})
             self.assertIn("1 of 2 inputs compared", printed)
-
-    def test_crash_where_the_base_rejects_the_input(self):
-        """such as a test case for a new option"""
-        rejects, crash, slow = {"status": 2, "results": []}, {"abort": True}, self.good | {"sleep": 30}
-        for new, status in (crash, 1), (slow, 1), (rejects, 0), (self.good, 0):
-            printed = self.assert_runs(rejects, new, status, "--timeout", "1.5")
-            self.assertEqual("ONLY THE NEW TOOL FAILS" in printed, status == 1)
-        self.assert_runs(crash, rejects, 0)
 
     def test_input_without_results(self):
         nothing = {"results": []}
@@ -276,28 +270,6 @@ class RunTest(ToolsTest):
             ({"results": [{"function": "f"}]}, "results without all_code_analyzed, big_o"),
         ):
             self.assertIn(why, self.assert_runs(self.good, bad, 1))
-
-    def test_time_limit(self):
-        slow = self.good | {"sleep": 30}
-        printed = self.assert_runs(self.good, slow, 1, "--timeout", "1.5")
-        self.assertIn("new: exceeds the time limit of 1.5 s", printed)
-        self.assert_runs(slow, slow, 0, "--timeout", "1.5")
-
-    def test_slower(self):
-        slow = self.good | {"sleep": 1}
-        self.assertEqual(self.counts(self.assert_runs(self.good, slow, 0)), {"slower": 1})
-        self.assertEqual(self.counts(self.assert_runs(slow, slow, 0)), {})
-        self.assertEqual(self.counts(self.assert_runs(slow, self.good, 0)), {})
-
-    def test_slower_than_a_base_that_was_slow_once(self):
-        """noise in the base must not hide it. The control is noise in the new tool, which is no slowdown"""
-        once = self.good | {"sleep more in run 1": 1.5}
-        slow = self.good | {"sleep": 1.5}
-        self.assertEqual(self.counts(self.assert_runs(once, slow, 0)), {"slower": 1})
-        self.assertEqual(self.counts(self.assert_runs(self.good, once, 0)), {})
-
-    def test_crash_when_it_is_measured_again(self):
-        self.assert_runs(self.good, self.good | {"sleep": 1, "abort in run": 2}, 1)
 
     def test_compile_errors(self):
         errors = self.good | {"says": "csa-complexity: compile errors, so results can be missing: b.cpp"}
@@ -363,6 +335,45 @@ class RunTest(ToolsTest):
             self.main("-p", self.directory, *tools, file, "--", "-DX")
 
 
+# The next three classes take the most time. ctest runs each apart, see tests/CMakeLists.txt.
+
+
+class SlowerTest(TwoInputsTest):
+    def test_slower(self):
+        slow = self.good | {"sleep": 1}
+        self.assertEqual(self.counts(self.assert_runs(self.good, slow, 0)), {"slower": 1})
+        self.assertEqual(self.counts(self.assert_runs(slow, slow, 0)), {})
+        self.assertEqual(self.counts(self.assert_runs(slow, self.good, 0)), {})
+
+
+class NoiseTest(TwoInputsTest):
+    def test_slower_than_a_base_that_was_slow_once(self):
+        """noise in the base must not hide it. The control is noise in the new tool, which is no slowdown"""
+        once = self.good | {"sleep more in run 1": 1.5}
+        slow = self.good | {"sleep": 1.5}
+        self.assertEqual(self.counts(self.assert_runs(once, slow, 0)), {"slower": 1})
+        self.assertEqual(self.counts(self.assert_runs(self.good, once, 0)), {})
+
+
+class TimeLimitTest(TwoInputsTest):
+    def test_time_limit(self):
+        slow = self.good | {"sleep": 30}
+        printed = self.assert_runs(self.good, slow, 1, "--timeout", "1.5")
+        self.assertIn("new: exceeds the time limit of 1.5 s", printed)
+        self.assert_runs(slow, slow, 0, "--timeout", "1.5")
+
+    def test_crash_where_the_base_rejects_the_input(self):
+        """such as a test case for a new option"""
+        rejects, crash, slow = {"status": 2, "results": []}, {"abort": True}, self.good | {"sleep": 30}
+        for new, status in (crash, 1), (slow, 1), (rejects, 0), (self.good, 0):
+            printed = self.assert_runs(rejects, new, status, "--timeout", "1.5")
+            self.assertEqual("ONLY THE NEW TOOL FAILS" in printed, status == 1)
+        self.assert_runs(crash, rejects, 0)
+
+    def test_crash_when_it_is_measured_again(self):
+        self.assert_runs(self.good, self.good | {"sleep": 1, "abort in run": 2}, 1)
+
+
 class SummaryTest(ToolsTest):
     def test_text_from_the_code_is_only_text(self):
         name = "f|</code></details><img src=x>[a](https://b.c)`@x*\x1b[2J"
@@ -425,4 +436,8 @@ class CsaTest(ToolsTest):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--without"]:  # all classes but these
+        classes = {name: value for name, value in globals().items() if isinstance(value, type)}
+        tests = [name for name, value in classes.items() if issubclass(value, unittest.TestCase)]
+        sys.argv[1:] = [name for name in tests if name not in sys.argv[2:]]
     unittest.main()

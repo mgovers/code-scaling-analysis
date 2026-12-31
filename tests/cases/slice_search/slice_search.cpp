@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap: a search in one row of a sparse matrix is charged for all of the column indices (power-grid-model:
-// SparseLUSolver::find_entry).
+// Gap: a search in one row of a sparse matrix is charged for all of the column indices. An example is looking
+// up the place of an element by its row and column.
 //
 // each row is searched once: all rows together are the column indices once
 // XFAIL: ex::once_per_row O(n_rows + total(indptr[...]))

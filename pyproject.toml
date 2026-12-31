@@ -21,6 +21,7 @@ lint = [
     "reuse[charset-normalizer,chardet]", # license check
     "ruff",                              # Python linter and formatter
     "zizmor",                            # security of the GitHub workflows
+    "lychee-bin",                        # broken links in the documentation
 ]
 build = ["cmake>=4", "ninja"]
 dev = [{ include-group = "lint" }, { include-group = "build" }]
@@ -40,6 +41,7 @@ select = [
     "F",    # pyflakes: names that are unused or do not exist
     "PLE",  # pylint, errors
     "PLW",  # pylint, warnings
+    "PTH",  # os.path and other string functions where pathlib does the same
     "UP",   # outdated Python
 ]
 ignore = ["PLW2901"] # a loop may give its variable a new value

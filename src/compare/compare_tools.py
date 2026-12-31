@@ -98,7 +98,7 @@ def run_tool(tool, item, limit):
         return Run(seconds, f"prints something else than results: {error}")
     if missing:
         return Run(seconds, f"prints results without {', '.join(sorted(missing))}")
-    here = os.getcwd() + os.sep
+    here = f"{Path.cwd()}{os.sep}"
     name = "csa-complexity: "
     messages = [line.removeprefix(name).replace(here, "") for line in said if line.startswith(name)]
     if not all(entry["all_code_analyzed"] for entry in entries):
@@ -148,14 +148,15 @@ def inputs(paths, flags, options):
             raise NotCompared(f"{path} does not exist")
     result = []
     for path in files:
-        file = os.path.abspath(path)
+        file = os.path.abspath(path)  # noqa: PTH100 - pathlib keeps ".." or follows links
         result.append(Input(str(path), (*options, file, *flags)))
         text = path.read_text(encoding="utf-8", errors="replace")
         own = re.findall(r"^// OPTION: (partitioned|bound|path-filter)=(.+?)\s*$", text, re.MULTILINE)
         others = re.findall(r"^// OPTION: source=(\S+)\s*$", text, re.MULTILINE)
         if own or others:
             own = [f"--{name}={value}" for name, value in own]
-            others = [os.path.join(os.path.dirname(file), other) for other in others]
+            # as written: pathlib would drop a "./" or a trailing "/" of a source
+            others = [os.path.join(Path(file).parent, other) for other in others]  # noqa: PTH118
             result.append(Input(f"{path} (with its options)", (*options, *own, file, *others, *flags)))
     return result
 
@@ -465,12 +466,13 @@ def main(arguments=None):
     if options.p and "--" in given:
         parser.error("compiler flags after -- cannot be combined with -p")
     if options.p:
-        flags = ["-p", os.path.abspath(options.p)]
+        flags = ["-p", os.path.abspath(options.p)]  # noqa: PTH100 - pathlib keeps ".." or follows links
     try:
         try:
-            tools = [os.path.abspath(tool) for tool in (options.base, options.new)]
+            # pathlib keeps ".." or follows links, and "./tool" must not become "tool", which is looked up in PATH
+            tools = [os.path.abspath(tool) for tool in (options.base, options.new)]  # noqa: PTH100
             for tool in tools:
-                if not (os.path.isfile(tool) and os.access(tool, os.X_OK)):
+                if not (Path(tool).is_file() and os.access(tool, os.X_OK)):
                     raise NotCompared(f"{tool} is not a program")
             items = inputs(options.paths, flags, options.option)
             report, status = compare(tools, items, options.jobs, options.timeout), 0

@@ -66,6 +66,9 @@ multiplies, unless it walks a part of its own there each time, apart from all ot
 ## Test cases
 
 - [proven_partitions](../../tests/cases/proven_partitions): each condition, with loops that look alike but break it
+- [rows_changed_in_loop](../../tests/cases/rows_changed_in_loop): changes of the rows that are not seen, and loops that must
+  keep their total
+- [loop_spellings](../../tests/cases/loop_spellings): ways to write the same loop, also those that get no total yet
 - [triangular_loops](../../tests/cases/triangular_loops): bounds that are computed
 - [index_ranges](../../tests/cases/index_ranges): range classes
 - [repeated_partitions](../../tests/cases/repeated_partitions): `max(...)`, and loops around a walk
@@ -88,6 +91,7 @@ multiplies, unless it walks a part of its own there each time, apart from all ot
   such as those from a function with an `assert`, are the accepted price.
 - **2026-12-29: rows behind different pointers count as different.** They can be the same ones, and the result is then too
   low. This is a known gap, with an `XFAIL` in `proven_partitions`.
-- **2026-12-30: a change of the rows that is not seen stays a known gap.** An attempt that also looked at the name of the
-  container was stopped: it missed other ways to change the rows, and ordinary loops lost their total, such as one over all
-  pairs of rows. The cause is shared with counters and sizes: each looks at what can change in its own way.
+- **2026-12-30: a change of the rows that is not seen stays a known gap,** with examples as `XFAIL` in
+  `rows_changed_in_loop`. An attempt that also looked at the name of the container was stopped: it missed other ways to
+  change the rows, and ordinary loops lost their total, such as one over all pairs of rows. The cause is shared with
+  counters and sizes: each looks at what can change in its own way.

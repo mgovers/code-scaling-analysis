@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // find, insert and erase on a `std::map` / `std::set` cost the logarithm of the size of the container, not something
-// linear in (and named after) the key (power-grid-model: DegreeLookup in sparse_ordering.hpp).
+// linear in (and named after) the key.
 //
 // CHECK: ex::set_find O(log(count(vertices))) complete
 // CHECK: ex::map_find O(log(count(degrees))) complete

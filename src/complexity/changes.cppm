@@ -192,13 +192,17 @@ void findCastAway(Stmt const *s, std::vector<QualType> &types) {
 bool forEachUse(Stmt const *s, std::vector<Stmt const *> &parents, auto const &onUse) {
     if (!s || isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr>(s)) // not evaluated
         return true;
-    if (auto const *lambda = dyn_cast<LambdaExpr>(s)) // capturing a variable is not a use of it
-        return forEachUse(lambda->getBody(), parents, onUse) &&
-               std::ranges::all_of(lambda->captures(), [&](LambdaCapture const &capture) {
-                   auto const *init =
-                       capture.capturesVariable() ? dyn_cast<VarDecl>(capture.getCapturedVar()) : nullptr;
-                   return !init || !init->isInitCapture() || forEachUse(init->getInit(), parents, onUse);
-               });
+    if (auto const *lambda = dyn_cast<LambdaExpr>(s)) { // capturing a variable is not a use of it
+        if (!forEachUse(lambda->getBody(), parents, onUse))
+            return false;
+        parents.push_back(s); // what the lambda does with the value of an initializer is not followed
+        bool const result = std::ranges::all_of(lambda->captures(), [&](LambdaCapture const &capture) {
+            auto const *init = capture.capturesVariable() ? dyn_cast<VarDecl>(capture.getCapturedVar()) : nullptr;
+            return !init || !init->isInitCapture() || forEachUse(init->getInit(), parents, onUse);
+        });
+        parents.pop_back();
+        return result;
+    }
     if (isa<DeclRefExpr, CXXThisExpr>(s) && !onUse(cast<Expr>(s), parents))
         return false;
     parents.push_back(s);
@@ -294,8 +298,7 @@ class Uses {
         if (name.starts_with(spelled))
             for (name.remove_prefix(spelled.size()); name.starts_with('.');) {
                 name.remove_prefix(1);
-                auto const end = std::ranges::find_if_not(name, isAsciiIdentifier);
-                std::string field{name.begin(), end};
+                auto field = name | std::views::take_while(isAsciiIdentifier) | std::ranges::to<std::string>();
                 name.remove_prefix(field.size());
                 if (name.starts_with('('))
                     break; // a member function
@@ -442,6 +445,8 @@ class Uses {
     bool isSafe(Expr const *e, Part const &part, std::size_t parents) const {
         if (part.isPointer) {
             QualType const object = e->getType()->getPointeeType();
+            if (object.isNull()) // no longer `this`, but for example an element of a base class
+                return false;
             while (parents > 0 && isa<ParenExpr, ImplicitCastExpr>(parents_[parents - 1]))
                 --parents;
             bool const isCast = parents > 0 && isa<ExplicitCastExpr>(parents_[parents - 1]) &&
@@ -523,10 +528,11 @@ class Uses {
                     part.isElement = true;
                     if (op->getOperator() != OO_Arrow) // which is followed by a member
                         part.steps.emplace_back(op->getOperator() == OO_Star ? "*" : "[]");
-                } else if (movedFrom(call) != e)
+                } else if (movedFrom(call) != e) {
                     return false;
-                else if (i > 1 && isTaken(parents_[i - 2], part))
+                } else if (i > 1 && isTaken(parents_[i - 2], part)) {
                     return true;
+                }
             } else if (auto const *unary = dyn_cast<UnaryOperator>(outer)) {
                 if (unary->isIncrementDecrementOp())
                     return mayMove() && part.steps.empty();

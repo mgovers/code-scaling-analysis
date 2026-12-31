@@ -204,21 +204,21 @@ once. The analysis decodes this from the code:
   longest row), the usual sparse bound.
 
 That is only so if it is proven that the enclosing loop never comes back to a part, and that each part is stored, not
-computed, and stays as it is. A row can also be a range class of your own, such as `IndexRange{indptr[g], indptr[g + 1]}`,
-if its code shows that it goes from the one to the other. [docs/design/partitions.md](docs/design/partitions.md) has the
-conditions.
+computed, and stays as it is. A row can also be a range class of your own, if its code shows from where to where it goes.
+[docs/design/partitions.md](docs/design/partitions.md) has the conditions.
 
-`total` is therefore missing for some loops that do walk each part once: rows in pairs (`ends[2 * i]` to
-`ends[2 * i + 1]`), rows that are looked up in a map (`rows.at(i)`) or a tuple (`std::get<1>(t)`), rows or ends that get
-a name first (`auto const &row = rows[i];`), ends that are read as `*(p + i)` or from a view that the loop makes itself
-(`auto const p = std::span(ptr)`), other views such as `chunk`, other iterators of your own, such as one that computes each
-row, a function that does more than select an element (such as an `assert`), and, in a loop over an index, a container that the loop passes to something that could change
-it, which includes calling a member function that is not `const` on the object that has it. The result is then higher, or
-`iter@N`.
+`total` is therefore also missing for some loops that do walk each part once: rows in pairs (`ends[2 * i]` to
+`ends[2 * i + 1]`), rows that are looked up in a map (`rows.at(i)`) or a tuple (`std::get<1>(t)`), ends that are read
+as `*(p + i)` or from a view that the loop makes itself (`auto const p = std::span(ptr)`), other views such as `chunk`,
+other iterators of your own, such as one that computes each row, a function that does more than select an
+element (such as an `assert`), rows or ends that get a name first (`auto const &row = rows[i];`), and, in a loop over an
+index, a container that the loop passes to something that could change it, which includes calling a member function that
+is not `const` on the object that has it. The result is then higher, or `iter@N`.
 
 The ends of the rows are taken to increase, `indptr[g] <= indptr[g + 1]`: with `0, 1, 0, 1, ...` the loop walks the same
-row again and again, and the result is too low. The same goes for pointers, views or references in different elements
-that lead to the same rows, and for a change that the loop does not see, of the rows or of a variable in the index, such as:
+row again and again, and the result is too low, without a sign. The same goes for pointers, views or references in different
+elements that lead to the same rows, and for a change that the loop does not see, of the rows or of a variable in the index
+other than the counter, such as:
 
 - by another name from before the loop (`auto &same = *m;`), or in a lambda or function object from before it;
 - in a function that does not get what it changes, because that is a global variable;
