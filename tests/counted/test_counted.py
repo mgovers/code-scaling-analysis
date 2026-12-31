@@ -4,8 +4,8 @@
 
 """Checks that the counted steps of the functions in a test case do not grow faster than csa-complexity predicts.
 
-It needs the paths of csa-complexity and count_steps in the variables CSA and COUNT_STEPS. The target `counted_tests` sets
-them. This can show that a prediction is too low, but not that one is right: another input can take more steps.
+It needs the paths of csa-complexity and count_steps in the variables CSA and COUNT_STEPS. The target `counted_tests`
+sets them. This can show that a prediction is too low, but not that one is right: another input can take more steps.
 """
 
 import json
