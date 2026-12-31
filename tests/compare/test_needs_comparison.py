@@ -30,6 +30,7 @@ EFFECT = (
     "docs/CMakeLists.txt",
     "README.md\n.cpp",
     ".github/workflows/checks.yml",
+    ".github/workflows/build.yml",
     ".github/actions/install-llvm/action.yml",
     "src/compare/needs_comparison.py",
     "src/compare/compare_tools.py",
