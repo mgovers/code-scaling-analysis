@@ -349,7 +349,7 @@ class MayGrow {
             names_.insert(symbols_.print(e));
             auto const *member = dyn_cast<MemberExpr>(e);
             e = member ? member->getBase()->IgnoreParenImpCasts() : nullptr;
-            if (e && isa<CXXThisExpr>(e)) {
+            if (isa_and_nonnull<CXXThisExpr>(e)) {
                 isOwnMember_ = true;
                 break;
             }
@@ -616,9 +616,9 @@ bool isOne(Moves::Step const &step, ASTContext const &ctx) {
 // what the whole function does with it.
 std::optional<std::vector<Expr const *>> startsOf(VarDecl const *counter, LoopParts const &loop, Moves const &all,
                                                   ASTContext const &ctx) {
-    if (auto const *decls = dyn_cast_or_null<DeclStmt>(loop.init))
-        if (std::ranges::contains(decls->decls(), counter))
-            return initialValue(counter) ? std::optional(std::vector{initialValue(counter)}) : std::nullopt;
+    if (auto const *decls = dyn_cast_or_null<DeclStmt>(loop.init);
+        decls && std::ranges::contains(decls->decls(), counter))
+        return initialValue(counter) ? std::optional(std::vector{initialValue(counter)}) : std::nullopt;
     if (auto const *init = dyn_cast_or_null<Expr>(loop.init)) {
         Moves moves{counter, ctx};
         moves.add(init);

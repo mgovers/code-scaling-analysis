@@ -329,7 +329,7 @@ bool isReachedAsIs(DependentMember const &member) {
 // that is given: a dependent call shows neither. That is so for numbers and pointers by value or by `const &`, and for
 // an object by `const &` to the same type. What a pointer points to can still change. `isSameTemplate`: whether the
 // template parameters in both types are the same ones.
-bool isPassedAsIs(Expr const *arg, QualType parameter, bool isSameTemplate, ASTContext const &ctx) {
+bool isPassedAsIs(Expr const *arg, QualType parameter, bool isSameTemplate) {
     QualType const given = arg->getType();
     QualType const target = parameter.getNonReferenceType();
     if (parameter->isReferenceType() && !(parameter->isLValueReferenceType() && target.isConstQualified()))
@@ -337,7 +337,7 @@ bool isPassedAsIs(Expr const *arg, QualType parameter, bool isSameTemplate, ASTC
     if (given->isScalarType() && target->isScalarType())
         return true;
     return parameter->isReferenceType() && (isSameTemplate || !target->isDependentType()) &&
-           ctx.hasSameUnqualifiedType(target, given);
+           ASTContext::hasSameUnqualifiedType(target, given);
 }
 
 // Whether the template parameters of `record` stand for those with the same number around a use of it as `type`: as in
@@ -345,8 +345,8 @@ bool isPassedAsIs(Expr const *arg, QualType parameter, bool isSameTemplate, ASTC
 // by their number.
 bool hasOwnParameters(CXXRecordDecl const *record, QualType type, ASTContext const &ctx) {
     auto const *pattern = record->getDescribedClassTemplate();
-    return pattern && (ctx.hasSameType(type, ctx.getCanonicalTagType(record)) ||
-                       ctx.hasSameType(type, pattern->getCanonicalInjectedSpecializationType(ctx)));
+    return pattern && (ASTContext::hasSameType(type, ctx.getCanonicalTagType(record)) ||
+                       ASTContext::hasSameType(type, pattern->getCanonicalInjectedSpecializationType(ctx)));
 }
 
 // The function that the dependent call `object.Base::run(x)` runs, where `record` is the class `Base`. Null unless it
@@ -389,7 +389,7 @@ CXXMethodDecl const *qualifiedCallee(CallExpr const *call, DependentMember const
     bool const areAsIs =
         std::ranges::all_of(std::views::zip(call->arguments(), picked->parameters()), [&](auto const &pair) {
             auto const &[arg, parameter] = pair;
-            return isPassedAsIs(arg, parameter->getType(), isSameTemplate, ctx);
+            return isPassedAsIs(arg, parameter->getType(), isSameTemplate);
         });
     return areAsIs ? picked : nullptr;
 }
@@ -621,9 +621,9 @@ export class CallAnalyzer {
         std::string open;
         bool readable = !name.text.empty() && name.text != "...";
         for (char const c : name.text) {
-            if (c == '(' || c == '[' || c == '{')
+            if (c == '(' || c == '[' || c == '{') {
                 open += c == '(' ? ')' : c == '[' ? ']' : '}';
-            else if (c == ')' || c == ']' || c == '}') {
+            } else if (c == ')' || c == ']' || c == '}') {
                 readable = readable && !open.empty() && open.back() == c;
                 if (!open.empty())
                     open.pop_back();
@@ -879,7 +879,7 @@ export class CallAnalyzer {
         for (Expr const *next = source; next;) {
             source = next->IgnoreImplicit()->IgnoreParenImpCasts();
             auto const *call = dyn_cast<CXXMemberCallExpr>(source);
-            if (!source->isGLValue() || !ctx_.hasSameUnqualifiedType(source->getType(), type) ||
+            if (!source->isGLValue() || !ASTContext::hasSameUnqualifiedType(source->getType(), type) ||
                 (call && isa_and_nonnull<CXXConversionDecl>(call->getMethodDecl())))
                 return std::nullopt;
             auto const *cast = dyn_cast<ExplicitCastExpr>(source);
@@ -1096,7 +1096,7 @@ export class CallAnalyzer {
                 constructor->getMinRequiredArguments() > 1)
                 return;
             QualType const from = constructor->getParamDecl(0)->getType();
-            if (!ctx_.hasSameUnqualifiedType(from.getNonReferenceType(), type))
+            if (!ASTContext::hasSameUnqualifiedType(from.getNonReferenceType(), type))
                 return;
             isCopied = isCopied || !from->isRValueReferenceType();
             (from->isRValueReferenceType() ? move : copy) += hiddenCallCost(constructor);
@@ -1121,7 +1121,7 @@ export class CallAnalyzer {
             return std::ranges::any_of(given, [&](QualType from) {
                 from = from.getNonReferenceType().getCanonicalType();
                 auto const *source = from->getAsCXXRecordDecl();
-                return ctx_.hasSameUnqualifiedType(type, from) ||
+                return ASTContext::hasSameUnqualifiedType(type, from) ||
                        (Library::isPlainValue(type) && Library::isPlainValue(from)) ||
                        (record && source && source->hasDefinition() && source->isDerivedFrom(record)) ||
                        (Library::isPlainString(record) && Library::isPlainString(source) &&
@@ -1300,7 +1300,8 @@ export class CallAnalyzer {
                 continue;
             }
             // of two iterators, the first one tells what they are from
-            bool const isEnd = i > places && ctx_.hasSameUnqualifiedType(type, method->getParamDecl(i - 1)->getType());
+            bool const isEnd =
+                i > places && ASTContext::hasSameUnqualifiedType(type, method->getParamDecl(i - 1)->getType());
             if (isEnd || type->isIntegerType() || isa<CXXDefaultArgExpr>(args[i]) ||
                 isa<StringLiteral>(withoutConversions(args[i])))
                 continue;
@@ -1429,7 +1430,7 @@ export class CallAnalyzer {
         };
         if (!begin || !end || !isStandard(first) || !isStandard(last) || begin->HasSideEffects(ctx_) ||
             std::ranges::any_of(args | std::views::drop(2), [&](Expr const *arg) {
-                return ctx_.hasSameUnqualifiedType(arg->getType(), args[0]->getType());
+                return ASTContext::hasSameUnqualifiedType(arg->getType(), args[0]->getType());
             }))
             return walked;
         auto const profile = [&](Expr const *e) {
@@ -1459,9 +1460,9 @@ export class CallAnalyzer {
             std::vector<FunctionDecl const *> functions;
             auto const *lambda = dyn_cast<LambdaExpr>(a->IgnoreParenImpCasts());
             if (!lambda) {
-                if (!walked)
+                if (!walked) {
                     walked = a;
-                else if (auto const cost = callableCost(a, functions)) {
+                } else if (auto const cost = callableCost(a, functions)) {
                     callsCode = true;
                     perElement += *cost;
                     called.push_back(std::move(functions));

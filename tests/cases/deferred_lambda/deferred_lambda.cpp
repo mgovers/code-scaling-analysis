@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Gap: loops in a returned or stored lambda that is run by a thread or `std::invoke` are lost (power-grid-model:
-// JobDispatch::single_thread_job returns the batch loop, job_dispatch calls it or starts it in std::jthread). The names
+// Gap: loops in a returned or stored lambda that is run by a thread or `std::invoke` are lost. An example is a function
+// that returns the loop over a batch, for a dispatcher that calls it or starts it in a `std::jthread`. The names
 // are the same at every level, so the expected symbols do not depend on how arguments are substituted.
 //
 // every scenario visits every value; the threads of run_in_threads all get the same number of scenarios as the one

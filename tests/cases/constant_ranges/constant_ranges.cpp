@@ -8,8 +8,8 @@
 // CHECK: ex::per_side O(count(v))
 // CHECK: ex::triangle O(1)
 //
-// Gap: a partition bound read into a local first (`diag_idx = diag[row]`) is not a partition (power-grid-model:
-// main_core/y_bus.hpp, sparse_lu_solver.hpp).
+// Gap: a partition bound read into a local first (`diag_idx = diag[row]`) is not a partition. In a sparse
+// matrix that is stored by rows, `diag[row]` is the place of the diagonal element.
 //
 // the same loop as lower_direct
 // XFAIL: ex::lower_through_local O(n + total(diag[...]))

@@ -282,9 +282,11 @@ TEST_CASE("Complexity of the test cases") {
     auto const files = testCaseFiles();
     REQUIRE(!files.empty());
 
+    bool hasRun = false;
     for (auto const &file : files) {
         auto const name = file.parent_path().filename().string();
         SUBCASE(name.c_str()) {
+            hasRun = true;
             checkNoHiddenExpectations(file);
             auto const expected = parseExpectations(file);
             REQUIRE_MESSAGE(!expected.empty(), name << " has no CHECK or XFAIL lines");
@@ -306,4 +308,6 @@ TEST_CASE("Complexity of the test cases") {
             }
         }
     }
+    if (!hasRun) // doctest itself passes if a filter matches nothing
+        FAIL("no case has the name that the filter for subcases asks for");
 }

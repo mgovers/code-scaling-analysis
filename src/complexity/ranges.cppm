@@ -833,7 +833,7 @@ bool isMadeAlike(CXXRecordDecl const *made, QualType type, bool isHeld = false) 
     ASTContext const &ctx = made->getASTContext();
     auto const *source = type->getAsCXXRecordDecl();
     auto const areSame = [&](QualType a, QualType b) {
-        return ctx.hasSameUnqualifiedType(a.getNonReferenceType(), b.getNonReferenceType());
+        return ASTContext::hasSameUnqualifiedType(a.getNonReferenceType(), b.getNonReferenceType());
     };
     auto const argument = [](CXXRecordDecl const *record, unsigned i) {
         return cast<ClassTemplateSpecializationDecl>(record)->getTemplateArgs()[i].getAsType();
@@ -914,7 +914,7 @@ bool keepsSizes(VarDecl const *variable, Expr const *value) {
     if (isa<AutoType>(type.getTypePtr()) || type->isPointerType() || (!type->isDependentType() && !record))
         return true;
     QualType const from = value->getType().getNonReferenceType();
-    if (ctx.hasSameUnqualifiedType(type, from) || constantSize(value, ctx))
+    if (ASTContext::hasSameUnqualifiedType(type, from) || constantSize(value, ctx))
         return true;
     auto const *source = from->getAsCXXRecordDecl();
     if (!record || !source)
