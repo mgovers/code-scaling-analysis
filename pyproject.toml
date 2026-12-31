@@ -34,14 +34,45 @@ default-groups = ["dev"]
 line-length = 120
 
 [tool.ruff.lint]
-# rules that find mistakes and outdated Python. The formatter decides on the layout, and the rest of the style is free
+# whole groups, mostly for mistakes and outdated Python. The formatter decides on the layout
 select = [
+    "A",    # names that hide a builtin
+    "ARG",  # unused arguments
     "B",    # bugbear: likely mistakes
-    "E722", # `except:` without a type
+    "BLE",  # `except` that catches everything
+    "C4",   # comprehensions
+    "DTZ",  # datetimes without a time zone
+    "E",    # pycodestyle, errors
+    "ERA",  # commented-out code
     "F",    # pyflakes: names that are unused or do not exist
+    "FURB", # refurb: newer ways to write the same
+    "I",    # order of imports
+    "ISC",  # strings that are joined by writing them next to each other
+    "LOG",  # logging
+    "N",    # names as in PEP 8
+    "PERF", # slow patterns
+    "PGH",  # `noqa` and `type: ignore` that name no rule, and mistakes with mocks
+    "PIE",  # unnecessary code
     "PLE",  # pylint, errors
     "PLW",  # pylint, warnings
     "PTH",  # os.path and other string functions where pathlib does the same
+    "RET",  # return statements
+    "RSE",  # raise statements
+    "RUF",  # ruff's own
+    "S",    # bandit: security
+    "SIM",  # code that can be simpler
+    "SLF",  # access to private members of others
+    "TC",   # imports that only type checkers need
+    "TID",  # banned and relative imports
     "UP",   # outdated Python
 ]
-ignore = ["PLW2901"] # a loop may give its variable a new value
+ignore = [
+    "PLW2901", # a loop may give its variable a new value
+    "S603",    # fires unless all arguments of a process are literals; starting programs is what the scripts do
+]
+
+[tool.ruff.lint.per-file-ignores]
+# git is found in PATH, as the user has set it up
+"src/tidy/check_tidy.py" = ["S607"]
+"tests/compare/test_needs_comparison.py" = ["S607"]
+"tests/tidy/test_check_tidy.py" = ["S607"]
