@@ -18,12 +18,13 @@ import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
+from typing import ClassVar
 
-HERE = Path(__file__).parent
-sys.path.insert(0, str(HERE.parents[1] / "src" / "compare"))
+sys.path.insert(0, str(Path(__file__).parents[2] / "src" / "compare"))
 
 import compare
 
+HERE = Path(__file__).parent
 OTHERS = [("other", "O(1)", "constant"), ("another", "O(1)", "constant")]
 
 
@@ -311,38 +312,38 @@ class Matching(Case):
             self.assertNotIn("Note", printed)
 
     def test_instances_are_compared_one_by_one(self):
-        l, q = self.linear, self.quadratic
-        old = [entry("f<int>", *l), entry("f<long>", *q)]
-        change = self.changes(old, [entry("f<int>", *q), entry("f<long>", *q)])["f"]
+        lin, quad = self.linear, self.quadratic
+        old = [entry("f<int>", *lin), entry("f<long>", *quad)]
+        change = self.changes(old, [entry("f<int>", *quad), entry("f<long>", *quad)])["f"]
         self.assertEqual((change["change"], change["instances"]), ("worse", 1))  # the most expensive one is the same
-        self.assertEqual(self.level(old, [entry("f<int>", *q), entry("f<long>", *l)]), "worse")  # they trade costs
+        self.assertEqual(self.level(old, [entry("f<int>", *quad), entry("f<long>", *lin)]), "worse")  # they trade costs
         self.assertEqual(self.changes(old, list(reversed(old))), {})
 
     def test_overloads_are_told_apart_by_their_parameters(self):
-        l, q = self.linear, self.quadratic
-        old = [entry("f", *l, "(int)"), entry("f", *q, "(int) const")]
-        self.assertEqual(self.level(old, [entry("f", *l, "(int) const"), entry("f", *q, "(int)")]), "worse")
+        lin, quad = self.linear, self.quadratic
+        old = [entry("f", *lin, "(int)"), entry("f", *quad, "(int) const")]
+        self.assertEqual(self.level(old, [entry("f", *lin, "(int) const"), entry("f", *quad, "(int)")]), "worse")
         # they change places, and a size has another name
         size = entry("f", "O(size^2)", "quadratic", "(int) const")
         self.assertIsNone(self.level(old, [size, old[0]]))
         self.assert_note(old, [size, old[0]])
 
     def test_overload_with_other_parameters(self):
-        l, q = self.linear, self.quadratic
-        old = [entry("f", *l, "(int)"), entry("f", *q, "(char)")]
-        new = [entry("f", *q, "(long)"), old[1]]
+        lin, quad = self.linear, self.quadratic
+        old = [entry("f", *lin, "(int)"), entry("f", *quad, "(char)")]
+        new = [entry("f", *quad, "(long)"), old[1]]
         self.assertEqual(self.level(old, new), "worse")
         self.assert_note(old, new, "1 with another name or other parameters, matched by cost")
-        self.assertIsNone(self.level(old, [entry("f", *l, "(long)"), old[1]]))
+        self.assertIsNone(self.level(old, [entry("f", *lin, "(long)"), old[1]]))
 
     def test_number_of_overloads_changes(self):
-        l, q, c = self.linear, self.quadratic, self.constant
-        old = [entry("f", *l, "(int)"), entry("f", *q, "(char)")]
+        lin, quad, c = self.linear, self.quadratic, self.constant
+        old = [entry("f", *lin, "(int)"), entry("f", *quad, "(char)")]
         self.assertIsNone(self.level(old, [*old, entry("f", *c, "(long)")]))
         # it is known which one is new, but not if that is a problem
-        self.assertIsNone(self.level(old, [*old, entry("f", *q, "(long)")]))
-        self.assertEqual(self.level(old[:1], [old[0], entry("f", *q, "(long)")]), "worse")
-        self.assertEqual(self.level(old[:1], [entry("f", *q, "(int)"), entry("f", *l, "(long)")]), "worse")
+        self.assertIsNone(self.level(old, [*old, entry("f", *quad, "(long)")]))
+        self.assertEqual(self.level(old[:1], [old[0], entry("f", *quad, "(long)")]), "worse")
+        self.assertEqual(self.level(old[:1], [entry("f", *quad, "(int)"), entry("f", *lin, "(long)")]), "worse")
         self.assert_note(old, [*old, entry("f", *c, "(long)")], "Note: f has 2 old and 3 new", "1 new without")
 
     def test_the_most_expensive_old_entry(self):
@@ -372,12 +373,12 @@ class Matching(Case):
         def f(line, cost):
             return entry(f"f<(lambda at a.cpp:{line}:1)>", *cost)
 
-        l, q = self.linear, self.quadratic
-        self.assertIsNone(self.level([f(5, l), f(8, q)], [f(6, l), f(9, q)]))
-        self.assertIsNone(self.level([f(5, l), f(8, q)], [f(3, q), f(6, l), f(9, q)]))  # one more
-        self.assertEqual(self.level([f(5, l), f(8, q)], [f(6, q), f(9, q)]), "worse")
-        self.assertEqual(self.level([f(5, l), f(8, q)], [f(3, l), f(6, q), f(9, q)]), None)
-        self.assertEqual(self.level([f(5, l), f(8, q)], [f(3, self.constant), f(6, q), f(9, q)]), "worse")
+        lin, quad = self.linear, self.quadratic
+        self.assertIsNone(self.level([f(5, lin), f(8, quad)], [f(6, lin), f(9, quad)]))
+        self.assertIsNone(self.level([f(5, lin), f(8, quad)], [f(3, quad), f(6, lin), f(9, quad)]))  # one more
+        self.assertEqual(self.level([f(5, lin), f(8, quad)], [f(6, quad), f(9, quad)]), "worse")
+        self.assertEqual(self.level([f(5, lin), f(8, quad)], [f(3, lin), f(6, quad), f(9, quad)]), None)
+        self.assertEqual(self.level([f(5, lin), f(8, quad)], [f(3, self.constant), f(6, quad), f(9, quad)]), "worse")
 
     def test_instance_for_a_lambda_that_moves(self):
         old, new = ([entry(f"f<(lambda at a.cpp:{place})>", *self.linear)] for place in ("3:5", "8:12"))
@@ -385,28 +386,28 @@ class Matching(Case):
         self.assert_note(old, new)
 
     def test_template_argument_with_another_name(self):
-        l, q = self.linear, self.quadratic
-        old = [entry("f<Sym>", *l), entry("f<Asym>", *q)]
-        self.assertEqual(self.level(old, [entry("f<Symmetric>", *q), entry("f<Asym>", *q)]), "worse")
-        self.assertIsNone(self.level(old, [entry("f<Symmetric>", *l), entry("f<Asym>", *q)]))
+        lin, quad = self.linear, self.quadratic
+        old = [entry("f<Sym>", *lin), entry("f<Asym>", *quad)]
+        self.assertEqual(self.level(old, [entry("f<Symmetric>", *quad), entry("f<Asym>", *quad)]), "worse")
+        self.assertIsNone(self.level(old, [entry("f<Symmetric>", *lin), entry("f<Asym>", *quad)]))
 
     def test_functions_with_one_name_in_two_files(self):
         def f(file, cost):
             return entry("f", *cost, file=file)
 
-        l, q = self.linear, self.quadratic
-        old = [f("/x/a.cpp", l), f("/x/b.cpp", q)]
-        self.assertEqual(self.level(old, [f("/x/a.cpp", q), f("/x/b.cpp", l)]), "worse")
-        self.assertIsNone(self.level(old, [f("/y/b.cpp", q), f("/y/a.cpp", l)]))
+        lin, quad = self.linear, self.quadratic
+        old = [f("/x/a.cpp", lin), f("/x/b.cpp", quad)]
+        self.assertEqual(self.level(old, [f("/x/a.cpp", quad), f("/x/b.cpp", lin)]), "worse")
+        self.assertIsNone(self.level(old, [f("/y/b.cpp", quad), f("/y/a.cpp", lin)]))
         # moved to another file
-        moved = [f("/x/a.cpp", l), f("/x/c.cpp", q)]
+        moved = [f("/x/a.cpp", lin), f("/x/c.cpp", quad)]
         self.assertIsNone(self.level(old, moved))
         self.assert_note(old, moved)
-        self.assertEqual(self.level(old[:1], [f("/x/c.cpp", q)]), "worse")
+        self.assertEqual(self.level(old[:1], [f("/x/c.cpp", quad)]), "worse")
 
 
 class NotComparable(Case):
-    good = [entry("f", "O(n)", "linear")]
+    good: ClassVar = [entry("f", "O(n)", "linear")]
 
     def assert_problem(self, old, new, text, **more):
         status, printed = self.run_main(old, new, **more)
