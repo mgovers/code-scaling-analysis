@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// A miniature of a power grid model kernel: a sparse (CSR) admittance matrix times a voltage vector.
+// A sparse (CSR) admittance matrix times a voltage vector.
 #pragma once
 
 namespace grid {

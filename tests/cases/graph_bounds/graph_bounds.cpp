@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// A sparse LU factorization in the shape of power-grid-model's SparseLUSolver::prefactorize, expressed in graph terms
+// A sparse LU factorization of a matrix in CSR form, expressed in graph terms
 // with bound hints. Derived from the code (without hints) are the usual sparse bounds:
 //   factorize: O(max(row_indptr_[...])*total(row_indptr_[...]) + size_)          nnz times the longest row
 //   solve:     O(size_ + total(diag_lu_[...]) + total(row_indptr_[...]))          linear in nnz
