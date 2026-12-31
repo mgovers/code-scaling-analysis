@@ -107,6 +107,8 @@ class CheckTidy(unittest.TestCase):
     def test_nothing_to_check(self):
         self.write("README.md", "two\n")
         self.write("tests/cases/x/x.cpp")
+        self.write(".github/workflows/checks.yml")
+        self.write(".github/actions/base-tool/action.yml")
         self.commit()
         self.assertEqual(self.check(), [])
 
@@ -114,6 +116,7 @@ class CheckTidy(unittest.TestCase):
         for name in (
             ".clang-tidy",
             ".github/actions/install-llvm/action.yml",
+            ".github/workflows/build.yml",
             "something/new",
             "tests/cases/CMakeLists.txt",
         ):
