@@ -5,17 +5,17 @@
 // A dense LU factorization of a block with a constant size: every range in it has at most `size` numbers. Some start
 // at the number of the loop around it, others at a parameter that the function only reads.
 //
-// XFAIL: ex::Factorization<3>::factorize O(1) complete
-// XFAIL: ex::Factorization<3>::find_biggest O(1) complete
+// CHECK: ex::Factorization<3>::factorize O(1) complete
+// CHECK: ex::Factorization<3>::find_biggest O(1) complete
 //
 // The same start, one kind at a time. A parameter is taken as not negative, like the start of a plain loop.
 //
-// XFAIL: ex::triangle O(1) complete
-// XFAIL: ex::three_deep O(1) complete
-// XFAIL: ex::from_parameter O(1) complete
-// XFAIL: ex::after_parameter O(1) complete
-// XFAIL: ex::iota_after_parameter O(1) complete
-// XFAIL: ex::own_iterators O(1) complete
+// CHECK: ex::triangle O(1) complete
+// CHECK: ex::three_deep O(1) complete
+// CHECK: ex::from_parameter O(1) complete
+// CHECK: ex::after_parameter O(1) complete
+// CHECK: ex::iota_after_parameter O(1) complete
+// CHECK: ex::own_iterators O(1) complete
 //
 // The parameter changes, or something may change it: `r` then starts at about -n
 //
