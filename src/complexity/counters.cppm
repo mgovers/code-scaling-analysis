@@ -253,8 +253,7 @@ class Moves {
         FunctionDecl const *def = nullptr;
         if (depth_ > 4 || !callee->hasBody(def))
             return false;
-        // the object of `f(i)` is an argument, but not a parameter
-        unsigned const first = op && isa<CXXMethodDecl>(callee) && !cast<CXXMethodDecl>(callee)->isStatic() ? 1 : 0;
+        unsigned const first = firstArgument(call, def);
         for (unsigned i = first; i < call->getNumArgs(); ++i) {
             if (withoutWrappers(call->getArg(i)) != e)
                 continue;

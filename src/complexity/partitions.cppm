@@ -453,10 +453,12 @@ export class Walk {
     Expr const *argumentFor(Expr const *e) const {
         auto const *ref = caller_ ? dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts()) : nullptr;
         auto const *parameter = ref ? dyn_cast<ParmVarDecl>(ref->getDecl()) : nullptr;
-        if (!parameter)
+        auto const *function = parameter ? owner(parameter) : nullptr;
+        auto const *callee = call_ ? call_->getDirectCallee() : nullptr;
+        // a lambda can use the parameters of the function around it
+        if (!function || !callee || function->getCanonicalDecl() != callee->getCanonicalDecl())
             return nullptr;
-        // the object of `f(i)` is an argument, but not a parameter
-        unsigned const index = parameter->getFunctionScopeIndex() + (isa<CXXOperatorCallExpr>(call_) ? 1 : 0);
+        unsigned const index = parameter->getFunctionScopeIndex() + firstArgument(call_, callee);
         return index < call_->getNumArgs() ? call_->getArg(index) : nullptr;
     }
 
