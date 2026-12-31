@@ -46,10 +46,11 @@ one to it.
 
 ## Rows in rows
 
-Two things can be proven about a part, and a loop inside it needs the stronger one:
+Two things can be proven about a part, and a loop inside it normally needs the stronger one:
 
 - **Its size is stored.** The sizes add up, but two iterations can walk the same thing: from 0 to `a[i]`, every iteration
-  starts at the same place. This loop gets `total(a[...])`. What it walks can come back, so rows inside it are multiplied.
+  starts at the same place. This loop gets `total(a[...])`. What it walks can come back, so rows inside it are multiplied,
+  unless the enclosing loop selects them as well: `b[j]` comes back, `planes[i][j]` does not.
 - **It is also apart from all others:** from `row[i]` to `row[i + 1]`, or a stored element. Then rows inside it add up too.
 
 A part that is walked inside another part of the same iteration gets `max(...)`: the longest row, for every element. Only
@@ -61,7 +62,9 @@ multiplies, unless it walks a part of its own there each time, apart from all ot
 - In a template that is not instantiated, most calls are not known, so nothing counts as a change of the rows. Its
   result is marked as incomplete.
 - A `const` member function without arguments gives the same thing each time, if its body is not visible.
-- A hint with `--partitioned` replaces the proof, also where the analysis would have found that it does not hold.
+- A hint with `--partitioned` replaces the proof for the bound of a loop, also where the analysis would have found that it
+  does not hold. For a range that an algorithm or a function gets, a change of the element that is seen still counts. In a
+  sort, a hinted part is `max(...)`, not `total(...)`.
 
 ## Test cases
 
