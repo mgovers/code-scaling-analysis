@@ -126,7 +126,8 @@ The modules in `src/complexity/` depend on each other in one direction only. Eac
 
 `src/compare/compare.py` compares the results of one tool for two versions of a code base, and
 `src/compare/compare_tools.py` those of two versions of the tool for the same code. They only know the JSON output, not the
-modules above. `src/compare/needs_comparison.py` decides whether a pull request needs the second.
+modules above. `src/compare/needs_comparison.py` decides whether a pull request needs the second,
+and `src/compare/tool_key.py` whether it can use the tool that main built and stored.
 
 Keep the exported interfaces small, and put a decision in one place: if two modules need the same answer, they should ask
 the same function.

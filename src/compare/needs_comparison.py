@@ -22,7 +22,8 @@ from pathlib import Path
 # this list, so an entry needs a proof: look for what reads the file, in the CMake files, the tests, src/compare, the
 # workflow and uv. A pattern for a whole directory also covers files that do not exist yet. Markdown is not listed for
 # tests/ and src/: a new directory in tests/cases is a test case, whatever is in it. If something that is built, tested or
-# compared starts to include, read or link to a listed file, take that file off the list.
+# compared starts to include, read or link to a listed file, take that file off the list. The key of a stored
+# tool, in tool_key.py, leaves out these files as well.
 NO_EFFECT = re.compile(
     r"""[^/]*\.md | docs/.*\.md | LICENSE | LICENSES/.*    # uv only has the name of README.md, and does not open it
     | \.agents/.* | \.claude/.* | \.vscode/.*

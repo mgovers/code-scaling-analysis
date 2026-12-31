@@ -99,6 +99,14 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_needs_comparison.py
 )
 
+# whether a stored tool is the same as the one that would be built
+add_test(
+    NAME csa_tool_key
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_tool_key.py
+)
+
 # which files clang-tidy checks
 add_test(
     NAME csa_check_tidy
