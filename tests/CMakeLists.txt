@@ -91,6 +91,22 @@ add_test(
     COMMAND ${CSA_COMPARE_TOOLS} --without ${CSA_SLOW_CLASSES}
 )
 
+# whether two versions of the tool have to be compared
+add_test(
+    NAME csa_needs_comparison
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_needs_comparison.py
+)
+
+# whether a stored tool is the same as the one that would be built
+add_test(
+    NAME csa_tool_key
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_tool_key.py
+)
+
 # which files clang-tidy checks
 add_test(
     NAME csa_check_tidy
@@ -107,3 +123,4 @@ set_tests_properties(${tests} PROPERTIES TIMEOUT ${CSA_TEST_TIMEOUT})
 # the cases are code to analyze, in which a warning is no mistake
 set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)
 add_subdirectory(cases)
+add_subdirectory(counted)

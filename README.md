@@ -206,30 +206,17 @@ once. The analysis decodes this from the code:
 - a second loop over the same partition inside the first costs `max(...)` per part: `total(X)*max(X)` (nnz times the
   longest row), the usual sparse bound.
 
-That is only so if both of these are proven:
-
-- **The enclosing loop never comes back to a part.** It only counts up, or only down, with a step in every iteration, and
-  the index is its counter, plus or minus constants and variables that stay the same. Or it goes through a container of
-  the standard library, an array, or a class with the iterators of one, also with `views::zip` or `views::enumerate`
-  and structured bindings. With more than two levels, the loops in between
-  go from `row[i]` to `row[i + 1]`, or over a stored element: the first `a[i]` rows are the same ones for every `i`.
-- **The part is stored, not computed, and stays as it is.** It is an element of a container or array, a member of one,
-  what is between two of them, or what a function returns that does nothing else than select it. What the loop is seen
-  to do with the container leaves the sizes alone, such as reading it or writing the elements of a row. The changes that it
-  does not see are listed below.
-
-A row can also be a range class of your own, such as `IndexRange{indptr[g], indptr[g + 1]}`. Its code has to show that it
-goes from the one to the other: the constructor only stores its arguments, or passes them to a `std::ranges::iota_view`
-that the class derives from, and `begin()` and `end()` only return them, as a pointer or in an iterator that holds one
-number and adds one to it.
+That is only so if it is proven that the enclosing loop never comes back to a part, and that each part is stored, not
+computed, and stays as it is. A row can also be a range class of your own, if its code shows from where to where it goes.
+[docs/design/partitions.md](docs/design/partitions.md) has the conditions.
 
 `total` is therefore also missing for some loops that do walk each part once: rows in pairs (`ends[2 * i]` to
 `ends[2 * i + 1]`), rows that are looked up in a map (`rows.at(i)`) or a tuple (`std::get<1>(t)`), ends that are read
 as `*(p + i)` or from a view that the loop makes itself (`auto const p = std::span(ptr)`), other views such as `chunk`,
 other iterators of your own, such as one that computes each row, a function that does more than select an
-element (such as an `assert`), and, in a loop over an index, a container that the loop passes to something that could change
-it, which includes calling a member function that is not `const` on the object that has it. The result is then higher, or
-`iter@N`.
+element (such as an `assert`), rows or ends that get a name first (`auto const &row = rows[i];`), and, in a loop over an
+index, a container that the loop passes to something that could change it, which includes calling a member function that
+is not `const` on the object that has it. The result is then higher, or `iter@N`.
 
 The ends of the rows are taken to increase, `indptr[g] <= indptr[g + 1]`: with `0, 1, 0, 1, ...` the loop walks the same
 row again and again, and the result is too low, without a sign. The same goes for pointers, views or references in different
