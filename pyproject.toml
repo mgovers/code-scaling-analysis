@@ -75,4 +75,5 @@ ignore = [
 # git is found in PATH, as the user has set it up
 "src/tidy/check_tidy.py" = ["S607"]
 "tests/compare/test_needs_comparison.py" = ["S607"]
+"tests/compare/test_tool_key.py" = ["S607"]
 "tests/tidy/test_check_tidy.py" = ["S607"]

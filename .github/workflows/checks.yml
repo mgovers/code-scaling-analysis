@@ -93,11 +93,12 @@ jobs:
           uv run --frozen python tmp/base/src/compare/needs_comparison.py 'HEAD^1' \
               --summary "$GITHUB_STEP_SUMMARY" --output "$GITHUB_OUTPUT" ||
               echo "::warning::Could not decide whether a result can change, so everything runs"
-      - name: Build the tool of the base
+      - name: Get the tool of the base
         if: steps.changes.outputs.skip != 'true'
-        run: |
-          uv run --frozen cmake -S tmp/base --preset release
-          uv run --frozen cmake --build tmp/base/tmp/build-release --parallel 2 --target csa-complexity
+        uses: $/.github/actions/base-tool
+        with:
+          base: HEAD^1
+          container: ${{ job.container.id }}
       - name: Build the tool of this change
         id: build
         if: steps.changes.outputs.skip != 'true'
@@ -108,10 +109,43 @@ jobs:
         if: steps.changes.outputs.skip != 'true'
         run: |
           uv run --frozen src/compare/compare_tools.py --jobs 3 --timeout 60 --summary "$GITHUB_STEP_SUMMARY" \
-              tmp/base/tmp/build-release/src/complexity/csa-complexity \
+              tmp/base-tool/csa-complexity \
               tmp/build-release/src/complexity/csa-complexity \
               tests/cases tests/compare/standard_headers.cpp
       # also if the comparison fails: both say something about the change. Not if the build was skipped
       - name: Test the release build
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: uv run --frozen ctest --preset release
+
+  # Not required: without it, "Compare with main" builds the tool of the base itself. Only this job stores the tool. What a
+  # pull request stores is for that pull request only.
+  store:
+    name: Store the tool of main
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 30
+    steps:
+      - name: Install LLVM and the C++ standard library
+        uses: $/.github/actions/install-llvm
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # in the same directory as in "Compare with main": the tool has names of source files in it
+      - name: Check out main as the base
+        run: |
+          git config --global --add safe.directory "$PWD"
+          git worktree add --detach tmp/base HEAD
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --frozen
+      - name: Get the tool
+        id: tool
+        uses: $/.github/actions/base-tool
+        with:
+          base: HEAD
+          container: ${{ job.container.id }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.tool.outputs.reused != 'true'
+        with:
+          path: tmp/base-tool
+          key: ${{ steps.tool.outputs.key }}
