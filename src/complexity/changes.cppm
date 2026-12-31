@@ -18,6 +18,9 @@ module;
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/Type.h"
 #include "clang/Basic/CharInfo.h"
+#include "clang/Basic/SourceLocation.h"
+#include "clang/Basic/TokenKinds.h"
+#include "clang/Lex/Lexer.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -782,6 +785,71 @@ bool Changes::mayChange(Place const &place, Stmt const *body, Stmt const *functi
             });
     }
     return found->second;
+}
+
+namespace {
+
+// where the value of a parameter is read, and the bodies of lambdas that have a copy of it
+struct Reads {
+    std::set<SourceLocation> places = {};
+    std::vector<SourceRange> copies = {};
+
+    // Adds what is in `s`. Returns whether nothing else is seen to be done with the parameter.
+    bool add(Stmt const *s, ParmVarDecl const *parameter) {
+        if (!s)
+            return true;
+        if (auto const *lambda = dyn_cast<LambdaExpr>(s)) {
+            for (auto const &capture : lambda->explicit_captures())
+                if (capture.getCaptureKind() == LCK_ByCopy && capture.getCapturedVar() == parameter) {
+                    places.insert(capture.getLocation());
+                    copies.push_back(lambda->getCompoundStmtBody()->getSourceRange());
+                }
+            return true;
+        }
+        auto const refersTo = [&](Stmt const *e) {
+            auto const *ref = dyn_cast<DeclRefExpr>(e);
+            return ref && ref->getDecl() == parameter;
+        };
+        if (auto const *cast = dyn_cast<ImplicitCastExpr>(s); cast && cast->getCastKind() == CK_LValueToRValue)
+            if (auto const *read = cast->getSubExpr()->IgnoreParens(); refersTo(read)) {
+                places.insert(read->getBeginLoc());
+                return true;
+            }
+        return !refersTo(s) &&
+               std::ranges::all_of(s->children(), [&](Stmt const *child) { return add(child, parameter); });
+    }
+};
+
+} // namespace
+
+// Where a function reads `parameter`, which it gets by value; nothing if it may do anything else with it. The text of
+// the function decides that: a mention that is not found in the code as a read can do anything, and so can a macro.
+// What a lambda does with a copy of its own is left out.
+export std::set<SourceLocation> readsOf(ParmVarDecl const *parameter) {
+    auto const *function = dyn_cast<FunctionDecl>(parameter->getDeclContext());
+    if (!function || isa<CXXConstructorDecl>(function) || !function->doesThisDeclarationHaveABody() ||
+        function->getBeginLoc().isMacroID())
+        return {};
+    auto const *body = dyn_cast<CompoundStmt>(function->getBody()); // that of a coroutine is another statement
+    Reads reads{.places = {parameter->getLocation()}};
+    if (!body || !reads.add(body, parameter))
+        return {};
+    ASTContext const &ctx = function->getASTContext();
+    auto const &sources = ctx.getSourceManager();
+    for (SourceLocation place = function->getBeginLoc(); place != function->getEndLoc();) {
+        auto const token = Lexer::findNextToken(place, sources, ctx.getLangOpts());
+        if (!token || token->isOneOf(tok::eof, tok::hash))
+            return {};
+        place = token->getLocation();
+        if (!token->is(tok::raw_identifier))
+            continue;
+        if (token->needsCleaning() || token->hasUCN() || ctx.Idents.get(token->getRawIdentifier()).hadMacroDefinition())
+            return {};
+        if (token->getRawIdentifier() == parameter->getName() && !reads.places.contains(place) &&
+            std::ranges::none_of(reads.copies, [&](SourceRange copy) { return copy.fullyContains(place); }))
+            return {};
+    }
+    return std::move(reads.places);
 }
 
 } // namespace csa

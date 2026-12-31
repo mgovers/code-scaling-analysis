@@ -141,7 +141,10 @@ checked. These are choices:
 - Finding, adding or removing one key in an unordered container of the standard library (`std::unordered_map` and the
   like) counts as constant. **That is the average, not the worst case**: see [below](#lookups-in-maps-and-sets).
 - Destroying a parameter that is passed by value belongs to the caller, and is not in the cost of the function itself.
-- The start of a loop is taken as not negative, unless the function shows that it can be.
+- The start of a loop is taken as not negative, unless the function shows that it can be. For a range of numbers up to a
+  constant, such as `std::views::iota(p + 1, 6)`, that is only so if `p` is a parameter that is passed by value and only
+  read, or the `const` number of a range-based loop around it that runs a constant number of times. From any other start
+  that varies, in a lambda, or if the function uses a macro and `p` is a parameter, the range keeps a size of its own.
 - The size of a loop is what it is at the start. If the loop itself visibly makes it larger, the loop is `iter@N`. So is
   a loop to an end that is kept in a variable (`it != end`), if it does more with the container than reading it, unless
   adding elements would make that end invalid, as for a vector.
