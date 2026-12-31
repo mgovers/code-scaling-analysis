@@ -105,7 +105,9 @@ For every pull request, the "Compare with main" check does this for the test cas
 of the base and that of the merge. The report is in the summary of the check, and all of it is in the log. A result that
 changed does not make the check fail: you and the reviewer decide whether it is right. The check fails if nothing could be
 compared, if the release build or its tests fail, or if only the new tool crashes, fails or exceeds the time limit on an
-input. To compare on other code, or before you push, build both versions and run:
+input. It skips all of this, and says so in the summary, if every changed file is on
+[a list](src/compare/needs_comparison.py) of what cannot change a result or the release build, such as documentation. To
+compare on other code, or before you push, build both versions and run:
 
 ```bash
 uv run src/compare/compare_tools.py <tool of main> <new tool> <files or directories> -- -std=c++23
@@ -136,7 +138,7 @@ The modules in `src/complexity/` depend on each other in one direction only. Eac
 
 `src/compare/compare.py` compares the results of one tool for two versions of a code base, and
 `src/compare/compare_tools.py` those of two versions of the tool for the same code. They only know the JSON output, not the
-modules above.
+modules above. `src/compare/needs_comparison.py` decides whether a pull request needs the second.
 
 Keep the exported interfaces small, and put a decision in one place: if two modules need the same answer, they should ask
 the same function.
