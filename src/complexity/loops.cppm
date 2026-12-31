@@ -6,12 +6,14 @@
 module;
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ASTLambda.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtCXX.h"
+#include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/SourceManager.h"
 
 #include <algorithm>
@@ -313,6 +315,7 @@ export class LoopNest {
     Symbols &symbols_;
     std::vector<std::string> const &partitioned_;
     mutable Changes changes_;
+    mutable std::map<ParmVarDecl const *, std::set<SourceLocation>> reads_; // see readsOf
     std::vector<Loop> enclosing_;
     Signs signs_;
     std::size_t functionStart_ = 0;      // the first of `enclosing_` that is in the current function
@@ -324,7 +327,7 @@ export class LoopNest {
     }
 
     // The most numbers in `iota(0, 3)`, or in a range class with these ends, if that is a constant. The end can also be
-    // the number of a loop around it for which that is so.
+    // the number of a loop around it for which that is so, and the start can vary, see isVariableStart.
     std::optional<long> mostNumbers(Expr const *range) const {
         auto const call = standardCall(range);
         auto const ends = call && call->name == "iota" && call->arguments.size() == 2
@@ -332,19 +335,53 @@ export class LoopNest {
                               : endsOf(range);
         if (!ends || !ends->first->getType()->isIntegerType() || !ends->second->getType()->isIntegerType())
             return std::nullopt;
-        auto const start = ends->first->isValueDependent() ? std::nullopt : ends->first->getIntegerConstantExpr(ctx_);
-        if (!start || start->isNegative())
+        auto const fixed = fixedNumber(ends->second, ctx_);
+        if (!isNatural(ends->first) && !(fixed && isVariableStart(ends->first)))
             return std::nullopt;
-        if (auto const last = fixedNumber(ends->second, ctx_))
-            return last;
+        if (fixed)
+            return fixed;
         auto const *ref = dyn_cast<DeclRefExpr>(ends->second->IgnoreParenImpCasts());
-        auto const around = std::ranges::find(enclosing_, ref ? ref->getDecl() : nullptr, &Loop::variable);
-        if (!ref || around == enclosing_.end() || !around->most || !around->isLeastKnown)
+        return ref ? mostAround(ref->getDecl()) : std::nullopt;
+    }
+
+    // the most that the number `variable` of a loop around can be, if that is a constant and it is never below zero
+    std::optional<long> mostAround(ValueDecl const *variable) const {
+        auto const around = std::ranges::find(enclosing_, variable, &Loop::variable);
+        if (around == enclosing_.end() || !around->most || !around->isLeastKnown)
             return std::nullopt;
         auto const &terms = around->most->terms;
         return terms.empty() || (terms.size() == 1 && terms.begin()->first.empty())
                    ? std::optional(terms.empty() ? 1L : static_cast<long>(terms.begin()->second))
                    : std::nullopt;
+    }
+
+    // whether `e` is a constant that is not negative
+    bool isNatural(Expr const *e) const {
+        auto const value = e->isValueDependent() ? std::nullopt : e->getIntegerConstantExpr(ctx_);
+        return value && !value->isNegative();
+    }
+
+    // Whether `e` is `s`, `s + 1` or `1 + s` for the number `s` of a loop around it that runs a constant number of
+    // times, or for a parameter that the function only reads: that is taken as not negative, as in any loop.
+    bool isVariableStart(Expr const *e) const {
+        e = e->IgnoreParenImpCasts();
+        if (auto const *sum = dyn_cast<BinaryOperator>(e); sum && sum->getOpcode() == BO_Add)
+            e = (isNatural(sum->getRHS())   ? sum->getLHS()
+                 : isNatural(sum->getLHS()) ? sum->getRHS()
+                                            : sum)
+                    ->IgnoreParenImpCasts();
+        auto const *ref = dyn_cast<DeclRefExpr>(e);
+        auto const *variable = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+        if (!variable || !variable->getType()->isIntegerType() || variable->getDeclContext() != signs_.function() ||
+            ref->refersToEnclosingVariableOrCapture() || isLambdaCallOperator(signs_.function()))
+            return false;
+        if (auto const *parameter = dyn_cast<ParmVarDecl>(variable)) {
+            auto const [reads, isNew] = reads_.try_emplace(parameter);
+            if (isNew)
+                reads->second = readsOf(parameter);
+            return reads->second.contains(ref->getLocation());
+        }
+        return variable->isCXXForRangeDecl() && variable->getType().isConstQualified() && mostAround(variable);
     }
 
     bool isHinted(Name const &name) const {
