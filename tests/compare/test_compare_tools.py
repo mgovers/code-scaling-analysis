@@ -17,6 +17,7 @@ import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
+from typing import ClassVar
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "src" / "compare"))
 
@@ -235,7 +236,7 @@ class ChangesTest(ToolsTest):
 
 
 class TwoInputsTest(ToolsTest):
-    good = {"results": [entry()]}
+    good: ClassVar = {"results": [entry()]}
 
     def assert_runs(self, base, new, status, *options):
         """next to an input that both can analyze"""
@@ -328,7 +329,9 @@ class RunTest(TwoInputsTest):
 
         self.assertEqual(self.main(*tools, file, "--jobs", "1")[0], 0)
         self.assertEqual(last_call()[2:], [str(file), str(self.directory / "b.cpp"), "--", "-std=c++23"])
-        with unittest.mock.patch.object(compare_tools, "compare", side_effect=compare_tools.NotCompared("")) as compare:
+        with unittest.mock.patch.object(
+            compare_tools, "compare", side_effect=compare_tools.NotComparedError("")
+        ) as compare:
             self.main("-p", self.directory, *tools, file)
         self.assertEqual(compare.call_args.args[1][0].arguments, (str(file), "-p", str(self.directory)))
         with self.assertRaises(SystemExit):

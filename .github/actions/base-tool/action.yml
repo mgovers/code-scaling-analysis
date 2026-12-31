@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+#
+# SPDX-License-Identifier: MPL-2.0
+
+name: Tool of the base
+description: >-
+  Put the release build of the tool, for the commit that is checked out in tmp/base, in tmp/base-tool. Main has stored it
+  if it built exactly the same before; otherwise, build it. Needs LLVM and `uv sync`
+
+inputs:
+  base:
+    description: The commit in tmp/base
+    required: true
+  container:
+    description: "`job.container.id`"
+    required: true
+
+outputs:
+  key:
+    description: What to store it under
+    value: ${{ steps.key.outputs.key }}
+  reused:
+    description: "`true` if it was stored"
+    value: ${{ steps.check.outputs.reused }}
+
+runs:
+  using: composite
+  steps:
+    # with the script of the base, which made the key when that was built on main
+    - name: Determine the key
+      id: key
+      shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+        CONTAINER: ${{ inputs.container }}
+      run: |
+        uv run --frozen python tmp/base/src/compare/tool_key.py "$BASE" --container "$CONTAINER" \
+            --output "$GITHUB_OUTPUT" ||
+            echo "::warning::Could not determine the key of the tool, so it is built"
+    # GitHub looks at what earlier runs of the same pull request stored before it looks at what main did. No job here stores
+    # a tool in a pull request, but one that changes the workflow can. That affects only the pull request itself
+    - name: Look for the tool
+      id: restore
+      if: steps.key.outputs.key != ''
+      # an error is no reason to fail: the tool can be built
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: tmp/base-tool
+        key: ${{ steps.key.outputs.key }}
+    # Without `restore-keys`, GitHub still accepts a stored key that only starts with this one. Then, this is not `true`
+    - name: Check that the stored tool is complete and runs
+      id: check
+      if: steps.restore.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        if (cd tmp/base-tool && sha256sum --check csa-complexity.sha256) &&
+            timeout 60 tmp/base-tool/csa-complexity --json --hide-diagnostics tmp/base/tests/compare/new/grid.cpp \
+                -- -std=c++23 | grep '"function"' > /dev/null; then
+          echo "reused=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning::The stored tool cannot be used, so it is built"
+        fi
+    - name: Build the tool
+      if: steps.check.outputs.reused != 'true'
+      shell: bash
+      run: |
+        rm -rf tmp/base-tool
+        mkdir -p tmp/base-tool
+        uv run --frozen cmake -S tmp/base --preset release
+        uv run --frozen cmake --build tmp/base/tmp/build-release --parallel 2 --target csa-complexity
+        cp tmp/base/tmp/build-release/src/complexity/csa-complexity tmp/base-tool/
+        cd tmp/base-tool
+        sha256sum csa-complexity > csa-complexity.sha256
+    - name: Say where the tool comes from
+      shell: bash
+      env:
+        REUSED: ${{ steps.check.outputs.reused }}
+      run: |
+        if [ "$REUSED" = true ]; then
+          echo "The tool of the base was not built here: it comes from the cache, where main stores it." >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "The tool of the base was built here: there is no stored one that can be used." >> "$GITHUB_STEP_SUMMARY"
+        fi

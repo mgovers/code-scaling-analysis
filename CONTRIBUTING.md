@@ -83,6 +83,18 @@ Each test has a time limit, and so has each time that one runs the tool: 300 and
 - Keep each expectation on a line of its own, with an empty comment line or code around the list. The formatter can merge
   it into running text otherwise, and then the test fails.
 
+The tests in `tests/counted/` run the functions of a test case at growing sizes, count the steps, and fail if those grow
+faster than the prediction. They are not a part of the normal tests. So far they cover one case, `loop_spellings`:
+
+```bash
+uv run cmake --build --preset default --target counted_tests
+```
+
+They can show that a prediction is too low, but never that it is right: only an input that reaches the bad case shows an
+error, and the inputs are chosen by hand. They do not see a prediction that is too high, compare nothing if a result is
+incomplete, and do not count what compiled code of a library does, such as `memmove`. Only add code of this project: it is
+built and run.
+
 ## When results change
 
 Compare the results before and after your change, on the test cases and on at least one larger code base. Explain in the
@@ -93,7 +105,9 @@ For every pull request, the "Compare with main" check does this for the test cas
 of the base and that of the merge. The report is in the summary of the check, and all of it is in the log. A result that
 changed does not make the check fail: you and the reviewer decide whether it is right. The check fails if nothing could be
 compared, if the release build or its tests fail, or if only the new tool crashes, fails or exceeds the time limit on an
-input. To compare on other code, or before you push, build both versions and run:
+input. It skips all of this, and says so in the summary, if every changed file is on
+[a list](src/compare/needs_comparison.py) of what cannot change a result or the release build, such as documentation. To
+compare on other code, or before you push, build both versions and run:
 
 ```bash
 uv run src/compare/compare_tools.py <tool of main> <new tool> <files or directories> -- -std=c++23
@@ -124,7 +138,8 @@ The modules in `src/complexity/` depend on each other in one direction only. Eac
 
 `src/compare/compare.py` compares the results of one tool for two versions of a code base, and
 `src/compare/compare_tools.py` those of two versions of the tool for the same code. They only know the JSON output, not the
-modules above.
+modules above. `src/compare/needs_comparison.py` decides whether a pull request needs the second,
+and `src/compare/tool_key.py` whether it can use the tool that main built and stored.
 
 Keep the exported interfaces small, and put a decision in one place: if two modules need the same answer, they should ask
 the same function.
