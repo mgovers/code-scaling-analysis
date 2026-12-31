@@ -211,8 +211,9 @@ That is only so if both of these are proven:
   and structured bindings. With more than two levels, the loops in between
   go from `row[i]` to `row[i + 1]`, or over a stored element: the first `a[i]` rows are the same ones for every `i`.
 - **The part is stored, not computed, and stays as it is.** It is an element of a container or array, a member of one,
-  what is between two of them, or what a function returns that does nothing else than select it. Everything that the loop
-  does with the container is known to leave the sizes alone, such as reading it or writing the elements of a row.
+  what is between two of them, or what a function returns that does nothing else than select it. What the loop is seen
+  to do with the container leaves the sizes alone, such as reading it or writing the elements of a row. The changes that it
+  does not see are listed below.
 
 A row can also be a range class of your own, such as `IndexRange{indptr[g], indptr[g + 1]}`. Its code has to show that it
 goes from the one to the other: the constructor only stores its arguments, or passes them to a `std::ranges::iota_view`
@@ -223,12 +224,19 @@ number and adds one to it.
 `ends[2 * i + 1]`), rows that are looked up in a map (`rows.at(i)`) or a tuple (`std::get<1>(t)`), ends that are read
 as `*(p + i)` or from a view that the loop makes itself (`auto const p = std::span(ptr)`), other views such as `chunk`,
 other iterators of your own, such as one that computes each row, a function that does more than select an
-element (such as an `assert`), and a container that the loop passes to something that could change it, which includes
-calling a member function that is not `const` on the object that has it. The result is then higher, or `iter@N`.
+element (such as an `assert`), and, in a loop over an index, a container that the loop passes to something that could change
+it, which includes calling a member function that is not `const` on the object that has it. The result is then higher, or
+`iter@N`.
 
 The ends of the rows are taken to increase, `indptr[g] <= indptr[g + 1]`: with `0, 1, 0, 1, ...` the loop walks the same
-row again and again, and the result is too low. The same goes for pointers, views or references in different elements
-that lead to the same rows, and for a loop that changes the rows by another name (`auto &same = *m;`).
+row again and again, and the result is too low, without a sign. The same goes for pointers, views or references in different
+elements that lead to the same rows, and for a change that the loop does not see, of the rows or of a variable in the index
+other than the counter, such as:
+
+- by another name from before the loop (`auto &same = *m;`), or in a lambda or function object from before it;
+- in a function that does not get what it changes, because that is a global variable;
+- in a loop over the elements (`for (auto &row : rows)`, with an iterator or `std::for_each`), also by the name of the
+  container, such as swapping `rows[i]` and `rows[i + 1]`, or in a function that gets the container.
 
 `total(a[...])` is then the sum of all parts: of the lengths of the rows from `a[i]` to `a[i + 1]`, but of the numbers in
 `a` themselves for a loop from 0 to `a[i]`. If `a` has the ends of rows, that is much more.

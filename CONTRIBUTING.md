@@ -67,6 +67,10 @@ start of `tests/test_cases.cpp` describes the format. The command line is tested
 `tests/compare/`, with one made-up example per rule. `tests/cli/check_headers.cmake` runs the tool on the
 standard library, and only checks that it does not crash and gives results.
 
+Each case is a test of its own in ctest, such as `uv run ctest --preset default -R '^case_loops$'`. The presets run four at
+a time, or two with sanitizers; `-j` changes that. Each process takes up to 0.3 GB. After you add or rename a case, build
+first: that runs CMake, which makes the list.
+
 Each test has a time limit, and so has each time that one runs the tool: 300 and 60 seconds, many times what they need.
 
 - **Work out the expected answer by hand,** from the code in the case, and explain it in a comment if it is not obvious.

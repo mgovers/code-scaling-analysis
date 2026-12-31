@@ -277,6 +277,13 @@ export bool isWithin(FunctionDecl const *inner, FunctionDecl const *outer) {
     return false;
 }
 
+// The index of the argument of `call` for the first parameter of `callee`. The object of `f(i)` is an argument of an
+// operator, but only a parameter if it is an explicit one.
+export unsigned firstArgument(CallExpr const *call, FunctionDecl const *callee) {
+    auto const *method = dyn_cast<CXXMethodDecl>(callee);
+    return isa<CXXOperatorCallExpr>(call) && method && !method->isExplicitObjectMemberFunction() ? 1 : 0;
+}
+
 // the name of a declaration itself, without template arguments
 std::string ownName(NamedDecl const *named) {
     if (auto const *constructor = dyn_cast<CXXConstructorDecl>(named))

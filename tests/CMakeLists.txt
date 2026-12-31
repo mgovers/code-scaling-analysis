@@ -29,7 +29,9 @@ target_compile_definitions(
     PRIVATE CSA_TEST_CASES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/cases"
 )
 
-add_test(NAME csa_tests COMMAND csa_tests)
+# all but the test cases, which are tests of their own: see cases/CMakeLists.txt
+set(CSA_CASES_TEST "Complexity of the test cases")
+add_test(NAME csa_tests COMMAND csa_tests "-tce=${CSA_CASES_TEST}")
 
 # command line regression: text and JSON output, and --path-filter for functions in headers
 add_test(
@@ -68,12 +70,25 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_compare.py
 )
 # comparing two versions of the tool
+set(CSA_COMPARE_TOOLS
+    ${CMAKE_COMMAND}
+    -E
+    env
+    CSA=$<TARGET_FILE:csa-complexity>
+    ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_compare_tools.py
+)
+# these wait for made-up tools that are slow; the last test runs every class that is not named here
+set(CSA_SLOW_CLASSES SlowerTest NoiseTest TimeLimitTest)
+foreach(class IN LISTS CSA_SLOW_CLASSES)
+    add_test(
+        NAME csa_compare_tools_${class}
+        COMMAND ${CSA_COMPARE_TOOLS} ${class}
+    )
+endforeach()
 add_test(
     NAME csa_compare_tools
-    COMMAND
-        ${CMAKE_COMMAND} -E env CSA=$<TARGET_FILE:csa-complexity>
-        ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/compare/test_compare_tools.py
+    COMMAND ${CSA_COMPARE_TOOLS} --without ${CSA_SLOW_CLASSES}
 )
 
 # which files clang-tidy checks
@@ -84,9 +99,10 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/tidy/test_check_tidy.py
 )
 
-# In seconds, for each test above. The slowest takes about 45 s in CI. The scripts also limit each run of the tool.
+# In seconds, for each test above and each case. The scripts also limit each run of the tool.
+set(CSA_TEST_TIMEOUT 300)
 get_directory_property(tests TESTS)
-set_tests_properties(${tests} PROPERTIES TIMEOUT 300)
+set_tests_properties(${tests} PROPERTIES TIMEOUT ${CSA_TEST_TIMEOUT})
 
 # the cases are code to analyze, in which a warning is no mistake
 set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)

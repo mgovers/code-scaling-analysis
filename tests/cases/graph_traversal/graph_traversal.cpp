@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Gap: in Boost compressed sparse row graph code, a loop over all vertices with a loop over the out-edges of each
-// costs vertices + edges, and so does a depth-first search, which visits each vertex once (power-grid-model:
-// topology.hpp). `n_vertices` is the number of vertices and `total(...)` of the accessor that
-// the function walks, `g.out_edges(...)` or `g.edge_range(...)`, the number of edges.
+// costs vertices + edges, and so does a depth-first search, which visits each vertex once.
+// `n_vertices` is the number of vertices, and `total(...)` the number of edges. In the brackets is the accessor that
+// the function walks, `g.out_edges(...)` or `g.edge_range(...)`.
 //
 // XFAIL: ex::all_edges_iterators O(n_vertices + total(g.edge_range(...)))
 // XFAIL: ex::all_edges_macro O(n_vertices + total(g.edge_range(...)))
