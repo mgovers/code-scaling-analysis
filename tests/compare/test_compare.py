@@ -18,17 +18,26 @@ import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "src" / "compare"))
 
 import compare
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from compare import RawFactor
+
+# a made-up entry of the JSON output. Any: the tests change, add and drop fields of all types
+type Entry = dict[str, Any]
+type Change = dict[str, Any]  # of the report as JSON
+type Cost = tuple[str, str]  # the formula and the class
 HERE = Path(__file__).parent
 OTHERS = [("other", "O(1)", "constant"), ("another", "O(1)", "constant")]
 
 
-def terms_of(big_o):
+def terms_of(big_o: str) -> list[list[RawFactor]]:
     """The terms as the tool gives them. This only understands the simple formulas of these tests, in which `iter@3$b`
     is the loop at line 3 of another file `b`."""
     kinds = {"count(": "count", "total(": "total", "max(": "max", "depth(": "depth", "iter@": "iterations"}
@@ -47,12 +56,26 @@ def terms_of(big_o):
                 line = re.search(r"\d+$|\d+(?=\W)", symbol) if "@" in symbol else None
                 place = f"/src/{where.rstrip(')') or 'a'}.cpp:{line[0] if line else 1}:1"
                 symbol += ")" * (where.endswith(")"))
-            factor = {"symbol": symbol, "kind": kind, "log": log, "exponent": int(exponent or 1), "place": place}
+            factor: RawFactor = {
+                "symbol": symbol,
+                "kind": kind,
+                "log": log,
+                "exponent": int(exponent or 1),
+                "place": place,
+            }
             terms[-1].append(factor)
     return terms
 
 
-def entry(function, big_o, name_of_class, parameters="()", not_counted=(), recursive=False, **more):
+def entry(
+    function: str,
+    big_o: str,
+    name_of_class: str,
+    parameters: str = "()",
+    not_counted: Sequence[str] = (),
+    recursive: bool = False,
+    **more: object,
+) -> Entry:
     """An entry as csa-complexity prints it."""
     terms = terms_of(big_o)
     unknown = sorted({f["symbol"] for t in terms for f in t if f["kind"] in ("unknown", "iterations")})
@@ -75,17 +98,17 @@ def entry(function, big_o, name_of_class, parameters="()", not_counted=(), recur
 
 
 class Case(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
 
-    def write(self, name, content):
+    def write(self, name: str, content: object) -> str:
         path = self.directory / name
         path.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
         return str(path)
 
-    def run_main(self, old, new, *options, config=None):
+    def run_main(self, old: object, new: object, *options: str, config: str | None = None) -> tuple[int, str]:
         """(exit status, what is printed)"""
         arguments = [self.write("old.json", old), self.write("new.json", new), *options]
         if config is not None:
@@ -95,7 +118,7 @@ class Case(unittest.TestCase):
             status = compare.main(arguments)
         return status, printed.getvalue()
 
-    def changes(self, old, new, config=None):
+    def changes(self, old: list[Entry], new: list[Entry], config: str | None = None) -> dict[str, Change]:
         """{function: change}. There are two functions more, that stay the same."""
         others = [entry(*o) for o in OTHERS]
         _, printed = self.run_main(old + others, new + others, "--format=json", config=config)
@@ -103,19 +126,19 @@ class Case(unittest.TestCase):
         self.assertEqual(report["problems"], [])
         return {c["function"]: c for c in report["changes"]}
 
-    def level(self, old, new, config=None):
+    def level(self, old: list[Entry], new: list[Entry], config: str | None = None) -> str | Change | None:
         """how `f` changed: worse, unknown, terms or None"""
         change = self.changes(old, new, config).get("f")
         return change and change["change"]
 
 
 class Rules(Case):
-    def assert_levels(self, *cases):
+    def assert_levels(self, *cases: tuple[Cost, Cost, str | None]) -> None:
         for old, new, expected in cases:
             with self.subTest(old=old, new=new):
                 self.assertEqual(self.level([entry("f", *old)], [entry("f", *new)]), expected)
 
-    def test_worse(self):
+    def test_worse(self) -> None:
         self.assert_levels(
             (("O(n)", "linear"), ("O(n^2)", "quadratic"), "worse"),
             (("O(n)", "linear"), ("O(n*m)", "quadratic"), "worse"),
@@ -131,7 +154,7 @@ class Rules(Case):
             (("O(n^2)", "quadratic"), ("O(n + m)", "linear"), "terms"),
         )
 
-    def test_loop_of_unknown_size(self):
+    def test_loop_of_unknown_size(self) -> None:
         self.assert_levels(
             # around another loop: the class does not count it, the degree does
             (("O(n + iter@5)", "linear"), ("O(n*iter@5)", "linear"), "worse"),
@@ -149,8 +172,8 @@ class Rules(Case):
             (("O(n + iter@5 + iter@7)", "linear"), ("O(n + iter@6 + iter@9)", "linear"), None),
         )
 
-    def test_sizes_are_compared_for_each_loop(self):
-        def f(*terms):
+    def test_sizes_are_compared_for_each_loop(self) -> None:
+        def f(*terms: str) -> Cost:
             return (f"O({' + '.join(terms)})", "quadratic")
 
         self.assert_levels(
@@ -172,8 +195,8 @@ class Rules(Case):
             (f("n^2", "n*iter@5"), f("n^2", "n*iter@5", "m*iter@5"), "terms"),
         )
 
-    def test_unknown(self):
-        def f(*not_counted):
+    def test_unknown(self) -> None:
+        def f(*not_counted: str) -> list[Entry]:
             return [entry("f", "O(n)", "linear", not_counted=not_counted)]
 
         copy = "std::vector::vector"
@@ -182,7 +205,7 @@ class Rules(Case):
         self.assertIsNone(self.level(f(copy), f()))
         self.assertEqual(self.level(f(copy), f(copy, "std::format")), "unknown")
 
-    def test_unknown_call_is_multiplied_by_more_sizes(self):
+    def test_unknown_call_is_multiplied_by_more_sizes(self) -> None:
         self.assert_levels(
             (("O(n + unknown(g))", "linear"), ("O(n*unknown(g))", "linear"), "unknown"),
             (("O(n*unknown(g))", "linear"), ("O(m*unknown(g))", "linear"), None),
@@ -197,8 +220,8 @@ class Rules(Case):
             (("O(n*m*unknown(g))", "quadratic"), ("O(n*m + n*log(n)*unknown(g))", "quadratic"), "terms"),
         )
 
-    def test_lambdas_of_unknown_cost_are_counted(self):
-        def f(*lines):
+    def test_lambdas_of_unknown_cost_are_counted(self) -> None:
+        def f(*lines: str) -> list[Entry]:
             return [entry("f", "O(n + " + " + ".join(f"unknown({line})" for line in lines) + ")", "linear")]
 
         change = self.changes(f("lambda@7"), f("lambda@8", "lambda@9"))["f"]
@@ -219,7 +242,7 @@ class Rules(Case):
         self.assertIsNone(self.level(f("call@7"), f("call@8")))
         self.assertEqual(self.level(f("call@7"), f("call@7", "call@8")), "unknown")
 
-    def test_recursion(self):
+    def test_recursion(self) -> None:
         # a recursive function costs more than its formula says, which can have the same degree
         old, new = entry("f", "O(n)", "linear"), entry("f", "O(n + depth(f))", "linear", recursive=True)
         self.assertEqual(self.level([old], [new]), "unknown")
@@ -232,7 +255,7 @@ class Rules(Case):
             (("O(n*m + depth(g))", "quadratic"), ("O(n*k + depth(g))", "quadratic"), None),
         )
 
-    def test_harmless(self):
+    def test_harmless(self) -> None:
         old = [entry("f", "O(n)", "linear")]
         new = [entry("f", "O(n*unknown(lib::log))", "linear", not_counted=["std::format"])]
         config = 'functions = ["f"]\n[harmless]\n"std::format" = "text of errors"\n'
@@ -245,13 +268,13 @@ class Rules(Case):
         new = [entry("f", "O(n^2)", "quadratic", not_counted=["std::format"])]
         self.assertEqual(self.level(old, new, config), "worse")
 
-    def test_terms_are_only_listed(self):
+    def test_terms_are_only_listed(self) -> None:
         old, new = [entry("f", "O(n)", "linear")], [entry("f", "O(m + n)", "linear")]
         self.assertEqual(self.changes(old, new)["f"]["new_terms"], ["m"])
         self.assertEqual(self.run_main(old, new)[0], 0)
         self.assertEqual(self.level(new, old), None)  # fewer terms
 
-    def test_other_functions_are_only_listed(self):
+    def test_other_functions_are_only_listed(self) -> None:
         old, new = [entry("f", "O(n)", "linear"), entry("g", "O(n)", "linear")], [entry("f", "O(n^2)", "quadratic")]
         new.append(old[1])
         self.assertEqual(self.run_main(old, new, config='functions = ["f"]')[0], 1)
@@ -259,14 +282,14 @@ class Rules(Case):
         self.assertEqual(status, 0)
         self.assertIn("Worse, but not chosen: 1\n     -  f  a.cpp:1", printed)
 
-    def test_a_size_is_not_another_name_for_a_logarithm(self):
+    def test_a_size_is_not_another_name_for_a_logarithm(self) -> None:
         old = [entry("f", "O(n^3 + log(a)*b)", "cubic")]
         self.assertEqual(self.level(old, [entry("f", "O(n^3 + x*y)", "cubic")]), "terms")
         self.assertIsNone(self.level(old, [entry("f", "O(n^3 + log(x)*y)", "cubic")]))
 
-    def test_ignored(self):
-        def f(directory, line):
-            place = {"line": line, "file": f"{directory}/a.cpp"}
+    def test_ignored(self) -> None:
+        def f(directory: str, line: int) -> list[Entry]:
+            place: Entry = {"line": line, "file": f"{directory}/a.cpp"}
             name, parameters = f"f<(lambda at b.hpp:{line}:4)>", f"((lambda at b.hpp:{line}:4) &)"
             return [entry(name, f"O(n*unknown(lambda@{line}))", "linear", parameters, **place)]
 
@@ -277,8 +300,8 @@ class Rules(Case):
         a, b = entry("a", "O(1)", "constant"), entry("b", "O(n^2)", "quadratic")
         self.assertEqual(self.changes([a], [b]), {})
 
-    def test_renamed_sizes(self):
-        def level(old, new):
+    def test_renamed_sizes(self) -> None:
+        def level(old: str, new: str) -> str | Change | None:
             return self.level([entry("f", old, "quadratic")], [entry("f", new, "quadratic")])
 
         self.assertIsNone(level("O(count(v)*n)", "O(count(values)*n)"))
@@ -293,7 +316,7 @@ class Rules(Case):
         # another size of the same thing
         self.assertEqual(level("O(n*max(v))", "O(n*total(v))"), "terms")
 
-    def test_unknown_with_another_name_is_new(self):
+    def test_unknown_with_another_name_is_new(self) -> None:
         old, new = [entry("f", "O(unknown(quick))", "constant")], [entry("f", "O(unknown(slow))", "constant")]
         change = self.changes(old, new)["f"]
         self.assertEqual((change["change"], change["gone_unknown"]), ("unknown", ["unknown(quick)"]))
@@ -304,14 +327,14 @@ class Matching(Case):
     linear = ("O(n)", "linear")
     quadratic = ("O(n^2)", "quadratic")
 
-    def assert_note(self, old, new, *texts):
+    def assert_note(self, old: list[Entry], new: list[Entry], *texts: str) -> None:
         _, printed = self.run_main(old, new, config='functions = ["f"]')
         for text in texts:
             self.assertIn(text, printed)
         if not texts:
             self.assertNotIn("Note", printed)
 
-    def test_instances_are_compared_one_by_one(self):
+    def test_instances_are_compared_one_by_one(self) -> None:
         lin, quad = self.linear, self.quadratic
         old = [entry("f<int>", *lin), entry("f<long>", *quad)]
         change = self.changes(old, [entry("f<int>", *quad), entry("f<long>", *quad)])["f"]
@@ -319,7 +342,7 @@ class Matching(Case):
         self.assertEqual(self.level(old, [entry("f<int>", *quad), entry("f<long>", *lin)]), "worse")  # they trade costs
         self.assertEqual(self.changes(old, list(reversed(old))), {})
 
-    def test_overloads_are_told_apart_by_their_parameters(self):
+    def test_overloads_are_told_apart_by_their_parameters(self) -> None:
         lin, quad = self.linear, self.quadratic
         old = [entry("f", *lin, "(int)"), entry("f", *quad, "(int) const")]
         self.assertEqual(self.level(old, [entry("f", *lin, "(int) const"), entry("f", *quad, "(int)")]), "worse")
@@ -328,7 +351,7 @@ class Matching(Case):
         self.assertIsNone(self.level(old, [size, old[0]]))
         self.assert_note(old, [size, old[0]])
 
-    def test_overload_with_other_parameters(self):
+    def test_overload_with_other_parameters(self) -> None:
         lin, quad = self.linear, self.quadratic
         old = [entry("f", *lin, "(int)"), entry("f", *quad, "(char)")]
         new = [entry("f", *quad, "(long)"), old[1]]
@@ -336,7 +359,7 @@ class Matching(Case):
         self.assert_note(old, new, "1 with another name or other parameters, matched by cost")
         self.assertIsNone(self.level(old, [entry("f", *lin, "(long)"), old[1]]))
 
-    def test_number_of_overloads_changes(self):
+    def test_number_of_overloads_changes(self) -> None:
         lin, quad, c = self.linear, self.quadratic, self.constant
         old = [entry("f", *lin, "(int)"), entry("f", *quad, "(char)")]
         self.assertIsNone(self.level(old, [*old, entry("f", *c, "(long)")]))
@@ -346,7 +369,7 @@ class Matching(Case):
         self.assertEqual(self.level(old[:1], [entry("f", *quad, "(int)"), entry("f", *lin, "(long)")]), "worse")
         self.assert_note(old, [*old, entry("f", *c, "(long)")], "Note: f has 2 old and 3 new", "1 new without")
 
-    def test_the_most_expensive_old_entry(self):
+    def test_the_most_expensive_old_entry(self) -> None:
         # all that any of the old ones has, also what is not known: only `sort` is new
         old = [entry("f<int>", *self.linear, not_counted=["copy"]), entry("f<long>", *self.quadratic)]
         new = [*old, entry("f<char>", *self.quadratic, not_counted=["copy", "sort"])]
@@ -362,15 +385,15 @@ class Matching(Case):
         new = entry("f<char>", "O(n^2 + n*unknown(g) + n*iter@5 + n*iter@6)", "quadratic")
         self.assertEqual(self.level(old, [*old, new]), "unknown")
 
-    def test_what_is_gone_is_said(self):
+    def test_what_is_gone_is_said(self) -> None:
         old = [entry("f<int>", *self.linear), entry("f<long>", *self.quadratic)]
         self.assertIsNone(self.level(old, old[:1]))
         self.assert_note(old, old[:1], "Note: f has 2 old and 1 new overloads or instances: 1 old without")
         self.assert_note(old, old)
 
-    def test_entries_that_look_the_same_are_a_set(self):
+    def test_entries_that_look_the_same_are_a_set(self) -> None:
         # of a header that several source files include, or for lambdas
-        def f(line, cost):
+        def f(line: int, cost: Cost) -> Entry:
             return entry(f"f<(lambda at a.cpp:{line}:1)>", *cost)
 
         lin, quad = self.linear, self.quadratic
@@ -380,19 +403,19 @@ class Matching(Case):
         self.assertEqual(self.level([f(5, lin), f(8, quad)], [f(3, lin), f(6, quad), f(9, quad)]), None)
         self.assertEqual(self.level([f(5, lin), f(8, quad)], [f(3, self.constant), f(6, quad), f(9, quad)]), "worse")
 
-    def test_instance_for_a_lambda_that_moves(self):
+    def test_instance_for_a_lambda_that_moves(self) -> None:
         old, new = ([entry(f"f<(lambda at a.cpp:{place})>", *self.linear)] for place in ("3:5", "8:12"))
         self.assertIsNone(self.level(old, new))
         self.assert_note(old, new)
 
-    def test_template_argument_with_another_name(self):
+    def test_template_argument_with_another_name(self) -> None:
         lin, quad = self.linear, self.quadratic
         old = [entry("f<Sym>", *lin), entry("f<Asym>", *quad)]
         self.assertEqual(self.level(old, [entry("f<Symmetric>", *quad), entry("f<Asym>", *quad)]), "worse")
         self.assertIsNone(self.level(old, [entry("f<Symmetric>", *lin), entry("f<Asym>", *quad)]))
 
-    def test_functions_with_one_name_in_two_files(self):
-        def f(file, cost):
+    def test_functions_with_one_name_in_two_files(self) -> None:
+        def f(file: str, cost: Cost) -> Entry:
             return entry("f", *cost, file=file)
 
         lin, quad = self.linear, self.quadratic
@@ -409,18 +432,18 @@ class Matching(Case):
 class NotComparable(Case):
     good: ClassVar = [entry("f", "O(n)", "linear")]
 
-    def assert_problem(self, old, new, text, **more):
+    def assert_problem(self, old: object, new: object, text: str, **more: str) -> None:
         status, printed = self.run_main(old, new, **more)
         self.assertEqual(status, 2, printed)
         self.assertTrue(printed.startswith("NOT COMPARABLE"), printed)
         self.assertIn(text, printed)
 
-    def test_control(self):
+    def test_control(self) -> None:
         status, printed = self.run_main(self.good, self.good, config='functions = ["f"]')
         self.assertEqual(status, 0)
         self.assertTrue(printed.startswith("OK  1 functions compared"), printed)
 
-    def test_chosen_function_is_gone(self):
+    def test_chosen_function_is_gone(self) -> None:
         old = [entry("a::f<int>", "O(1)", "constant"), *self.good]
         new = [entry("b::f<int>", "O(1)", "constant"), *self.good]
         for name in ("a::f", "a::*"):
@@ -432,25 +455,25 @@ class NotComparable(Case):
         # once that is the old version as well, the name in the list is still wrong
         self.assert_problem(new, new, "no function has the chosen name a::f", config='functions = ["a::f"]')
 
-    def test_not_all_code_is_analyzed(self):
+    def test_not_all_code_is_analyzed(self) -> None:
         partial = [self.good[0] | {"all_code_analyzed": False}]
         self.assert_problem(self.good, partial, "not all code of the new version was analyzed")
         self.assert_problem(partial, self.good, "not all code of the old version was analyzed")
 
-    def test_result_of_an_older_version(self):
+    def test_result_of_an_older_version(self) -> None:
         for field in ("source", "parameters", "terms", "all_code_analyzed"):
             old = [{k: v for k, v in self.good[0].items() if k != field}]
             self.assert_problem(old, self.good, "not a result of this version of csa-complexity --json")
 
-    def test_very_different_number_of_functions(self):
-        def functions(count):
+    def test_very_different_number_of_functions(self) -> None:
+        def functions(count: int) -> list[Entry]:
             return [entry(f"f{i}", "O(1)", "constant") for i in range(count)]
 
         self.assert_problem(functions(10), functions(4), "only 4 functions are in both results, of 10 old and 4 new")
         self.assert_problem(functions(4), functions(10), "only 4 functions are in both results")
         self.assertEqual(self.run_main(functions(10), functions(5))[0], 0)
 
-    def test_unreadable_result(self):
+    def test_unreadable_result(self) -> None:
         self.assert_problem(self.good, "[", "cannot be read")
         self.assert_problem(self.good, [], "has no functions")
         self.assert_problem(self.good, {}, "has no functions")
@@ -459,7 +482,7 @@ class NotComparable(Case):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(compare.main([str(self.directory / "missing"), str(self.directory / "missing")]), 2)
 
-    def test_configuration(self):
+    def test_configuration(self) -> None:
         for config, text in {
             "functions = ": "cannot be read",
             'function = ["f"]': "unknown key function",
@@ -471,7 +494,7 @@ class NotComparable(Case):
             with self.subTest(config):
                 self.assert_problem(self.good, self.good, text, config=config)
 
-    def test_an_error_in_the_command_is_not_worse(self):
+    def test_an_error_in_the_command_is_not_worse(self) -> None:
         # Python itself exits with 1
         for function in ("compare", "print"):
             errors = io.StringIO()
@@ -480,7 +503,7 @@ class NotComparable(Case):
                     self.assertEqual(self.run_main(self.good, self.good)[0], 2)
                 self.assertIn("Traceback", errors.getvalue())
 
-    def test_what_did_get_worse_is_still_reported(self):
+    def test_what_did_get_worse_is_still_reported(self) -> None:
         new = [entry("f", "O(n^2)", "quadratic", all_code_analyzed=False)]
         self.assert_problem(self.good, new, "RED     f")
         # also as JSON, and if a chosen name never existed
@@ -491,7 +514,7 @@ class NotComparable(Case):
 
 
 class Output(Case):
-    def test_yellow(self):
+    def test_yellow(self) -> None:
         old, new = [entry("f", "O(1)", "constant")], [entry("f", "O(1)", "constant", not_counted=["std::copy"])]
         status, printed = self.run_main(old, new)
         self.assertEqual(status, 1)
@@ -501,7 +524,7 @@ class Output(Case):
         red = [entry("f", "O(n)", "linear")]
         self.assertEqual(self.run_main(old, red, "--yellow-passes")[0], 1)
 
-    def test_smallest_function_with_the_same_change(self):
+    def test_smallest_function_with_the_same_change(self) -> None:
         old = [
             entry("caller", "O(m*n)", "quadratic"),
             entry("callee", "O(n)", "linear"),
@@ -529,7 +552,7 @@ class Output(Case):
         self.assertEqual(changes["callee"]["change"], "worse")
         self.assertIsNone(changes["caller"]["same_change_in"])
 
-    def test_smallest_function_with_the_same_unknown_cost(self):
+    def test_smallest_function_with_the_same_unknown_cost(self) -> None:
         old = [
             entry("caller", "O(m*n)", "quadratic"),
             entry("callee", "O(n)", "linear"),
@@ -544,7 +567,7 @@ class Output(Case):
         self.assertEqual(changes["caller"]["same_change_in"], "callee a.cpp:1")
         self.assertIsNone(changes["callee"]["same_change_in"])
 
-    def test_the_worst_instance_is_shown(self):
+    def test_the_worst_instance_is_shown(self) -> None:
         old = [entry(f"f<{name}>", "O(n)", "linear") for name in ("int", "long", "char", "bool")]
         new = [
             entry("f<int>", "O(n)", "linear", not_counted=["std::copy"]),
@@ -557,7 +580,7 @@ class Output(Case):
         self.assertEqual(change["new_unknown"], {"std::copy": "new"})
         self.assertEqual(self.changes(old[:3], new[:3])["f"]["new_terms"], ["n*size"])
 
-    def test_complete_report(self):
+    def test_complete_report(self) -> None:
         old = [
             entry("lib::Pool<int>::fill", "O(1)", "constant"),
             entry("lib::Pool<long>::fill", "O(n)", "linear"),
@@ -586,7 +609,7 @@ class Output(Case):
         config = 'functions = ["lib::*", "solve", "same"]'
         self.assertEqual(self.run_main(old, new, config=config), (1, COMPLETE_REPORT))
 
-    def test_names_cannot_control_the_output(self):
+    def test_names_cannot_control_the_output(self) -> None:
         old = [entry("f\x1b[2J", "O(1)", "constant")]
         new = [entry("f\x1b[2J", "O(n)", "linear"), entry("g```", "O(1)", "constant")]
         _, printed = self.run_main(old, new, "--format=markdown")
@@ -594,7 +617,7 @@ class Output(Case):
         self.assertIn("f\\x1b[2J", printed)
         self.assertEqual(printed.count("```"), 2)
 
-    def test_few_are_shown_unless_all_are_wanted(self):
+    def test_few_are_shown_unless_all_are_wanted(self) -> None:
         old = [entry(f"f{i}", "O(n)", "linear") for i in range(9)]
         new = [entry(f"f{i}", "O(m + n)", "linear") for i in range(9)]
         self.assertIn("and 4 more", self.run_main(old, new)[1])
@@ -640,7 +663,7 @@ YELLOW  grid::report  grid.cpp:29
 
 @unittest.skipUnless("CSA" in os.environ, "needs csa-complexity in CSA")
 class WithTheTool(Case):
-    def analyze(self, *arguments, status=0):
+    def analyze(self, *arguments: str | Path, status: int = 0) -> str:
         """what the tool prints about source files, or about a text"""
         if len(arguments) == 1 and isinstance(arguments[0], str):
             source = self.directory / "a.cpp"
@@ -651,11 +674,11 @@ class WithTheTool(Case):
         self.assertEqual(done.returncode, status, done.stderr)
         return done.stdout
 
-    def compare_code(self, old, new, *options):
+    def compare_code(self, old: str, new: str, *options: str) -> tuple[int, str]:
         """(exit status, what is printed) for two versions of a function `f`"""
         return self.run_main(self.analyze(old), self.analyze(new), *options, config='functions = ["f"]')
 
-    def test_example(self):
+    def test_example(self) -> None:
         old, new = (self.analyze(HERE / version / "grid.cpp") for version in ("old", "new"))
         config = (HERE / "grid.toml").read_text(encoding="utf-8")
         status, printed = self.run_main(old, new, config=config)
@@ -663,13 +686,13 @@ class WithTheTool(Case):
         self.assertEqual(printed, EXAMPLE)
         self.assertEqual(self.run_main(old, old, config=config)[0], 0)
 
-    def test_file_that_is_missing(self):
+    def test_file_that_is_missing(self) -> None:
         good = self.analyze("int f() { return 1; }")
         partial = self.analyze(self.directory / "a.cpp", self.directory / "missing.cpp", status=1)
         self.assertEqual(self.run_main(good, good)[0], 0)
         self.assertEqual(self.run_main(good, partial)[0], 2)
 
-    def test_bracket_in_a_template_argument(self):
+    def test_bracket_in_a_template_argument(self) -> None:
         code = """
             template <unsigned N> struct Text {
                 char c[N];
@@ -686,13 +709,13 @@ class WithTheTool(Case):
         self.assertIn("RED     f  a.cpp:8", printed)
         self.assertEqual(self.compare_code(old, old)[0], 0)
 
-    def test_two_loops_with_one_line_number(self):
-        def header(name, start=""):
+    def test_two_loops_with_one_line_number(self) -> None:
+        def header(name: str, start: str = "") -> str:
             return f"""{start}
                 struct {name} {{ {name} *next; int x; }};
                 inline int walk({name} *a) {{ int s = 0; while (a) {{ s += a->x; a = a->next; }} return s; }}"""
 
-        def f(result, moved=""):
+        def f(result: str, moved: str = "") -> str:
             (self.directory / "a.hpp").write_text(header("A"), encoding="utf-8")
             (self.directory / "b.hpp").write_text(header("B", moved), encoding="utf-8")
             return self.analyze(f"""
@@ -700,7 +723,7 @@ class WithTheTool(Case):
                 #include "b.hpp"
                 int f(A *a, B *b) {{ return {result}; }}""")
 
-        def compared(old, new):
+        def compared(old: str, new: str) -> tuple[int, str]:
             return self.run_main(old, new, config='functions = ["f"]')
 
         one, two, moved = f("walk(a)"), f("walk(a) + walk(b)"), f("walk(a) + walk(b)", "// moved\n")
@@ -713,7 +736,7 @@ class WithTheTool(Case):
         # the same loop, along another path
         self.assertEqual(compared(one, f("walk(a) + walk(a->next)"))[0], 0)
 
-    def test_two_lambdas_on_one_line(self):
+    def test_two_lambdas_on_one_line(self) -> None:
         code = """
             #include <algorithm>
             #include <vector>
@@ -728,7 +751,7 @@ class WithTheTool(Case):
         self.assertIn("unknown(lambda@5) (a.cpp:5:", printed)
         self.assertEqual(self.compare_code(two, two.replace("; MORE", ";\n").replace("}; auto b", "};\n auto b"))[0], 0)
 
-    def test_unknown_function_with_an_unreadable_name(self):
+    def test_unknown_function_with_an_unreadable_name(self) -> None:
         code = """
             struct Table { void (*handlers[128])(int); };
             void f(Table &table, int n) { for (int i = 0; i < n; ++i) table.handlers['('](i); }"""

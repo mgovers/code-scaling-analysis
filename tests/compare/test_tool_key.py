@@ -25,7 +25,7 @@ PROGRAMS = {
 
 
 class ToolKey(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         top = Path(directory.name).resolve()
@@ -38,26 +38,26 @@ class ToolKey(unittest.TestCase):
         self.git("init", "-q")
         self.commit()
 
-    def program(self, name, text, status=0):
+    def program(self, name: str, text: str, status: int = 0) -> None:
         (self.programs / f"{name}.text").write_text(text)
         path = self.programs / name
         path.write_text(f'#!/bin/sh\ncat "$0.text"\nexit {status}\n')
         path.chmod(0o755)
 
-    def write(self, name, text="two\n"):
+    def write(self, name: str, text: str = "two\n") -> None:
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def git(self, *arguments):
+    def git(self, *arguments: str) -> None:
         identity = ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
         subprocess.run(["git", *identity, *arguments], cwd=self.root, check=True)
 
-    def commit(self):
+    def commit(self) -> None:
         self.git("add", "-A")
         self.git("commit", "-q", "--no-verify", "-m", "change")
 
-    def key(self, base="HEAD", container="0123456789ab", root=None):
+    def key(self, base: str = "HEAD", container: str = "0123456789ab", root: Path | None = None) -> str | None:
         """What the script adds to the output, or None if it fails."""
         self.output.write_text("")
         environment = {**os.environ, "PATH": f"{self.programs}{os.pathsep}{os.environ['PATH']}"}
@@ -70,7 +70,7 @@ class ToolKey(unittest.TestCase):
         self.assertRegex(text, r"\Akey=release-tool-[0-9a-f]{64}\n\Z")
         return text
 
-    def test_same_as_main(self):
+    def test_same_as_main(self) -> None:
         main = self.key()
         self.assertEqual(self.key(container="ba9876543210"), main)
         # a pull request that changes the sources, tests and documentation: it has the same base
@@ -79,7 +79,7 @@ class ToolKey(unittest.TestCase):
         self.commit()
         self.assertEqual(self.key("HEAD^1"), main)
 
-    def test_files_of_the_base(self):
+    def test_files_of_the_base(self) -> None:
         keys = [self.key()]
         for name in (SOURCE, "tests/CMakeLists.txt", "CMakeLists.txt", "CMakePresets.json", "something/new"):
             self.write(name)
@@ -94,13 +94,13 @@ class ToolKey(unittest.TestCase):
         self.assertNotIn(None, keys)
         self.assertEqual(len(set(keys)), len(keys))
 
-    def test_documentation_of_the_base(self):
+    def test_documentation_of_the_base(self) -> None:
         before = self.key()
         self.write("README.md")
         self.commit()
         self.assertEqual(self.key(), before)
 
-    def test_what_the_change_builds_with(self):
+    def test_what_the_change_builds_with(self) -> None:
         main = self.key()
         for name in (".github/workflows/checks.yml", ".github/actions/x/action.yml", "uv.lock", "uv.toml"):
             with self.subTest(name):
@@ -109,7 +109,7 @@ class ToolKey(unittest.TestCase):
                 self.assertNotIn(self.key("HEAD^1"), (main, None))
                 self.git("reset", "-q", "--hard", "HEAD^1")
 
-    def test_environment(self):
+    def test_environment(self) -> None:
         keys = [self.key()]
         for name, text in PROGRAMS.items():
             self.program(name, text.replace("a" * 64, "b" * 64) if name == "curl" else f"{text}other\n")
@@ -120,7 +120,7 @@ class ToolKey(unittest.TestCase):
         self.assertNotIn(None, keys)
         self.assertEqual(len(set(keys)), len(keys))
 
-    def test_no_key(self):
+    def test_no_key(self) -> None:
         self.assertIsNone(self.key("no-such-commit"))
         for container in "", "../images/x":
             self.assertIsNone(self.key(container=container))

@@ -35,6 +35,14 @@ repos:
         language: system
         pass_filenames: true
         types_or: [ python, pyi ]
+      - id: ty
+        name: ty
+        # All files, always: a change in one file can break another that did not change. Warnings fail too. The version
+        # of Python is the lowest one in requires-python
+        entry: uv run --frozen ty check
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: zizmor
         name: zizmor
         # without --offline, it uses the network if there is a token for GitHub

@@ -14,6 +14,12 @@ import os
 import subprocess
 import unittest
 from pathlib import Path
+from typing import Any
+
+# Any: JSON with numbers, names and flags, which are read by their names
+type Factor = dict[str, Any]  # of a term of a prediction
+type Run = dict[str, Any]  # a line of count_steps
+type Result = dict[str, Any]  # an entry of the JSON output
 
 CASE = Path(__file__).parents[1] / "cases" / "loop_spellings" / "loop_spellings.cpp"
 
@@ -48,17 +54,17 @@ ROWS, TOTAL, ROW = (
 )
 
 
-def predicted(terms, run):
+def predicted(terms: list[list[Factor]], run: Run) -> float:
     """The value of a prediction, as the terms in the JSON output, for the sizes of a run."""
 
-    def value(factor):
+    def value(factor: Factor) -> float:
         size = run[SIZES[factor["symbol"]]]
         return (math.log2(size) if factor["log"] else size) ** factor["exponent"]
 
     return sum(math.prod(value(factor) for factor in term) for term in terms)
 
 
-def growth(terms, runs):
+def growth(terms: list[list[Factor]], runs: list[Run]) -> float:
     """How much steps / prediction grows, for the shape of the input where it grows most."""
     shapes = {}
     for run in runs:
@@ -79,13 +85,13 @@ def growth(terms, runs):
     return worst
 
 
-def output(*command):
+def output(*command: str) -> str:
     return subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout
 
 
 class CountedTest(unittest.TestCase):
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         cls.results = json.loads(output(os.environ["CSA"], "--json", str(CASE), "--", "-std=c++23"))
         cls.runs = {}
         for line in output(os.environ["COUNT_STEPS"]).splitlines():
@@ -93,22 +99,22 @@ class CountedTest(unittest.TestCase):
             cls.runs.setdefault(run["function"], []).append(run)
         cls.control = cls.runs.pop("swaps_next")
 
-    def compared(self):
+    def compared(self) -> list[Result]:
         return [result for result in self.results if not result["incomplete"]]
 
-    def test_every_function_is_measured(self):
+    def test_every_function_is_measured(self) -> None:
         self.assertTrue(self.compared())
         self.assertEqual(sorted(result["function"] for result in self.results), sorted(self.runs))
         self.assertEqual({result["function"] for result in self.results if result["incomplete"]}, INCOMPLETE)
 
-    def test_steps_do_not_grow_faster_than_predicted(self):
+    def test_steps_do_not_grow_faster_than_predicted(self) -> None:
         for result in self.compared():
             with self.subTest(result["function"], prediction=result["big_o"]):
                 grown = growth(result["terms"], self.runs[result["function"]])
                 print(f"{result['function']}: {result['big_o']}, steps / prediction grows by {grown:.2f}")
                 self.assertLess(grown, MAX_GROWTH)
 
-    def test_lower_prediction_is_refused(self):
+    def test_lower_prediction_is_refused(self) -> None:
         """The right answers and the lower ones are written by hand, so this does not depend on the tool."""
         for function, runs in self.runs.items():
             right = [ROWS, TOTAL]
@@ -120,12 +126,12 @@ class CountedTest(unittest.TestCase):
                 for terms in too_low:
                     self.assertGreater(growth(terms, runs), MAX_GROWTH, terms)
 
-    def test_row_that_moves_along_is_refused(self):
+    def test_row_that_moves_along_is_refused(self) -> None:
         """Rows + entries is too low for the control in count_steps.cpp, and rows * longest row is right."""
         self.assertGreater(growth([ROWS, TOTAL], self.control), MAX_GROWTH)
         self.assertLess(growth([ROWS + ROW], self.control), MAX_GROWTH)
 
-    def test_nothing_measured_is_refused(self):
+    def test_nothing_measured_is_refused(self) -> None:
         terms = self.compared()[0]["terms"]
         runs = self.runs[self.compared()[0]["function"]]
         for name, broken in {
