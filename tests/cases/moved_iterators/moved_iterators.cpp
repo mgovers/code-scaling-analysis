@@ -64,6 +64,9 @@
 // stay there.
 // CHECK: ex::from_kept_place O(f[...]) complete
 //
+// Gap: an iterator that a generic lambda makes in its captures is not followed. The result is O(count(a)).
+// XFAIL: ex::in_capture_of_generic_lambda O(iter@N) incomplete
+//
 // Gap: what follows a part of a text can be reached from it: this counts in all of `text`.
 // XFAIL: ex::after_token O(count(text))
 //
@@ -309,6 +312,18 @@ void in_generic_lambda(Row &a, Row &b) {
         std::sort(f, l);
     };
     go(a, b);
+}
+
+int in_capture_of_generic_lambda(Row &a, Row &b) {
+    int s = 0;
+    auto go = [l = a.end(), &b, &s](auto x) mutable {
+        l = b.end();
+        for (auto i = b.begin(); i != l; ++i) {
+            s += x;
+        }
+    };
+    go(1);
+    return s;
 }
 
 void captured_by_reference(Row &a, Row &b) {
