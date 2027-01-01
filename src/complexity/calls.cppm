@@ -455,7 +455,11 @@ export class CallAnalyzer {
     CallAnalyzer(ASTContext const &ctx, Symbols &symbols, LoopNest &loops, Overriders overriders,
                  CostEvaluator &evaluator)
         : ctx_(ctx), symbols_(symbols), loops_(loops), overriders_(std::move(overriders)), evaluator_(evaluator),
-          library_(ctx), libraryCode_(ctx, library_) {}
+          library_(ctx,
+                   [this](FunctionDecl const *fd) {
+                       return definition(fd) && evaluator_.isConstant([&] { return evaluator_.summary(fd).cost; });
+                   }),
+          libraryCode_(ctx, library_) {}
 
     // The cost of `s` if it runs a function, including its arguments and the function it calls. This is the only place
     // that decides what counts as a call. Only what looks like a call in the code adds a constant.
@@ -1145,6 +1149,13 @@ export class CallAnalyzer {
         bool const areCompared = !callsCode && !copiesOnly.contains(name);
         std::set<void const *> elements;
         std::vector<QualType> given; // that a function can be called with
+        auto const args = arguments(call);
+        // whether it applies operators itself: if it is given functions, those do all that is not copying
+        bool const applies =
+            !copiesOnly.contains(name) && (!callsCode || std::ranges::any_of(args, [](Expr const *arg) {
+                return Library::isOperatorObject(arg->getType().getNonReferenceType()->getAsCXXRecordDecl());
+            }));
+        std::vector<QualType> operands; // what it can apply operators to
         bool areNumbers = true;
         auto isRange = [&](QualType type) {
             if (!Library::isPlainRange(type))
@@ -1152,6 +1163,9 @@ export class CallAnalyzer {
             QualType const element = elementType(type, ctx_);
             if (!element.isNull())
                 given.push_back(element);
+            operands.push_back(type); // an iterator can count
+            if (!element.isNull() && applies)
+                operands.push_back(element);
             if (callsOnlyCode)
                 return !element.isNull();
             if (!library_.isCheapElement(element, areCompared))
@@ -1162,7 +1176,6 @@ export class CallAnalyzer {
         };
         if (auto const *range = piped ? piped : objectOf(call); range && !isRange(range->getType()))
             return false;
-        auto const args = arguments(call);
         bool const isCovered = std::ranges::all_of(args, [&](Expr const *arg) {
             QualType const type = arg->getType();
             if (folds.contains(name) && (piped || arg != args.front()) && isContainer(type))
@@ -1172,6 +1185,8 @@ export class CallAnalyzer {
             auto const *record = type.getNonReferenceType()->getAsCXXRecordDecl();
             if (folds.contains(name) && Library::isPlainValue(type)) // what it starts with
                 given.push_back(type);
+            if (applies && Library::isPlainValue(type))
+                operands.push_back(type);
             return isCallable(type) || Library::isPlainValue(type) || Library::isTag(type) ||
                    Library::isOperatorObject(record);
         });
@@ -1185,6 +1200,9 @@ export class CallAnalyzer {
         auto returnsAsIs = [&](FunctionDecl const *fd) {
             QualType const type = fd->getReturnType().getNonReferenceType().getCanonicalType().getUnqualifiedType();
             bool const makes = makesElements.contains(name);
+            // a condition is used with `!`, unlike what is only passed on
+            if (applies || !(makes || folds.contains(name) || name == "for_each"))
+                operands.push_back(type);
             return name == "for_each" ||
                    (Library::isPlainValue(type) ? areNumbers || !makes
                                                 : makes && elements.contains(type.getAsOpaquePtr()));
@@ -1200,6 +1218,8 @@ export class CallAnalyzer {
         if (!std::ranges::all_of(called, [&](auto const &all) { return std::ranges::all_of(all, returnsAsIs); }) ||
             (folds.contains(name) && !areNumbers && !std::ranges::any_of(called, takesElements)) ||
             (fills.contains(name) && !areNumbers))
+            return false;
+        if (!library_.hasConstantOperators(operands))
             return false;
         // an element that is made from something else has a constructor for that, which can do anything
         return isCovered && (name != "to" || (Library::isGrowing(call->getType()) && isRange(call->getType()))) &&
@@ -1332,7 +1352,8 @@ export class CallAnalyzer {
     // compares all of that at every place.
     std::optional<Poly> stringCost(Expr const *call) {
         auto const *method = dyn_cast_or_null<CXXMethodDecl>(resolveCallee(call));
-        if (!method || !Library::isPlainString(method->getParent()))
+        if (!method || !Library::isPlainString(method->getParent()) ||
+            !library_.hasConstantOperators(typeArguments(method->getParent()))) // it compares the characters
             return std::nullopt;
         std::string const name = method->getDeclName().getAsString();
         bool const isSearch = stringSearches.contains(name);

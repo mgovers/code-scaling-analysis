@@ -14,60 +14,63 @@
 // XFAIL: ex::uniques O(count(table)*count(v))
 // XFAIL: ex::equal_object O(count(table))
 // XFAIL: ex::plus_object O(count(table))
-// XFAIL: ex::equals O(count(a)) incomplete
-// XFAIL: ex::uniques O(count(v)) incomplete
-// XFAIL: ex::equal_object O(1) incomplete
-// XFAIL: ex::plus_object O(1) incomplete
+// CHECK: ex::equals O(count(a)) incomplete
+// CHECK: ex::uniques O(count(v)) incomplete
+// CHECK: ex::equal_object O(1) incomplete
+// CHECK: ex::plus_object O(1) incomplete
 //
 // Where the operator is: a friend that only the types of the arguments can find; in another namespace, which the
 // library does not find, so that the built-in one runs; and a global one that is declared before the library is
 // included, which is found because namespace std has no `%`.
 //
-// XFAIL: ex::finds_friend O(count(v)) incomplete
+// CHECK: ex::finds_friend O(count(v)) incomplete
 // CHECK: ex::finds_elsewhere O(count(v)) complete
-// XFAIL: ex::early_modulus O(1) incomplete
+// CHECK: ex::early_modulus O(1) incomplete
 //
 // Which operator it is: a template, where nothing is built in (but between a template and what is built in, the latter
 // is chosen); `<=>` instead of `<`; `==` instead of `!=`; one for an enum and a number; one for an enum and a class
 // that the number is converted to; and one that is only declared here.
 //
-// XFAIL: ex::plus_template O(1) incomplete
+// CHECK: ex::plus_template O(1) incomplete
 // CHECK: ex::larger_template O(1) complete
-// XFAIL: ex::larger_three_way O(1) incomplete
-// XFAIL: ex::not_equal_object O(1) incomplete
-// XFAIL: ex::finds_in_numbers O(count(v)) incomplete
-// XFAIL: ex::plus_converted O(1) incomplete
-// XFAIL: ex::finds_declared O(count(v)) incomplete
+// CHECK: ex::larger_three_way O(1) incomplete
+// CHECK: ex::not_equal_object O(1) incomplete
+// CHECK: ex::finds_in_numbers O(count(v)) incomplete
+// CHECK: ex::plus_converted O(1) incomplete
+// CHECK: ex::finds_declared O(count(v)) incomplete
 //
 // inside another value, and an enum without a scope
 //
-// XFAIL: ex::equal_pairs O(1) incomplete
-// XFAIL: ex::less_optionals O(1) incomplete
-// XFAIL: ex::finds_pair O(count(v)) incomplete
+// CHECK: ex::equal_pairs O(1) incomplete
+// CHECK: ex::equal_optionals_of_pairs O(1) incomplete
+// CHECK: ex::finds_pair O(count(v)) incomplete
 // CHECK: ex::equal_vectors O(1) incomplete
-// XFAIL: ex::finds_unscoped O(count(v)) incomplete
-// XFAIL: ex::sums_unscoped O(count(v)) incomplete
+// CHECK: ex::finds_unscoped O(count(v)) incomplete
+// CHECK: ex::sums_unscoped O(count(v)) incomplete
 //
 // The library compares pairs with `<=>`, which is built in for this enum. But that needs all other comparisons too: if
 // one is deleted, it uses `<` instead, which is slow.
 //
-// XFAIL: ex::less_pairs_without_greater O(1) incomplete
+// CHECK: ex::less_pairs_without_greater O(1) incomplete
 //
 // The algorithm gets a function, but also applies `+` to what that returns. And a string compares its characters.
 //
-// XFAIL: ex::sums_results O(count(v)) incomplete
-// XFAIL: ex::finds_character O(count(s)) incomplete
+// CHECK: ex::sums_results O(count(v)) incomplete
+// CHECK: ex::finds_character O(count(s)) incomplete
 //
 // Counting up with the `++` of the enum: in the iterator of a view, and in an algorithm.
 //
-// XFAIL: ex::steps O(1) incomplete
-// XFAIL: ex::numbers O(count(v)) incomplete
+// CHECK: ex::steps O(1) incomplete
+// CHECK: ex::numbers O(count(v)) incomplete
 //
 // Right without a mark in libstdc++, but not in every library: some compare the elements when they copy a tree, and
-// some apply `!` to what a predicate returns, which has a slow one here.
+// some apply `!` to what a predicate returns, which has a slow one here. A copy that can do more than copying is not
+// counted.
 //
-// XFAIL: ex::copies_set O(count(s)) incomplete
-// XFAIL: ex::finds_answer O(count(v)) incomplete
+// XFAIL: ex::copies_set O(count(s)) complete
+// XFAIL: ex::finds_answer O(count(v)) complete
+// CHECK: ex::copies_set O(1) incomplete
+// CHECK: ex::finds_answer O(count(v)) incomplete
 //
 // Controls: an enum without operators, one with constant ones (also if that returns another enum), and one that is
 // converted to a class with a slow `==`: without an operand of a class, only operators that name the enum itself fit.
@@ -95,6 +98,10 @@
 // CHECK: ex::counts O(count(v)) complete
 // CHECK: ex::transforms O(count(v)) complete
 // CHECK: ex::is_empty O(1) complete
+//
+// Two optionals are compared with `<=>` like two pairs, which is built in for the slow enum.
+//
+// CHECK: ex::less_optionals O(1) complete
 //
 // the same enum with only a slow `<`: `==` is still the built-in one
 //
@@ -219,7 +226,8 @@ int plus_converted(converted::Unit a, int b) { return std::plus<>{}(a, b).k; }
 auto finds_declared(std::vector<Declared> const &v) { return std::find(v.begin(), v.end(), Declared::a); }
 
 bool equal_pairs(std::pair<int, E> const &a, std::pair<int, E> const &b) { return a == b; }
-bool less_optionals(std::optional<E> const &a, std::optional<E> const &b) { return a < b; }
+using OptionalPair = std::optional<std::pair<E, int>>;
+bool equal_optionals_of_pairs(OptionalPair const &a, OptionalPair const &b) { return a == b; }
 auto finds_pair(std::vector<std::pair<E, int>> const &v, std::pair<E, int> const &p) {
     return std::find(v.begin(), v.end(), p);
 }
@@ -281,6 +289,7 @@ auto counts(std::vector<E> const &v) {
 void transforms(std::vector<int> const &v, std::vector<E> &to) {
     std::transform(v.begin(), v.end(), to.begin(), [](int x) { return x == 0 ? E::a : E::b; });
 }
+bool less_optionals(std::optional<E> const &a, std::optional<E> const &b) { return a < b; }
 bool is_empty(std::optional<E> const &a) { return a == std::nullopt; }
 
 bool equal_ordered_pairs(std::pair<Ordered, int> const &a, std::pair<Ordered, int> const &b) { return a == b; }
