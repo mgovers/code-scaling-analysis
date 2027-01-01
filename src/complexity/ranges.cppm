@@ -924,20 +924,99 @@ bool keepsSizes(VarDecl const *variable, Expr const *value) {
     return source->hasDefinition() && record->hasDefinition() && source->isDerivedFrom(record); // it is a part of it
 }
 
-// The expression that a local variable has the value of, or refers to, as long as it exists: its initializer, unless
-// the variable may change in `body`, the body of its function. What the initializer depends on may still change.
-export Expr const *fixedValue(VarDecl const *variable, Stmt const *body, Symbols &symbols) {
-    if (isa<ParmVarDecl>(variable) || variable->isCXXForRangeDecl() || !variable->hasInit())
-        return nullptr;
-    QualType const type = variable->getType();
-    bool const fixed = type->isReferenceType() || type.isConstQualified() ||
-                       (type->isIntegralOrEnumerationType() &&
-                        !mayChange(Symbol{SizeKind::plain, symbols.name(variable)}, variable, body));
+// Whether `e` is converted to a base class, which can have other elements than the object, or to a pointer to one.
+export bool isOnlyBase(Expr const *e) {
+    auto const recordOf = [](Expr const *object) {
+        QualType const type = object->getType().getNonReferenceType();
+        return (type->isPointerType() ? type->getPointeeType() : type)->getAsCXXRecordDecl();
+    };
+    auto const *made = recordOf(e);
+    auto const *from = recordOf(withoutCopies(e));
+    return made && from && made->hasDefinition() && from->hasDefinition() && !isOfLibrary(from) &&
+           from->isDerivedFrom(made);
+}
+
+// What is known about copies of a type, and the types that were asked about.
+class Copies {
+  public:
+    // Whether a constant copy of something of this type is proven to have the same sizes, and to keep them. What a
+    // pointer leads to is the same object as before.
+    bool areFixed(QualType type) {
+        type = type.getCanonicalType();
+        if (auto const *array = type->getAsArrayTypeUnsafe())
+            return areFixed(array->getElementType());
+        auto const *record = type->getAsCXXRecordDecl();
+        if (!record || !seen_.insert(record).second)
+            return true; // a type that is not known yet makes the result incomplete
+        if (!record->hasDefinition())
+            return type->isDependentType();
+        bool const isLibrary = isOfLibrary(record);
+        auto const *special = dyn_cast<ClassTemplateSpecializationDecl>(record);
+        auto const isFixedElement = [&](QualType element) { return areFixed(element); };
+        if (isLibrary && special && ownsElements(record)) // whatever it is made of
+            return areElements(special, isFixedElement);
+        if (record->isPolymorphic()) // what is copied can be of a derived class, for which another `size()` runs
+            return false;
+        bool const hasOwnCopy = std::ranges::any_of(record->ctors(), [&](CXXConstructorDecl const *constructor) {
+            return constructor->isUserProvided() &&
+                   (constructor->isCopyConstructor() || (!isLibrary && constructor->isMoveConstructor()));
+        });
+        if (hasOwnCopy && !isLibrary) // it can do anything
+            return false;
+        if (hasOwnCopy && special && !areElements(special, isFixedElement))
+            return false; // it can copy what it keeps behind a pointer
+        auto const isFixedBase = [&](CXXBaseSpecifier const &base) { return areFixed(base.getType()); };
+        auto const isFixedField = [&](FieldDecl const *field) {
+            return !field->isMutable() && areFixed(field->getType());
+        };
+        return std::ranges::all_of(record->bases(), isFixedBase) && std::ranges::all_of(record->fields(), isFixedField);
+    }
+
+  private:
+    std::set<CXXRecordDecl const *> seen_;
+};
+
+// whether `variable`, which starts with `init`, is a reference to a temporary object that only exists for it
+bool keepsTemporary(VarDecl const *variable, Stmt const *init) {
+    auto const *made = dyn_cast<MaterializeTemporaryExpr>(init);
+    return (made && made->getExtendingDecl() == variable) ||
+           std::ranges::any_of(init->children(),
+                               [&](Stmt const *child) { return child && keepsTemporary(variable, child); });
+}
+
+// What the local variable `variable` stands for wherever it is used, with the same value and the same sizes: its
+// initializer, or null if that is not proven. What the initializer depends on may still change. Who asks can leave out
+// more names, but must not replace others. For iterators, see iteratedContainer.
+// If `isOnlyCount`, only the number of elements of the variable itself has to be the same, not sizes in its elements.
+export Expr const *fixedValue(VarDecl const *variable, Changes &changes, bool isOnlyCount = false) {
+    auto const *function = owner(variable);
     auto const *init = initialValue(variable);
-    if (!fixed || !init)
+    FunctionDecl const *def = nullptr;
+    if (isa<ParmVarDecl>(variable) || variable->isCXXForRangeDecl() || !init || !function || !function->hasBody(def))
+        return nullptr;
+    Stmt const *body = def->getBody();
+    QualType const type = variable->getType().getNonReferenceType();
+    auto const staysAsMade = [&] {
+        if (type.isConstQualified()) {
+            auto const *record = type->getAsCXXRecordDecl();
+            bool const isContainer = record && isOfLibrary(record) && ownsElements(record);
+            return (isOnlyCount && isContainer) || Copies{}.areFixed(type);
+        }
+        // nothing sees all code that can change a `static` variable, such as a class in the function
+        return variable->hasLocalStorage() && (type->isIntegralOrEnumerationType() || type->isPointerType()) &&
+               !changes.mayChange(Place{.variable = variable}, body, body);
+    };
+    auto const isKnownToCompiler = [&] {
+        return !type->isDependentType() && !init->isValueDependent() && variable->evaluateValue();
+    };
+    bool const isOtherName =
+        variable->getType()->isReferenceType() && !keepsTemporary(variable, init) && !changes.isCopied(body, variable);
+    if (!isOtherName && !staysAsMade())
+        return nullptr;
+    if (!variable->hasLocalStorage() && !isKnownToCompiler()) // it can have the value of an earlier call
         return nullptr;
     auto const *value = withoutCopies(init);
-    return keepsSizes(variable, value) ? value : nullptr;
+    return keepsSizes(init) && !isOnlyBase(init) && keepsSizes(variable, value) ? value : nullptr;
 }
 
 } // namespace csa

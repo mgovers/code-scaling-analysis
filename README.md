@@ -159,6 +159,8 @@ And these are known gaps, which do not show in the result:
   some of the iterations, `append_range`, `std::back_inserter` or a new key in `m[key]`.
 - In a template that is not instantiated, a loop may not notice that its body changes the counter, such as through a call,
   and a start in braces (`for (T i{-first}; ...)`) is taken as zero.
+- A number is taken to be the same after another function got it by `const &` or as a pointer to `const`, or an object
+  with such a reference or pointer to it, also if that function casts the `const` away and changes it.
 - Names leave out casts and `this->`, so two objects can get the same name, in loops and in copies. Examples are a
   member of a base class and one of the derived class (`static_cast<Base const &>(d).name` becomes `d.name`), and a member
   and a parameter (`this->row` becomes `row`).
