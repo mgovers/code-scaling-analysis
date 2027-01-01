@@ -115,7 +115,15 @@
 //
 // The code that the library has for this enum is in another file, so what it runs is not known.
 //
+// But it cannot be an operator of the user for an enum of the library.
+//
 // CHECK: ex::sorts_extern O(count(v)*log(count(v))) incomplete
+// CHECK: ex::removes_extern O(count(v)) incomplete
+// CHECK: ex::sorts_extern_bytes O(count(v)*log(count(v))) complete
+//
+// Code that is left out when compiling does not run, so there is no code of the library for it either.
+//
+// CHECK: ex::traces O(1) complete
 //
 // Going through a view of such an enum applies none of its operators.
 //
@@ -191,12 +199,14 @@ early::Early operator%(early::Early a, early::Early) {
 #include <compare>
 #include <cstddef>
 #include <functional>
+#include <list>
 #include <map>
 #include <numeric>
 #include <optional>
 #include <ranges>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -313,11 +323,23 @@ Options all_options() { return Option::a | Option::b | Option::a; }
 
 enum class Kept { a, b };
 bool operator<(Kept a, Kept b) { return static_cast<int>(a) + slow() < static_cast<int>(b); }
+bool operator==(Kept a, Kept b) { return static_cast<int>(a) + slow() == static_cast<int>(b); }
 } // namespace ex
-extern template void std::sort<std::vector<ex::Kept>::iterator>(std::vector<ex::Kept>::iterator,
-                                                                std::vector<ex::Kept>::iterator);
+extern template class std::list<ex::Kept>;
+extern template class std::list<std::tuple<int, ex::Kept>>;
+extern template class std::list<std::byte>;
 namespace ex {
-void sorts_extern(std::vector<Kept> &v) { std::sort(v.begin(), v.end()); }
+void sorts_extern(std::list<Kept> &v) { v.sort(); }
+void removes_extern(std::list<std::tuple<int, Kept>> &v, std::tuple<int, Kept> const &kept) { v.remove(kept); }
+void sorts_extern_bytes(std::list<std::byte> &v) { v.sort(); }
+
+enum class Color { red, green };
+constexpr bool is_traced = false;
+int traces(std::map<int, Color> const &m, int k) {
+    if constexpr (is_traced)
+        k += static_cast<int>(m.size());
+    return k;
+}
 
 enum class Status { ok, warning, error };
 Status worst(Status a, Status b) { return std::max(a, b); }

@@ -1066,7 +1066,7 @@ export class LibraryCode {
         std::set<std::string_view> unknownOnce;
         std::set<std::string_view> unknownPerStep;
         bool isKnown = true;                      // whether all else is constant, besides those loops
-        std::vector<FunctionDecl const *> unread; // instances of templates that have no code here
+        std::vector<FunctionDecl const *> unread; // instances of templates with the code in another file
     };
 
     LibraryCode(ASTContext const &ctx, Library const &library) : ctx_(ctx), library_(library) {}
@@ -1116,31 +1116,17 @@ export class LibraryCode {
         auto const *arguments = fd->getTemplateSpecializationArgs();
         return (method && hasOwnEnum(ctx_.getCanonicalTagType(method->getParent()))) ||
                (arguments && std::ranges::any_of(arguments->asArray(), [&](TemplateArgument const &argument) {
-                    return hasOwnEnum(argument);
+                    return argument.getKind() == TemplateArgument::Type && hasOwnEnum(argument.getAsType());
                 }));
     }
 
-    bool hasOwnEnum(TemplateArgument const &argument) const {
-        if (argument.getKind() == TemplateArgument::Pack)
-            return std::ranges::any_of(argument.pack_elements(),
-                                       [&](TemplateArgument const &part) { return hasOwnEnum(part); });
-        return argument.getKind() == TemplateArgument::Type && hasOwnEnum(argument.getAsType());
-    }
-
     bool hasOwnEnum(QualType type) const {
-        type = withoutReference(type);
-        if (type->isPointerType())
-            return hasOwnEnum(type->getPointeeType());
-        if (auto const *decl = type->getBaseElementTypeUnsafe()->getAsEnumDecl())
+        if (type->isPointerType()) // an iterator
+            type = type->getPointeeType();
+        if (auto const *decl = type->getAsEnumDecl())
             return !library_.isSystem(decl);
-        // also the class around it, such as the view that an iterator is of
-        for (auto const *record = type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl(); record;
-             record = dyn_cast<CXXRecordDecl>(record->getDeclContext()))
-            if (auto const *made = dyn_cast<ClassTemplateSpecializationDecl>(record);
-                made && std::ranges::any_of(made->getTemplateArgs().asArray(),
-                                            [&](TemplateArgument const &argument) { return hasOwnEnum(argument); }))
-                return true;
-        return false;
+        return std::ranges::any_of(typeArguments(type->getAsCXXRecordDecl()),
+                                   [&](QualType argument) { return hasOwnEnum(argument); });
     }
 
     // Where code runs. The loops of the container are trusted only as long as all functions around them are its own:
@@ -1278,8 +1264,7 @@ export class LibraryCode {
             FunctionDecl const *defined = nullptr;
             if (!fd->hasBody(defined) || defined->isDependentContext()) {
                 calls.isKnown = false;
-                // the compiler knows what `std::move` does, and makes no code for it
-                if (fd->getBuiltinID() == 0 && fd->getTemplateInstantiationPattern())
+                if (fd->getTemplateSpecializationKind() == TSK_ExplicitInstantiationDeclaration)
                     calls.unread.push_back(fd);
                 return;
             }
