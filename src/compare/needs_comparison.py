@@ -37,14 +37,14 @@ NO_EFFECT = re.compile(
 )
 
 
-def changed_files(base):
+def changed_files(base: str) -> list[str]:
     """The paths that differ between the two commits, with both names of a renamed file."""
     command = ["git", "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--ignore-submodules=none"]
     output = subprocess.run([*command, "--end-of-options", base, "HEAD"], check=True, stdout=subprocess.PIPE).stdout
     return [os.fsdecode(name) for name in output.split(b"\0") if name]
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
     parser.add_argument("base", help="the commit to compare HEAD with")
     parser.add_argument("--summary", type=Path, help="add the reason to this file, as Markdown, if nothing has to run")

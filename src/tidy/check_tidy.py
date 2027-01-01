@@ -46,17 +46,17 @@ NO_EFFECT = re.compile(
 )
 
 
-def git(*arguments):
+def git(*arguments: str) -> bytes:
     return subprocess.run(["git", *arguments], check=True, capture_output=True).stdout
 
 
-def changed_files(base):
+def changed_files(base: str) -> list[str]:
     """The paths that differ from the merge base, with both names of a renamed file."""
     output = git("diff", "--name-only", "--no-renames", "--no-relative", "-z", "--merge-base", "--end-of-options", base)
     return [os.fsdecode(name) for name in output.split(b"\0") if name]
 
 
-def sources(root, build):
+def sources(root: Path, build: Path) -> dict[str, str]:
     """The checked files in the compilation database: path in the repository to path in the database."""
     found = {}
     for entry in json.loads((build / "compile_commands.json").read_text()):
@@ -72,7 +72,7 @@ def sources(root, build):
     return found
 
 
-def with_importers(root, changed, names):
+def with_importers(root: Path, changed: list[str], names: list[str]) -> set[str] | None:
     """`changed` and the files of `names` that import one of them, also indirectly. None if that cannot be told."""
     texts = {name: (root / name).read_text(errors="replace") for name in names}
     imports = {name: set(IMPORTS.findall(text)) for name, text in texts.items()}
@@ -88,7 +88,7 @@ def with_importers(root, changed, names):
     return selected
 
 
-def select(root, base, names):
+def select(root: Path, base: str | None, names: list[str]) -> tuple[list[str], str]:
     """Which of `names` to check, and why."""
     if not base:
         return names, "all files: no base given"
@@ -105,7 +105,7 @@ def select(root, base, names):
     return [name for name in names if name in selected], f"what changed against {base!r} and what imports it"
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
     parser.add_argument("--base", help="check what changed against this commit; all files if empty or not given")
     parser.add_argument("-j", "--jobs", type=int, default=1, help="files at a time (default: 1)")

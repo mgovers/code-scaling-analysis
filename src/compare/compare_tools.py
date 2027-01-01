@@ -32,6 +32,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import takewhile
 from pathlib import Path, PurePath
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 KEY = ("function", "line", "parameters", "file")
 SHOWN = ("class", "big_o", "incomplete", "not_counted")  # in every row
@@ -46,6 +50,10 @@ FEW = 10  # how many names a row of the summary has
 LONG = 160  # characters that the summary shows of one text
 
 
+# a result as a tool printed it. Any: the fields are compared as they come, and the two tools can print different ones
+type Entry = dict[str, Any]
+
+
 class NotComparedError(Exception):
     pass
 
@@ -56,19 +64,21 @@ class NotComparedError(Exception):
 @dataclass(frozen=True)
 class Input:
     label: str
-    arguments: tuple
+    arguments: tuple[str, ...]
 
 
 @dataclass
 class Run:
     seconds: float
     problem: str | None = None  # why there is no result
-    entries: list = field(default_factory=list)
+    entries: list[Entry] = field(default_factory=list)
     killed: bool = False  # the problem is a crash or the time limit
-    messages: list = field(default_factory=list)  # such as compile errors, because of which functions can be missing
+    messages: list[str] = field(
+        default_factory=list
+    )  # such as compile errors, because of which functions can be missing
 
 
-def run_tool(tool, item, limit):
+def run_tool(tool: str, item: Input, limit: float) -> Run:
     start = time.monotonic()
     try:
         done = subprocess.run(
@@ -107,14 +117,14 @@ def run_tool(tool, item, limit):
     return Run(seconds, entries=entries, messages=messages)
 
 
-def is_slower(base, new, seconds=SLOWER_SECONDS):
+def is_slower(base: Run, new: Run, seconds: float = SLOWER_SECONDS) -> bool:
     return new.seconds > SLOWER * base.seconds and new.seconds - base.seconds > seconds
 
 
-def run_both(base, new, items, jobs, limit):
+def run_both(base: str, new: str, items: list[Input], jobs: int, limit: float) -> list[tuple[Run, Run]]:
     """(base run, new run) for each input"""
 
-    def run_pair(item):
+    def run_pair(item: Input) -> tuple[Run, Run]:
         return run_tool(base, item, limit), run_tool(new, item, limit)
 
     with ThreadPoolExecutor(jobs) as pool:
@@ -135,7 +145,7 @@ def run_both(base, new, items, jobs, limit):
     return pairs
 
 
-def inputs(paths, flags, options):
+def inputs(paths: Iterable[str], flags: list[str], options: list[str]) -> list[Input]:
     files = []
     for path in map(Path, paths):
         if path.is_dir():
@@ -165,7 +175,7 @@ def inputs(paths, flags, options):
 # --- comparing
 
 
-def matched(old, new):
+def matched(old: list[Entry], new: list[Entry]) -> list[tuple[Entry | None, Entry | None, tuple[int, int]]]:
     """(old entry or None, new entry or None, how many old and new entries have this key) for each result"""
     before, after = defaultdict(list), defaultdict(list)
     for groups, entries in (before, old), (after, new):
@@ -189,7 +199,7 @@ def matched(old, new):
     return result
 
 
-def signs(entry):
+def signs(entry: Entry) -> Counter[str | tuple[str, str | None]]:
     """What says that the result can be too low, and how often"""
     found = Counter(entry["not_counted"]) + Counter(entry["unknown"]) + Counter(["(recursion)"] * entry["recursive"])
     for term in entry["terms"]:
@@ -199,17 +209,17 @@ def signs(entry):
     return found
 
 
-def is_lower(old, new):
-    def exponents(entry):
+def is_lower(old: Entry, new: Entry) -> bool:
+    def exponents(entry: Entry) -> list[dict[tuple[str, str | None, bool], int]]:
         return [{(f["symbol"], f["place"], f["log"]): f["exponent"] for f in term} for term in entry["terms"]]
 
-    def degree(entry):  # how many sizes are multiplied, and then how many logarithms
+    def degree(entry: Entry) -> tuple[int, int]:  # how many sizes are multiplied, and then how many logarithms
         return max(
             (sum(n for (*_, log), n in t.items() if not log), sum(n for (*_, log), n in t.items() if log))
             for t in exponents(entry)
         )
 
-    def covers(entry, other):
+    def covers(entry: Entry, other: Entry) -> bool:
         return all(
             any(all(t.get(f, 0) >= n for f, n in term.items()) for t in exponents(entry)) for term in exponents(other)
         )
@@ -220,39 +230,39 @@ def is_lower(old, new):
 @dataclass
 class Row:
     label: str
-    where: list
-    old: list
-    new: list
+    where: list[str]
+    old: list[tuple[str, str]]
+    new: list[tuple[str, str]]
 
 
 @dataclass
 class Section:
     title: str
-    rows: list = field(default_factory=list)
+    rows: list[Row] = field(default_factory=list)
     folded: bool = False
 
-    def count(self):
+    def count(self) -> int:
         return sum(len(row.where) for row in self.rows)
 
 
 @dataclass
 class Report:
-    intro: list
-    sections: list
+    intro: list[str]
+    sections: list[Section]
     failures: int  # inputs on which only the new tool fails
 
 
-def difference(old, new):
+def difference(old: Entry, new: Entry) -> list[str]:
     """The fields that both have, and that differ"""
     return [f for f in old if f in new and f not in KEY and f != "all_code_analyzed" and old[f] != new[f]]
 
 
-def describe(entry, other):
+def describe(entry: Entry | None, other: Entry | None) -> list[tuple[str, str]]:
     """The lines for one entry: (text, the same text of the other one)"""
     if entry is None:
         return [("no result", "")]
 
-    def texts(e):
+    def texts(e: Entry | None) -> dict[str, str]:
         if e is None:
             return defaultdict(str)
         result = {f: str(e[f]) if isinstance(e[f], str) else json.dumps(e[f], ensure_ascii=False) for f in e}
@@ -274,7 +284,7 @@ def describe(entry, other):
     return lines
 
 
-def compare(tools, items, jobs, limit):
+def compare(tools: list[str], items: list[Input], jobs: int, limit: float) -> Report:
     pairs = run_both(*tools, items, jobs, limit)
     failed = Section("Crashes, time limits and errors")
     gone = Section("Results that disappeared")
@@ -323,7 +333,8 @@ def compare(tools, items, jobs, limit):
                 section = lost
             else:
                 section, label = rest, "lower" if is_lower(old_entry, new_entry) else "changed"
-            entry = old_entry or new_entry
+            # ignored: matched() gives at least one of the two, which the types cannot say
+            entry: Entry = old_entry or new_entry  # ty: ignore[invalid-assignment]
             place = f"{PurePath(entry['file']).name}:{entry['line']}"
             where = f"{place} {entry['function']}{entry['parameters']}"
             if max(counts) > 1:
@@ -363,12 +374,12 @@ def compare(tools, items, jobs, limit):
 # --- output
 
 
-def printable(text):
+def printable(text: str) -> str:
     """Names come from the analyzed code: they must not control the terminal."""
     return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
 
 
-def excerpt(text, other):
+def excerpt(text: str, other: str) -> str:
     """What fits in the summary, and includes the first difference with the other text"""
     if len(text) <= LONG:
         return text
@@ -378,7 +389,7 @@ def excerpt(text, other):
     return f"{'…' * (start > 0)}{text[start:end]}{'…' * (end < len(text))} ({len(text)} characters)"
 
 
-def as_text(report):
+def as_text(report: Report) -> str:
     """Everything, for the log"""
     lines = [printable(line) for line in report.intro]
     for section in report.sections:
@@ -393,16 +404,16 @@ def as_text(report):
     return "\n".join(lines)
 
 
-def escaped(text):
+def escaped(text: str) -> str:
     """As text in Markdown and HTML: without special characters, nothing in it is a link, a tag or the end of a cell."""
     return "".join(c if c.isalnum() or c in " ,()" else f"&#{ord(c)};" for c in printable(text))
 
 
-def code(text, other=""):
+def code(text: str, other: str = "") -> str:
     return f"<code>{escaped(excerpt(text, other))}</code>"
 
 
-def as_markdown(report):
+def as_markdown(report: Report) -> str:
     """For the job summary of GitHub, which has a limit"""
     lines = ["## Results of the base and of this change", ""]
     lines += [f"- {escaped(excerpt(line, ''))}" for line in report.intro[:50]]
@@ -436,13 +447,13 @@ def as_markdown(report):
     return "\n".join(lines) + "\n"
 
 
-def positive(text):
+def positive(text: str) -> float:
     if not (value := float(text)) > 0:
         raise ValueError
     return value
 
 
-def main(arguments=None):
+def main(arguments: list[str] | None = None) -> int:
     given = arguments = sys.argv[1:] if arguments is None else arguments
     flags = ["--", "-std=c++23"]
     if "--" in arguments:

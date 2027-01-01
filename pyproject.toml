@@ -37,6 +37,7 @@ line-length = 120
 # whole groups, mostly for mistakes and outdated Python. The formatter decides on the layout
 select = [
     "A",    # names that hide a builtin
+    "ANN",  # missing type annotations, which ty checks
     "ARG",  # unused arguments
     "B",    # bugbear: likely mistakes
     "BLE",  # `except` that catches everything

@@ -38,7 +38,7 @@ sys.exit(3)
 
 
 class CheckTidy(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         top = Path(directory.name).resolve()
@@ -57,23 +57,23 @@ class CheckTidy(unittest.TestCase):
         self.git("init", "-q")
         self.commit()
 
-    def write(self, name, text="one\n"):
+    def write(self, name: str, text: str = "one\n") -> None:
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def change(self, name):
+    def change(self, name: str) -> None:
         self.write(name, TEXTS.get(name, "") + "// two\n")
 
-    def git(self, *arguments):
+    def git(self, *arguments: str) -> None:
         identity = ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
         subprocess.run(["git", *identity, *arguments], cwd=self.root, check=True)
 
-    def commit(self):
+    def commit(self) -> None:
         self.git("add", "-A")
         self.git("commit", "-q", "--no-verify", "-m", "change")
 
-    def check(self, base="HEAD^1", directory="."):
+    def check(self, base: str = "HEAD^1", directory: str = ".") -> list[str]:
         """The files that run-clang-tidy is asked to check, as it selects them with its patterns."""
         calls = self.fake.with_suffix(".calls")
         calls.unlink(missing_ok=True)
@@ -90,7 +90,7 @@ class CheckTidy(unittest.TestCase):
         patterns = re.compile("|".join(arguments[arguments.index("-j") + 2 :]))
         return [name for name in SOURCES if patterns.search(str(self.root / name))]
 
-    def test_changed_sources(self):
+    def test_changed_sources(self) -> None:
         expected = {
             CALLS: [CALLS, IMPLEMENTATION, LOOPS, TEST],
             XCALLS: [XCALLS],
@@ -104,7 +104,7 @@ class CheckTidy(unittest.TestCase):
                 self.commit()
                 self.assertEqual(self.check(), checked)
 
-    def test_nothing_to_check(self):
+    def test_nothing_to_check(self) -> None:
         self.write("README.md", "two\n")
         self.write("tests/cases/x/x.cpp")
         self.write(".github/workflows/checks.yml")
@@ -112,7 +112,7 @@ class CheckTidy(unittest.TestCase):
         self.commit()
         self.assertEqual(self.check(), [])
 
-    def test_what_can_change_other_files(self):
+    def test_what_can_change_other_files(self) -> None:
         for name in (
             ".clang-tidy",
             ".github/actions/install-llvm/action.yml",
@@ -125,7 +125,7 @@ class CheckTidy(unittest.TestCase):
                 self.commit()
                 self.assertEqual(self.check(), ALL)
 
-    def test_deleted(self):
+    def test_deleted(self) -> None:
         self.git("rm", "-q", XCALLS)
         self.commit()
         self.assertEqual(self.check(), [])
@@ -133,20 +133,20 @@ class CheckTidy(unittest.TestCase):
         self.commit()
         self.assertEqual(self.check(), [name for name in ALL if name != XCALLS])
 
-    def test_renamed(self):
+    def test_renamed(self) -> None:
         self.git("mv", ".clang-tidy", "notes.md")
         self.commit()
         self.assertEqual(self.check(), ALL)
 
-    def test_uncommitted(self):
+    def test_uncommitted(self) -> None:
         self.change(XCALLS)
         self.assertEqual(self.check("HEAD", directory="src"), [XCALLS])
 
-    def test_partitions(self):
+    def test_partitions(self) -> None:
         self.write(LOOPS, TEXTS[LOOPS] + "import :part;\n")
         self.assertEqual(self.check("HEAD"), ALL)
 
-    def test_no_base(self):
+    def test_no_base(self) -> None:
         for base in ("", "no-such-commit", "HEAD^1"):
             with self.subTest(base):
                 self.assertEqual(self.check(base), ALL)
