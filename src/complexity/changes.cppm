@@ -291,6 +291,9 @@ export class Changes {
     // `body`, that of its function, does. `leadsBack`: whether a value that is assigned to it is proven to lead there.
     bool mayLeave(VarDecl const *variable, Stmt const *body, llvm::function_ref<bool(Expr const *)> leadsBack);
 
+    // what csa.ranges found out about local iterators: whether each is proven to stay in the container it starts in
+    std::map<VarDecl const *, bool> areInside = {};
+
     // whether `variable` is declared in `body`
     bool declares(Stmt const *body, ValueDecl const *variable) { return codeOf(body).declared.contains(variable); }
 
@@ -840,6 +843,13 @@ bool keepsInside(CallExpr const *call, QualType iterator) {
     return callee && callee->isInStdNamespace() && isOneOf(callee, {"advance", "make_pair", "make_tuple"});
 }
 
+// whether `e` is `std::ranges::advance`, which is an object
+bool isRangesAdvance(Expr const *e) {
+    auto const *ref = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts());
+    auto const *space = ref ? dyn_cast<NamespaceDecl>(ref->getDecl()->getDeclContext()) : nullptr;
+    return space && space->isInStdNamespace() && isOneOf(space, {"ranges"}) && isOneOf(ref->getDecl(), {"advance"});
+}
+
 // See Changes::mayLeave. This lists what is safe: as long as an expression is the iterator itself, and not a copy or a
 // constant, what is around it can send it anywhere.
 bool staysInside(Code::Use const &use, llvm::function_ref<bool(Expr const *)> leadsBack) {
@@ -849,12 +859,16 @@ bool staysInside(Code::Use const &use, llvm::function_ref<bool(Expr const *)> le
         if (!e->isGLValue() || e->getType().isConstQualified())
             return true;
         auto const *outer = dyn_cast<Expr>(parent);
+        if (auto const *loop = dyn_cast<CXXForRangeStmt>(parent))
+            return loop->getRangeInit() != e;
         if (!outer) // the value is not used
             return isa<CompoundStmt, IfStmt, ForStmt, WhileStmt, DoStmt, SwitchCase, LabelStmt>(parent);
         if (auto const *op = dyn_cast<CXXOperatorCallExpr>(outer)) {
             auto const kind = op->getOperator();
             if (op->isComparisonOp() || llvm::is_contained({OO_Star, OO_Arrow, OO_Subscript}, kind))
                 return true;
+            if (kind == OO_Call)
+                return isRangesAdvance(op->getArg(0));
             if (kind == OO_Equal && op->getArg(0) != e) // `g = std::move(it)`, which copies it
                 return ASTContext::hasSameUnqualifiedType(op->getArg(0)->getType(), type);
             bool const isStep = llvm::is_contained({OO_PlusPlus, OO_MinusMinus, OO_PlusEqual, OO_MinusEqual}, kind);
@@ -875,6 +889,8 @@ bool staysInside(Code::Use const &use, llvm::function_ref<bool(Expr const *)> le
                 return false;
         } else if (isa<CXXConstructExpr>(outer)) {
             return holdsCopies(outer->getType(), type);
+        } else if (auto const *cast = dyn_cast<CastExpr>(outer); cast && cast->getCastKind() == CK_ToVoid) {
+            return true;
         } else if (!isa<ParenExpr, ImplicitCastExpr, FullExpr, ConditionalOperator>(outer)) {
             return false;
         }

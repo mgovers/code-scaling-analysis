@@ -392,51 +392,37 @@ class Origin {
                    (isSame(member->getImplicitObjectArgument(), container_) ||
                     (call->getNumArgs() > 0 && isOf(call->getArg(0))));
         }
-        // These give a place in the range that the last argument of the same type is in, or else in the one that they
-        // are given as a whole. Not `search`: that is the range that it looks for.
-        static std::set<std::string> const algorithms{"next",
-                                                      "prev",
-                                                      "find",
-                                                      "find_if",
-                                                      "find_if_not",
-                                                      "adjacent_find",
-                                                      "lower_bound",
-                                                      "upper_bound",
-                                                      "partition_point",
-                                                      "min_element",
-                                                      "max_element",
-                                                      "is_sorted_until",
-                                                      "unique",
-                                                      "remove",
-                                                      "remove_if",
-                                                      "rotate",
-                                                      "partition",
-                                                      "stable_partition",
-                                                      "fill_n",
-                                                      "generate_n",
-                                                      "copy",
-                                                      "copy_if",
-                                                      "copy_n",
-                                                      "move",
-                                                      "transform",
-                                                      "merge",
-                                                      "remove_copy",
-                                                      "remove_copy_if",
-                                                      "replace_copy",
-                                                      "replace_copy_if",
-                                                      "unique_copy",
-                                                      "reverse_copy",
-                                                      "rotate_copy",
-                                                      "set_union",
-                                                      "set_intersection",
-                                                      "set_difference"};
         auto const standard = standardCall(call);
-        if (!standard || !algorithms.contains(standard->name) || standard->arguments.empty())
+        if (!standard || standard->arguments.empty())
             return false;
-        for (auto const *argument : standard->arguments | std::views::reverse)
-            if (ASTContext::hasSameUnqualifiedType(argument->getType(), call->getType()))
-                return isOf(argument);
-        return isSame(standard->arguments.front(), container_);
+        auto const &arguments = standard->arguments;
+        auto const isPlace = [&](Expr const *argument) {
+            return ASTContext::hasSameUnqualifiedType(argument->getType(), call->getType());
+        };
+        // These give a place in the range that is given as a whole, or that the first place is in. What they look for
+        // can be an iterator as well.
+        static std::set<std::string> const searches{"next",        "prev",        "find",
+                                                    "find_if",     "find_if_not", "adjacent_find",
+                                                    "lower_bound", "upper_bound", "partition_point",
+                                                    "min_element", "max_element", "is_sorted_until",
+                                                    "unique",      "remove",      "remove_if",
+                                                    "rotate",      "partition",   "stable_partition",
+                                                    "fill_n",      "generate_n"};
+        if (searches.contains(standard->name)) {
+            auto const *front = arguments.front();
+            if (front->getType()->isArrayType() || isContainer(front->getType()))
+                return isSame(front, container_);
+            auto const first = std::ranges::find_if(arguments, isPlace);
+            return first != arguments.end() && isOf(*first);
+        }
+        // these give the end of what they wrote, which starts at the last place
+        static std::set<std::string> const writers{
+            "copy",         "copy_if",         "copy_n",           "move",
+            "transform",    "merge",           "remove_copy",      "remove_copy_if",
+            "replace_copy", "replace_copy_if", "unique_copy",      "reverse_copy",
+            "rotate_copy",  "set_union",       "set_intersection", "set_difference"};
+        auto const last = std::ranges::find_if(arguments | std::views::reverse, isPlace);
+        return writers.contains(standard->name) && last != arguments.rend() && isOf(*last);
     }
 
     // Whether `a` and `b` are the same object, and not only the same code: another element or another pointee can have
@@ -471,7 +457,18 @@ class Origin {
 // The container that `e` is proven to be an iterator of, or null.
 export Expr const *iteratedContainer(Expr const *e, Changes &changes) {
     auto const *container = firstContainer(e);
-    return container && Origin{container, changes}.isOf(e) ? container : nullptr;
+    if (!container)
+        return nullptr;
+    e = withoutCopies(e);
+    while (auto const *base = iteratorIn(e))
+        e = withoutCopies(base);
+    auto const *ref = dyn_cast<DeclRefExpr>(e);
+    if (!ref)
+        return container;
+    auto const [known, isNew] = changes.areInside.try_emplace(cast<VarDecl>(ref->getDecl()), false);
+    if (isNew)
+        known->second = Origin{container, changes}.isOf(ref);
+    return known->second ? container : nullptr;
 }
 
 // Whether `e` was an iterator of a container at first, but can be one of another now: nothing is known about where it
@@ -843,7 +840,10 @@ template <class SizeOf> class ValueSize {
         if (ref && isa<BindingDecl>(ref->getDecl())) // what it is does not show
             return kept();
         // an iterator moves, but what matters is whether the elements change
-        auto const *container = iteratedBy(e);
+        auto const *iterator = isa<UnaryOperator, CXXOperatorCallExpr>(e) ? selectedFrom(e) : nullptr;
+        if (iterator && mayHaveLeft(iterator, signs_.changes())) // those of any container
+            return kept();
+        auto const *container = iterator ? iteratedContainer(iterator, signs_.changes()) : nullptr;
         auto const change = container ? signs_.changeOf(container, true) : signs_.changeOf(e);
         if (change == Signs::Change::other)
             return kept();
@@ -865,12 +865,6 @@ template <class SizeOf> class ValueSize {
             result = kept();
         initial_.insert_or_assign(variable, result);
         return result;
-    }
-
-    // `v` for `*it`, if `it` is an iterator of `v`, or null
-    Expr const *iteratedBy(Expr const *e) const {
-        auto const *iterator = isa<UnaryOperator, CXXOperatorCallExpr>(e) ? selectedFrom(e) : nullptr;
-        return iterator ? iteratedContainer(iterator, signs_.changes()) : nullptr;
     }
 
     // The size of `-e` as far as the code shows that it can be positive, up to a constant: at most `hi` for the

@@ -52,10 +52,17 @@
 // CHECK: ex::other_pointee O(count(f)*log(count(f)))
 // CHECK: ex::Cursor::other_pointee O(count(f)*log(count(f)))
 // CHECK: ex::end_of_other_copy O(count(f)*log(count(f)))
+// What a search looks for can be an iterator as well, and is not where it ends.
+// CHECK: ex::found_by_key O(count(f)*log(count(f)) + unknown(std::lower_bound)) incomplete
+// CHECK: ex::found_by_key_in_range O(count(f)*log(count(f)) + unknown(std::ranges::upper_bound)) incomplete
 //
 // A pointer that leaves is not the start of a part of anything either: here the loop runs n + off[i + 1] - off[i]
 // times, and not once for each element.
 // CHECK: ex::between_offsets O(n*iter@N) incomplete
+//
+// The number at `f` is -n, so this runs n + 10 times: what is written through `v` counts, also if `f` is not proven to
+// stay there.
+// CHECK: ex::from_kept_place O(f[...]) complete
 //
 // Gap: what follows a part of a text can be reached from it: this counts in all of `text`.
 // XFAIL: ex::after_token O(count(text))
@@ -78,6 +85,11 @@
 // CHECK: ex::take_turns O(count(v)*log(count(v))) complete
 // CHECK: ex::written_after O(count(a) + count(v)*log(count(v))) complete
 // CHECK: ex::found_in_range O(count(v)*log(count(v))) incomplete
+// CHECK: ex::not_used O(count(v)*log(count(v))) complete
+// CHECK: ex::stepped_for_each O(count(v)*log(count(v))) complete
+// CHECK: ex::advanced O(count(v)*log(count(v))) complete
+// The analysis does not look at all assignments again for each use: that takes minutes here.
+// CHECK: ex::many_steps O(count(v)) complete
 // CHECK: ex::moved_from O(count(v)*log(count(v))) complete
 // CHECK: ex::one_of_two O(count(v)*log(count(v))) complete
 // CHECK: ex::lookup O(log(count(m)) + count(m)) complete
@@ -433,6 +445,34 @@ void end_of_other_copy(Row &a, Row &b) {
     std::sort(f, b.end());
 }
 
+void found_by_key(Row &a, Row &b) {
+    auto f = a.begin();
+    f = std::lower_bound(b.begin(), b.end(), f, [](int x, It key) { return x < *key; });
+    std::sort(f, b.end());
+}
+struct ByValue {
+    bool operator()(It key, int x) const { return *key < x; }
+    bool operator()(int x, It key) const { return x < *key; }
+    bool operator()(int x, int y) const { return x < y; }
+    bool operator()(It x, It y) const { return *x < *y; }
+};
+void found_by_key_in_range(Row &a, Row &b) {
+    auto f = a.begin();
+    f = std::ranges::upper_bound(b, f, ByValue{});
+    std::sort(f, b.end());
+}
+
+int from_kept_place(Row &v, int n) {
+    static auto const f = v.begin();
+    v[0] = -n;
+    int const low = f[0];
+    int s = 0;
+    for (int i = low; i < 10; ++i) {
+        ++s;
+    }
+    return s;
+}
+
 int between_offsets(Row const &d, Row const &off, int n) {
     int s = 0;
     int const *f = d.data();
@@ -554,6 +594,33 @@ void found_in_range(Row &v) {
     f = std::ranges::find(f, v.end(), 2);
     std::sort(f, v.end());
 }
+
+void not_used(Row &v) {
+    auto f = v.begin();
+    (void)f;
+    std::sort(f, v.end());
+}
+void stepped_for_each(Row &v) {
+    auto f = v.begin();
+    // clang-format off
+    for ([[maybe_unused]] int x : v)
+        ++f;
+    // clang-format on
+    std::sort(f, v.end());
+}
+void advanced(Row &v) {
+    auto f = v.begin();
+    std::ranges::advance(f, 1);
+    std::sort(f, v.end());
+}
+
+#define TEN(code) code code code code code code code code code code
+int many_steps(Row &v) {
+    auto f = v.begin();
+    TEN(TEN(TEN(TEN(f = std::next(f); f = std::find(f, v.end(), 1);))))
+    return static_cast<int>(f - v.begin());
+}
+#undef TEN
 
 void moved_from(Row &v) {
     auto f = v.begin();
