@@ -53,10 +53,10 @@ export struct Name {
         std::size_t const length = text.size();
         return {std::move(text), variable, 0, length};
     }
-    bool isJustVariable() const { return variable && length == text.size(); }
+    [[nodiscard]] bool isJustVariable() const { return variable && length == text.size(); }
 
     // this name with `root` instead of its variable: `grid.nodes` with `model.grid` is `model.grid.nodes`
-    Name withRoot(Name const &root) const {
+    [[nodiscard]] Name withRoot(Name const &root) const {
         std::string prefix = text.substr(0, begin);
         std::string middle = root.text;
         std::string suffix = text.substr(begin + length);
@@ -164,35 +164,39 @@ export class Symbol {
         return {SizeKind::plain, {std::string(text)}};
     }
 
-    std::string const &text() const { return text_; } // as printed
-    SizeKind kind() const { return kind_; }
-    bool isLog() const { return isLog_; }
-    std::optional<LoopId> openOver() const { return openOver_; }
-    std::optional<VariableId> variable() const { return variable_; }
-    std::optional<PlaceId> place() const { return place_; }
-    Name name() const {
+    [[nodiscard]] std::string const &text() const { return text_; } // as printed
+    [[nodiscard]] SizeKind kind() const { return kind_; }
+    [[nodiscard]] bool isLog() const { return isLog_; }
+    [[nodiscard]] std::optional<LoopId> openOver() const { return openOver_; }
+    [[nodiscard]] std::optional<VariableId> variable() const { return variable_; }
+    [[nodiscard]] std::optional<PlaceId> place() const { return place_; }
+    [[nodiscard]] Name name() const {
         std::size_t const start = prefix(kind_, isLog_).size();
         return {text_.substr(start, text_.size() - start - suffixLength()), variable_, begin_, length_, place_};
     }
 
     // the same symbol, with something else changed
-    Symbol as(SizeKind kind, std::optional<LoopId> openOver) const { return {kind, name(), openOver, isLog_}; }
-    Symbol withName(Name name) const { return {kind_, std::move(name), openOver_, isLog_}; }
-    Symbol logarithm() const { return {kind_, name(), openOver_, true}; }
-    Symbol withoutLogarithm() const { return {kind_, name(), openOver_, false}; }
+    [[nodiscard]] Symbol as(SizeKind kind, std::optional<LoopId> openOver) const {
+        return {kind, name(), openOver, isLog_};
+    }
+    [[nodiscard]] Symbol withName(Name name) const { return {kind_, std::move(name), openOver_, isLog_}; }
+    [[nodiscard]] Symbol logarithm() const { return {kind_, name(), openOver_, true}; }
+    [[nodiscard]] Symbol withoutLogarithm() const { return {kind_, name(), openOver_, false}; }
     // without the variable and the loop, which mean nothing outside the analysis of one source file
-    Symbol anonymous() const {
+    [[nodiscard]] Symbol anonymous() const {
         Symbol result = parse(text_);
         result.place_ = place_;
         return result;
     }
-    Symbol withoutPlace() const {
+    [[nodiscard]] Symbol withoutPlace() const {
         Symbol result = *this;
         result.place_ = std::nullopt;
         return result;
     }
 
-    auto identity() const { return std::tie(kind_, isLog_, openOver_, variable_, begin_, length_, place_); }
+    [[nodiscard]] auto identity() const {
+        return std::tie(kind_, isLog_, openOver_, variable_, begin_, length_, place_);
+    }
     // by the printed text first, which is the order in which results are printed
     friend std::strong_ordering operator<=>(Symbol const &a, Symbol const &b) {
         if (auto order = a.text_ <=> b.text_; order != 0)
@@ -232,7 +236,7 @@ export class Symbol {
         }
         std::unreachable();
     }
-    std::size_t suffixLength() const {
+    [[nodiscard]] std::size_t suffixLength() const {
         return (isLog_ ? 1 : 0) + (kind_ == SizeKind::plain || kind_ == SizeKind::iterations ? 0 : 1);
     }
 };
@@ -275,7 +279,7 @@ export struct Poly {
     static constexpr std::size_t mostTerms = 256;
     static constexpr int highestDegree = 32;
 
-    int degree() const {
+    [[nodiscard]] int degree() const {
         int highest = 0;
         for (auto const &[monomial, c] : terms) {
             int total = 0;
@@ -288,7 +292,7 @@ export struct Poly {
 
     // Whether a product of `factors` factors like this one stays small enough to be worth writing out. If not, it is
     // better to give it a name.
-    bool isSmall(int factors = 1) const {
+    [[nodiscard]] bool isSmall(int factors = 1) const {
         double coefficient = 0;
         for (auto const &[monomial, c] : terms)
             coefficient += static_cast<double>(c);
@@ -296,13 +300,13 @@ export struct Poly {
                std::pow(coefficient, factors) <= 1e15 && static_cast<double>(degree()) * factors <= highestDegree;
     }
 
-    bool dependsOn(SizeKind kind) const {
+    [[nodiscard]] bool dependsOn(SizeKind kind) const {
         return std::ranges::any_of(terms, [&](auto const &term) {
             return std::ranges::any_of(term.first, [&](auto const &factor) { return factor.first.kind() == kind; });
         });
     }
     // without the constant term
-    Poly withoutConstant() const {
+    [[nodiscard]] Poly withoutConstant() const {
         Poly result = *this;
         result.terms.erase(Monomial{});
         return result;
@@ -316,7 +320,7 @@ export struct Poly {
     friend Poly operator+(Poly a, Poly const &b) { return a += b; }
     // Replace symbols by polynomials (simultaneously). `replacement` maps a symbol to an optional polynomial; symbols
     // without a replacement are kept.
-    template <class Replacement> Poly substitute(Replacement const &replacement) const {
+    template <class Replacement> [[nodiscard]] Poly substitute(Replacement const &replacement) const {
         std::map<Symbol, std::optional<Poly>> replacements; // most symbols occur in many terms
         Poly result;
         for (auto const &[m, c] : terms) {
@@ -338,17 +342,17 @@ export struct Poly {
         return result;
     }
     // without the identities of variables and loops: symbols are equal if they are printed the same, and have one place
-    Poly anonymous() const {
+    [[nodiscard]] Poly anonymous() const {
         return substitute([](Symbol const &s) -> std::optional<Poly> { return symbol(s.anonymous()); });
     }
     // as it is printed: two loops on lines with the same number are the same symbol
-    Poly withoutPlaces() const {
+    [[nodiscard]] Poly withoutPlaces() const {
         return substitute([](Symbol const &s) -> std::optional<Poly> { return symbol(s.withoutPlace()); });
     }
     // Replace the product `pattern` by `replacement` wherever it divides a term, as often as it divides it
     // (`(a*b)^2*c` with `a*b -> x` becomes `x^2*c`). A pattern of one symbol is plain substitution of that symbol.
     // The user writes the pattern as it is printed, so it stands for symbols at any place.
-    Poly rewrite(Monomial const &pattern, Poly const &replacement) const {
+    [[nodiscard]] Poly rewrite(Monomial const &pattern, Poly const &replacement) const {
         if (pattern.empty())
             return *this;
         Poly result;
@@ -389,7 +393,7 @@ export struct Poly {
             }
         return r;
     }
-    Poly power(int exponent) const {
+    [[nodiscard]] Poly power(int exponent) const {
         Poly result = constant(1);
         if (terms.size() > 1) { // squaring is slower for a sum: it multiplies long results with each other
             for (int k = 0; k < exponent; ++k)

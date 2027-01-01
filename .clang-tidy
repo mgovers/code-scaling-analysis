@@ -33,7 +33,6 @@
 #   readability-named-parameter: parameters of callbacks that are not used;
 #   bugprone-easily-swappable-parameters: `isWithin(inner, outer)`, where the names tell them apart;
 #   modernize-use-designated-initializers: `Range{SizeKind::count, e}`, which is clear without names;
-#   modernize-use-nodiscard: every function that returns a member, such as `text()`;
 #   performance-enum-size: nothing keeps enough of these to matter;
 #   readability-avoid-nested-conditional-operator: a chain that reads as a table
 
@@ -62,7 +61,6 @@ Checks: >
   -misc-no-recursion,
   modernize-*,
   -modernize-use-designated-initializers,
-  -modernize-use-nodiscard,
   -modernize-use-trailing-return-type,
   performance-*,
   -performance-enum-size,

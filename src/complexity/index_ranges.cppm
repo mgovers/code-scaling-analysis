@@ -207,7 +207,7 @@ class Construction {
     Construction(CXXConstructorDecl const *constructor, std::vector<Expr const *> arguments)
         : constructor_(constructor), arguments_(std::move(arguments)), ctx_(constructor->getASTContext()) {}
 
-    std::optional<Ends> ends(int depth = 0) const;
+    [[nodiscard]] std::optional<Ends> ends(int depth = 0) const;
 
     // what `member` starts with, or null if that is not known
     Expr const *valueOf(FieldDecl const *member) const {
@@ -222,7 +222,7 @@ class Construction {
     ASTContext const &ctx_;
 
     // the initializer for which `isWanted` holds, if the constructor does nothing else
-    Expr const *initializer(auto const &isWanted) const {
+    [[nodiscard]] Expr const *initializer(auto const &isWanted) const {
         FunctionDecl const *def = nullptr;
         if (!constructor_->hasBody(def) || def->isDependentContext())
             return nullptr;

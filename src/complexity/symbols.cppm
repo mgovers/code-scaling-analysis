@@ -430,14 +430,14 @@ export class Symbols {
         return it->second;
     }
     // `<file>:<line>:<column>`, which is another text for every place
-    std::string const &placeName(PlaceId id) const { return placeNames_[static_cast<std::size_t>(id)]; }
+    [[nodiscard]] std::string const &placeName(PlaceId id) const { return placeNames_[static_cast<std::size_t>(id)]; }
 
     // `variable` is an element of `range`, which is how it is known outside of its scope (`groups[...]`)
     void setElementOf(ValueDecl const *variable, Name range) {
         range.text += "[...]";
         elements_.insert_or_assign(id(variable), std::move(range));
     }
-    Name const *elementName(VariableId variable) const {
+    [[nodiscard]] Name const *elementName(VariableId variable) const {
         auto const it = elements_.find(variable);
         return it == elements_.end() ? nullptr : &it->second;
     }
@@ -451,9 +451,9 @@ export class Symbols {
             variables_.push_back(variable);
         return it->second;
     }
-    VariableId inThisCall(VariableId id) const { return ids_.at(declaration(id)); }
+    [[nodiscard]] VariableId inThisCall(VariableId id) const { return ids_.at(declaration(id)); }
 
-    ValueDecl const *declaration(VariableId id) const { return variables_[static_cast<std::size_t>(id)]; }
+    [[nodiscard]] ValueDecl const *declaration(VariableId id) const { return variables_[static_cast<std::size_t>(id)]; }
 
     // `name` as it should read inside `reader`. A variable of another function gets the name of that function in
     // front, so that it cannot be mistaken for one of the reader's own; one of the reader or of a function around it

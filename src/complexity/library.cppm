@@ -567,7 +567,7 @@ export class Library {
 
     // Whether handling one element is constant: `areCompared` if the elements are also compared or computed with, and
     // not only copied.
-    bool isCheapElement(QualType type, bool areCompared) const {
+    [[nodiscard]] bool isCheapElement(QualType type, bool areCompared) const {
         return !type.isNull() && !type->isDependentType() &&
                (isPlain(type) || (!areCompared && type.isTriviallyCopyableType(ctx_)));
     }
@@ -582,7 +582,7 @@ export class Library {
     // How many containers are inside each other in `type`, if it is proven that copying one takes one step per element
     // at each level: 1 for a vector of numbers, 2 for a vector of strings. Otherwise 0. All code that runs has to be
     // from the library, and copying what is at the lowest level has to be constant.
-    int copiedLevels(QualType type) const {
+    [[nodiscard]] int copiedLevels(QualType type) const {
         auto const *record = standardClass(type);
         if (!isOneOf(record, copiedByElement) || !isFromLibrary(type))
             return 0;
@@ -604,7 +604,7 @@ export class Library {
 
     // whether `type` and all types that it is made with are numbers, pointers or classes of the library, and none is a
     // class or a specialization of the user
-    bool isFromLibrary(QualType type) const {
+    [[nodiscard]] bool isFromLibrary(QualType type) const {
         type = withoutReference(type);
         auto const *record = standardClass(type);
         return type->isScalarType() ||

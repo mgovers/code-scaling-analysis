@@ -57,7 +57,7 @@ export class CostEvaluator {
     // function.
     virtual bool isConstant(std::function<Poly()> const &evaluate) = 0;
     // the function whose body is being analyzed
-    virtual FunctionDecl const *currentFunction() const = 0;
+    [[nodiscard]] virtual FunctionDecl const *currentFunction() const = 0;
     // The cost of the current function leaves out something that is not constant, as far as is known: the function
     // `what` of a library, or a description in parentheses.
     virtual void leaveOut(std::string what) = 0;
@@ -865,7 +865,7 @@ export class CallAnalyzer {
         return isMoved ? Poly{} : copiedSize(args.front(), element, 1);
     }
 
-    bool isDestroyedInOneStep(QualType type) const {
+    [[nodiscard]] bool isDestroyedInOneStep(QualType type) const {
         auto const *record = type->getAsCXXRecordDecl();
         auto const *destructor = record && record->hasDefinition() ? record->getDestructor() : nullptr;
         return destructor && library_.isConstant(destructor);
@@ -1114,7 +1114,8 @@ export class CallAnalyzer {
 
     // Whether the functions `called` can take a value of one of the types `given` without converting it, which can cost
     // anything. Each vector is what one argument can call: one of them is enough, because that is the better match.
-    bool takesAsIs(std::vector<FunctionDecl const *> const &called, std::vector<QualType> const &given) const {
+    [[nodiscard]] bool takesAsIs(std::vector<FunctionDecl const *> const &called,
+                                 std::vector<QualType> const &given) const {
         auto isGiven = [&](ParmVarDecl const *parameter) {
             QualType const type = parameter->getType().getNonReferenceType().getCanonicalType();
             auto const *record = type->getAsCXXRecordDecl();

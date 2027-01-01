@@ -84,7 +84,7 @@ export struct Result {
 
     // Whether the function can cost more than `cost` says: if something in it stands for what is not known, or is left
     // out. A recursion only counts one level.
-    bool isIncomplete() const {
+    [[nodiscard]] bool isIncomplete() const {
         return recursive || !notCounted.empty() || !placeholders(cost).empty() || cost.dependsOn(SizeKind::depth);
     }
 };
@@ -103,7 +103,7 @@ class OverriderCollector : public RecursiveASTVisitor<OverriderCollector> {
   public:
     Overriders overriders;
 
-    bool shouldVisitTemplateInstantiations() const { return true; }
+    [[nodiscard]] bool shouldVisitTemplateInstantiations() const { return true; }
 
     bool VisitCXXRecordDecl(CXXRecordDecl *record) {
         if (record->isThisDeclarationADefinition())
@@ -131,7 +131,7 @@ class OverriderCollector : public RecursiveASTVisitor<OverriderCollector> {
 // directory, so that two copies of the code have the same names.
 class WithoutDirectories final : public PrintingCallbacks {
   public:
-    std::string remapPath(StringRef path) const override { return llvm::sys::path::filename(path).str(); }
+    [[nodiscard]] std::string remapPath(StringRef path) const override { return llvm::sys::path::filename(path).str(); }
 };
 
 // Whether errors can have left out code. Not for a warning that `-Werror` makes an error: that leaves nothing out. But
@@ -197,7 +197,7 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
   public:
     Visitor(ASTContext &ctx, CostAnalyzer &an, Options const &opts, std::vector<Result> &results)
         : ctx_(ctx), an_(an), opts_(opts), results_(results) {}
-    bool shouldVisitTemplateInstantiations() const { return true; }
+    [[nodiscard]] bool shouldVisitTemplateInstantiations() const { return true; }
 
     bool VisitFunctionDecl(FunctionDecl *fd) {
         auto const &sm = ctx_.getSourceManager();
@@ -344,10 +344,12 @@ class UsableCommands : public tooling::CompilationDatabase {
         for (auto &command : commands_)
             removeGuess(all, command);
     }
-    std::vector<tooling::CompileCommand> getCompileCommands(StringRef) const override { return commands_; }
+    [[nodiscard]] std::vector<tooling::CompileCommand> getCompileCommands(StringRef) const override {
+        return commands_;
+    }
 
-    std::size_t size() const { return commands_.size(); }
-    bool complete() const { return complete_; } // there are commands, and none was left out
+    [[nodiscard]] std::size_t size() const { return commands_.size(); }
+    [[nodiscard]] bool complete() const { return complete_; } // there are commands, and none was left out
 
   private:
     // the command of a file that is not in the database comes from a similar file

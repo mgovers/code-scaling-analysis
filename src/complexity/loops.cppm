@@ -304,7 +304,7 @@ export class LoopNest {
             partitionOf_.insert(size.partitionOf);
             return std::move(size.value);
         }
-        std::optional<LoopId> partitionOf() const {
+        [[nodiscard]] std::optional<LoopId> partitionOf() const {
             return partitionOf_.size() == 1 ? *partitionOf_.begin() : std::nullopt;
         }
 

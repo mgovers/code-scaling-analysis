@@ -131,7 +131,7 @@ export class Signs {
     // what does not belong to one function: global variables and the current object.
     FunctionDecl const *setFunction(FunctionDecl const *function) { return std::exchange(function_, function); }
 
-    FunctionDecl const *function() const { return function_; }
+    [[nodiscard]] FunctionDecl const *function() const { return function_; }
 
     // How the function changes `e` (or its elements), which is a variable, a member of the current object, or selected
     // from one of those. Anything else can be anything.

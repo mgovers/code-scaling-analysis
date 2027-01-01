@@ -171,7 +171,7 @@ export class Walk {
     void startsOnce(Stmt const *body) { inner_ = body; }
 
     // The same for `range`. The size that a class gives does not have to be that of what its iterators go through.
-    Part partOf(Range const &range) const {
+    [[nodiscard]] Part partOf(Range const &range) const {
         auto const *callee = range.size ? dyn_cast_or_null<CXXMethodDecl>(range.size->getDirectCallee()) : nullptr;
         bool const isOwn = callee && !isOfLibrary(callee->getParent());
         if (isOwn && (returned(callee) || endsOf(range.what)))
@@ -515,7 +515,7 @@ export class Walk {
     }
 
     // whether nothing in the loops, as far as their code shows, changes what is stored at `place`
-    bool isKept(Place const &place) const {
+    [[nodiscard]] bool isKept(Place const &place) const {
         if (caller_)
             return caller_->isKept(place);
         auto const *function = owner(variable_);

@@ -51,7 +51,7 @@ export struct LoopParts {
     Expr const *inc = nullptr;
     Stmt const *body = nullptr;
 
-    std::vector<Stmt const *> repeated() const { return {cond, inc, body}; }
+    [[nodiscard]] std::vector<Stmt const *> repeated() const { return {cond, inc, body}; }
 };
 
 namespace {
@@ -157,9 +157,9 @@ class Moves {
     }
 
     // whether nothing else can happen to the variable
-    bool isKnown() const { return isKnown_; }
-    std::vector<Step> const &steps() const { return steps_; }
-    std::vector<Expr const *> const &assigned() const { return assigned_; }
+    [[nodiscard]] bool isKnown() const { return isKnown_; }
+    [[nodiscard]] std::vector<Step> const &steps() const { return steps_; }
+    [[nodiscard]] std::vector<Expr const *> const &assigned() const { return assigned_; }
 
   private:
     VarDecl const *variable_;
@@ -356,7 +356,7 @@ class MayGrow {
         }
     }
 
-    bool in(std::vector<Stmt const *> const &parts) const {
+    [[nodiscard]] bool in(std::vector<Stmt const *> const &parts) const {
         return std::ranges::any_of(parts, [&](Stmt const *part) { return in(part); });
     }
 
@@ -423,7 +423,7 @@ class Progress {
     }
 
     // whether every iteration of a loop that goes on passes a step
-    bool isMade(LoopParts const &loop) const {
+    [[nodiscard]] bool isMade(LoopParts const &loop) const {
         if (isPassed(loop.cond, true) || isPassed(loop.inc))
             return true;
         Way const way = through(loop.body);
