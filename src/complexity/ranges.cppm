@@ -308,6 +308,13 @@ bool isInteger(Expr const *e) {
 
 } // namespace
 
+// The body of the function that `variable` is local to, or null
+Stmt const *bodyAround(ValueDecl const *variable) {
+    auto const *function = owner(variable);
+    FunctionDecl const *def = nullptr;
+    return function && function->hasBody(def) ? def->getBody() : nullptr;
+}
+
 // `v` in `v.begin()`, `v.end()`, `std::begin(v)` or `v.data()`, or null
 Expr const *containerOfPlace(Expr const *e) {
     auto const *container =
@@ -315,25 +322,30 @@ Expr const *containerOfPlace(Expr const *e) {
     return container ? withoutCopies(container) : nullptr;
 }
 
-// `it` in `it + n` and `it - n`, or null. Inside a template the type of an offset may not be known: what is left has to
-// turn out to be an iterator.
-Expr const *iteratorIn(Expr const *e) {
-    return offsetFrom(e, [](Expr const *n) { return n->isTypeDependent() || isInteger(n); });
+// What `e` is some elements away from: `it` for `it + n`, or for itself. Inside a template the type of an offset may
+// not be known: what is left has to turn out to be an iterator.
+Expr const *withoutOffsets(Expr const *e) {
+    e = withoutCopies(e);
+    while (auto const *base = offsetFrom(e, [](Expr const *n) { return n->isTypeDependent() || isInteger(n); }))
+        e = withoutCopies(base);
+    return e;
 }
 
-// The container that `e` is an iterator of if no local variable has changed since it was initialized, or null: look
-// through local iterator variables, offsets and begin()/end()/data() (`first = v.begin() + 2`).
+// the variable that `e` is, if that can be an iterator or pointer and is not a parameter, or null
+VarDecl const *iteratorVariable(Expr const *e) {
+    auto const *ref = dyn_cast<DeclRefExpr>(e);
+    auto const *variable = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+    return variable && !isa<ParmVarDecl>(variable) && !isContainer(variable->getType()) ? variable : nullptr;
+}
+
+// The container that `e` is an iterator of if no variable has changed since it was initialized, or null: look through
+// iterator variables, offsets and begin()/end()/data() (`first = v.begin() + 2`).
 Expr const *firstContainer(Expr const *e, int depth = 0) {
-    if (depth > 8)
-        return nullptr;
-    e = withoutCopies(e);
-    if (auto const *base = iteratorIn(e))
-        return firstContainer(base, depth + 1);
+    e = withoutOffsets(e);
     if (auto const *container = containerOfPlace(e))
         return container;
-    auto const *ref = dyn_cast<DeclRefExpr>(e);
-    auto const *var = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
-    auto const *init = var && !isa<ParmVarDecl>(var) && !isContainer(var->getType()) ? initialValue(var) : nullptr;
+    auto const *variable = iteratorVariable(e);
+    auto const *init = variable && depth < 8 ? initialValue(variable) : nullptr;
     return init ? firstContainer(init, depth + 1) : nullptr;
 }
 
@@ -344,21 +356,16 @@ class Origin {
     Origin(Expr const *container, Changes &changes) : container_(container), changes_(changes) {}
 
     bool isOf(Expr const *e) {
-        e = withoutCopies(e);
-        if (auto const *base = iteratorIn(e))
-            return isOf(base);
+        e = withoutOffsets(e);
         if (auto const *container = containerOfPlace(e))
             return isSame(container, container_);
         if (auto const *conditional = dyn_cast<ConditionalOperator>(e))
             return isOf(conditional->getTrueExpr()) && isOf(conditional->getFalseExpr());
         if (auto const *call = dyn_cast<CallExpr>(e))
             return isResultOf(call);
-        auto const *ref = dyn_cast<DeclRefExpr>(e);
-        auto const *variable = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
-        if (!variable || isa<ParmVarDecl>(variable) || isContainer(variable->getType()))
-            return false;
         // one that was seen before only gets what the others have, which is looked at already
-        return !seen_.insert(variable).second || staysInside(variable);
+        auto const *variable = iteratorVariable(e);
+        return variable && (!seen_.insert(variable).second || staysInside(variable));
     }
 
   private:
@@ -375,9 +382,8 @@ class Origin {
             return false;
         if (!variable->hasLocalStorage()) // a `static` one in a function can be from an earlier call
             return !function && variable->getType().getNonReferenceType().isConstQualified();
-        FunctionDecl const *def = nullptr;
-        return function && function->hasBody(def) &&
-               !changes_.mayLeave(variable, def->getBody(), [this](Expr const *value) { return isOf(value); });
+        auto const *body = bodyAround(variable);
+        return body && !changes_.mayLeave(variable, body, [this](Expr const *value) { return isOf(value); });
     }
 
     // whether `call` is to a function of the standard library that gives a place in the container
@@ -441,34 +447,22 @@ class Origin {
         }
         auto const *ref = dyn_cast<DeclRefExpr>(a);
         auto const *other = dyn_cast<DeclRefExpr>(b);
-        return ref && other && ref->getDecl() == other->getDecl() &&
-               (!a->getType()->isPointerType() || isFixed(ref->getDecl()));
-    }
-
-    // whether a local pointer always leads to the same object
-    bool isFixed(ValueDecl const *pointer) const {
-        auto const *function = owner(pointer);
-        FunctionDecl const *def = nullptr;
-        return function && function->hasBody(def) &&
-               !changes_.mayChange(Place{.variable = pointer}, def->getBody(), def->getBody());
+        if (!ref || !other || ref->getDecl() != other->getDecl())
+            return false;
+        auto const *body = bodyAround(ref->getDecl());
+        return !a->getType()->isPointerType() ||
+               (body && !changes_.mayChange(Place{.variable = ref->getDecl()}, body, body));
     }
 };
 
 // The container that `e` is proven to be an iterator of, or null.
 export Expr const *iteratedContainer(Expr const *e, Changes &changes) {
     auto const *container = firstContainer(e);
-    if (!container)
-        return nullptr;
-    e = withoutCopies(e);
-    while (auto const *base = iteratorIn(e))
-        e = withoutCopies(base);
-    auto const *ref = dyn_cast<DeclRefExpr>(e);
-    if (!ref)
+    e = withoutOffsets(e);
+    auto const *variable = iteratorVariable(e);
+    if (!container || !variable)
         return container;
-    auto const [known, isNew] = changes.areInside.try_emplace(cast<VarDecl>(ref->getDecl()), false);
-    if (isNew)
-        known->second = Origin{container, changes}.isOf(ref);
-    return known->second ? container : nullptr;
+    return changes.isInside(variable, [&] { return Origin{container, changes}.isOf(e); }) ? container : nullptr;
 }
 
 // Whether `e` was an iterator of a container at first, but can be one of another now: nothing is known about where it
@@ -1136,12 +1130,10 @@ bool keepsTemporary(VarDecl const *variable, Stmt const *init) {
 // more names, but must not replace others. For iterators, see iteratedContainer.
 // If `isOnlyCount`, only the number of elements of the variable itself has to be the same, not sizes in its elements.
 export Expr const *fixedValue(VarDecl const *variable, Changes &changes, bool isOnlyCount = false) {
-    auto const *function = owner(variable);
     auto const *init = initialValue(variable);
-    FunctionDecl const *def = nullptr;
-    if (isa<ParmVarDecl>(variable) || variable->isCXXForRangeDecl() || !init || !function || !function->hasBody(def))
+    auto const *body = bodyAround(variable);
+    if (isa<ParmVarDecl>(variable) || variable->isCXXForRangeDecl() || !init || !body)
         return nullptr;
-    Stmt const *body = def->getBody();
     QualType const type = variable->getType().getNonReferenceType();
     auto const staysAsMade = [&] {
         if (type.isConstQualified()) {

@@ -88,23 +88,6 @@ bool mentions(Stmt const *s, ValueDecl const *variable) {
     return s && std::ranges::any_of(s->children(), [&](Stmt const *child) { return mentions(child, variable); });
 }
 
-// an operator, whether it is built in or not
-struct Operation {
-    OverloadedOperatorKind kind;
-    Expr const *lhs;
-    Expr const *rhs; // or null
-};
-std::optional<Operation> operation(Stmt const *s) {
-    if (auto const *unary = dyn_cast<UnaryOperator>(s))
-        return Operation{UnaryOperator::getOverloadedOperator(unary->getOpcode()), unary->getSubExpr(), nullptr};
-    if (auto const *binary = dyn_cast<BinaryOperator>(s))
-        return Operation{BinaryOperator::getOverloadedOperator(binary->getOpcode()), binary->getLHS(),
-                         binary->getRHS()};
-    if (auto const *call = dyn_cast<CXXOperatorCallExpr>(s);
-        call && call->getNumArgs() > 0 && call->getOperator() != OO_Call)
-        return Operation{call->getOperator(), call->getArg(0), call->getNumArgs() > 1 ? call->getArg(1) : nullptr};
-    return std::nullopt;
-}
 bool isIncrement(Operation const &op) { return op.kind == OO_PlusPlus; }
 bool isAssignment(Operation const &op) {
     return op.rhs && (op.kind == OO_Equal || CXXOperatorCallExpr::isAssignmentOp(op.kind));

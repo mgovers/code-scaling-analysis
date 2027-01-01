@@ -60,6 +60,24 @@ export bool isContainer(QualType type) {
     return hasBegin(record) || !record->forallBases([&](CXXRecordDecl const *base) { return !hasBegin(base); });
 }
 
+// an operator, whether it is built in or not
+export struct Operation {
+    OverloadedOperatorKind kind;
+    Expr const *lhs;
+    Expr const *rhs; // or null
+};
+export std::optional<Operation> operation(Stmt const *s) {
+    if (auto const *unary = dyn_cast<UnaryOperator>(s))
+        return Operation{UnaryOperator::getOverloadedOperator(unary->getOpcode()), unary->getSubExpr(), nullptr};
+    if (auto const *binary = dyn_cast<BinaryOperator>(s))
+        return Operation{BinaryOperator::getOverloadedOperator(binary->getOpcode()), binary->getLHS(),
+                         binary->getRHS()};
+    if (auto const *call = dyn_cast<CXXOperatorCallExpr>(s);
+        call && call->getNumArgs() > 0 && call->getOperator() != OO_Call)
+        return Operation{call->getOperator(), call->getArg(0), call->getNumArgs() > 1 ? call->getArg(1) : nullptr};
+    return std::nullopt;
+}
+
 // `x` in `std::move(x)`, `std::forward<T>(x)` and `std::as_const(x)`, which are `x` itself, or null
 export Expr const *movedFrom(Expr const *e) {
     auto const *call = dyn_cast<CallExpr>(e);
@@ -125,6 +143,16 @@ namespace {
 
 bool isOneOf(NamedDecl const *decl, std::initializer_list<std::string_view> names) {
     return decl->getIdentifier() && std::ranges::contains(names, std::string_view{decl->getName()});
+}
+
+// The type of the element that `method`, of a standard container, makes from its arguments (`v.emplace_back(x)`), or
+// null
+QualType emplacedElement(CXXMethodDecl const *method) {
+    auto const *container = method ? dyn_cast<ClassTemplateSpecializationDecl>(method->getParent()) : nullptr;
+    return container && container->isInStdNamespace() && isOneOf(container, {"vector", "deque", "list"}) &&
+                   isOneOf(method, {"emplace", "emplace_back", "emplace_front"})
+               ? container->getTemplateArgs()[0].getAsType()
+               : QualType{};
 }
 
 } // namespace
@@ -291,8 +319,13 @@ export class Changes {
     // `body`, that of its function, does. `leadsBack`: whether a value that is assigned to it is proven to lead there.
     bool mayLeave(VarDecl const *variable, Stmt const *body, llvm::function_ref<bool(Expr const *)> leadsBack);
 
-    // what csa.ranges found out about local iterators: whether each is proven to stay in the container it starts in
-    std::map<VarDecl const *, bool> areInside = {};
+    // Whether `variable` is proven to stay in the container that it starts in. `prove` finds that out the first time.
+    bool isInside(VarDecl const *variable, llvm::function_ref<bool()> prove) {
+        auto const [known, isNew] = inside_.try_emplace(variable, false);
+        if (isNew)
+            known->second = prove();
+        return known->second;
+    }
 
     // whether `variable` is declared in `body`
     bool declares(Stmt const *body, ValueDecl const *variable) { return codeOf(body).declared.contains(variable); }
@@ -302,6 +335,7 @@ export class Changes {
 
   private:
     std::map<Stmt const *, Code> codes_;
+    std::map<VarDecl const *, bool> inside_;
     std::map<std::tuple<Stmt const *, Stmt const *, Stmt const *, Place>, bool> found_;
 
     Code const &codeOf(Stmt const *s) { return codes_.try_emplace(s, s).first->second; }
@@ -770,14 +804,10 @@ class Uses {
     // Whether the arguments of a member function of a standard container are only copied into a new element. That is so
     // for numbers and for the arguments of a thread; the constructor of another type can do anything with them.
     static bool copiesIntoElement(CXXMethodDecl const *method) {
-        auto const *container = method ? dyn_cast<ClassTemplateSpecializationDecl>(method->getParent()) : nullptr;
-        if (!container || !container->isInStdNamespace() || !isOneOf(container, {"vector", "deque", "list"}) ||
-            !isOneOf(method, {"emplace", "emplace_back", "emplace_front"}))
-            return false;
-        QualType const element = container->getTemplateArgs().get(0).getAsType();
-        auto const *record = element->getAsCXXRecordDecl();
-        return element->isArithmeticType() ||
-               (record && record->isInStdNamespace() && isOneOf(record, {"thread", "jthread"}));
+        QualType const element = emplacedElement(method);
+        auto const *record = element.isNull() ? nullptr : element->getAsCXXRecordDecl();
+        return !element.isNull() && (element->isArithmeticType() ||
+                                     (record && record->isInStdNamespace() && isOneOf(record, {"thread", "jthread"})));
     }
 
     // whether a member function of a standard class gives access to elements, and does nothing else
@@ -833,21 +863,18 @@ bool holdsCopies(QualType type, QualType iterator) {
 
 // whether `call` only copies its arguments, which are iterators of type `iterator`, or moves them in their container
 bool keepsInside(CallExpr const *call, QualType iterator) {
+    if (auto const *op = dyn_cast<CXXOperatorCallExpr>(call)) { // `std::ranges::advance` is an object
+        auto const *ref = dyn_cast<DeclRefExpr>(op->getArg(0)->IgnoreParenImpCasts());
+        auto const *space = ref ? dyn_cast<NamespaceDecl>(ref->getDecl()->getDeclContext()) : nullptr;
+        return op->getOperator() == OO_Call && space && space->isInStdNamespace() && isOneOf(space, {"ranges"}) &&
+               isOneOf(ref->getDecl(), {"advance"});
+    }
     auto const *callee = call->getDirectCallee();
     if (auto const *method = dyn_cast_or_null<CXXMethodDecl>(callee)) {
-        auto const *container = dyn_cast<ClassTemplateSpecializationDecl>(method->getParent());
-        return container && container->isInStdNamespace() && isOneOf(container, {"vector", "deque", "list"}) &&
-               isOneOf(method, {"emplace", "emplace_back", "emplace_front"}) &&
-               holdsCopies(container->getTemplateArgs()[0].getAsType(), iterator);
+        QualType const element = emplacedElement(method);
+        return !element.isNull() && holdsCopies(element, iterator);
     }
     return callee && callee->isInStdNamespace() && isOneOf(callee, {"advance", "make_pair", "make_tuple"});
-}
-
-// whether `e` is `std::ranges::advance`, which is an object
-bool isRangesAdvance(Expr const *e) {
-    auto const *ref = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts());
-    auto const *space = ref ? dyn_cast<NamespaceDecl>(ref->getDecl()->getDeclContext()) : nullptr;
-    return space && space->isInStdNamespace() && isOneOf(space, {"ranges"}) && isOneOf(ref->getDecl(), {"advance"});
 }
 
 // See Changes::mayLeave. This lists what is safe: as long as an expression is the iterator itself, and not a copy or a
@@ -858,39 +885,33 @@ bool staysInside(Code::Use const &use, llvm::function_ref<bool(Expr const *)> le
     for (auto const *parent : use.parents | std::views::reverse) {
         if (!e->isGLValue() || e->getType().isConstQualified())
             return true;
-        auto const *outer = dyn_cast<Expr>(parent);
         if (auto const *loop = dyn_cast<CXXForRangeStmt>(parent))
             return loop->getRangeInit() != e;
+        auto const *outer = dyn_cast<Expr>(parent);
         if (!outer) // the value is not used
             return isa<CompoundStmt, IfStmt, ForStmt, WhileStmt, DoStmt, SwitchCase, LabelStmt>(parent);
-        if (auto const *op = dyn_cast<CXXOperatorCallExpr>(outer)) {
-            auto const kind = op->getOperator();
-            if (op->isComparisonOp() || llvm::is_contained({OO_Star, OO_Arrow, OO_Subscript}, kind))
+        if (auto const *cast = dyn_cast<CastExpr>(outer); cast && cast->getCastKind() == CK_ToVoid)
+            return true;
+        auto const *binary = dyn_cast<BinaryOperator>(outer);
+        if (binary && binary->isCommaOp()) {
+            if (binary->getLHS() == e)
                 return true;
-            if (kind == OO_Call)
-                return isRangesAdvance(op->getArg(0));
-            if (kind == OO_Equal && op->getArg(0) != e) // `g = std::move(it)`, which copies it
-                return ASTContext::hasSameUnqualifiedType(op->getArg(0)->getType(), type);
-            bool const isStep = llvm::is_contained({OO_PlusPlus, OO_MinusMinus, OO_PlusEqual, OO_MinusEqual}, kind);
-            if (op->getArg(0) != e || !(isStep || (kind == OO_Equal && leadsBack(op->getArg(1)))))
-                return false;
-        } else if (auto const *binary = dyn_cast<BinaryOperator>(outer)) {
-            if (binary->getOpcode() == BO_Comma && binary->getLHS() == e)
+        } else if (binary && (!binary->isAssignmentOp() || binary->getRHS() == e)) {
+            return true; // taken to only read `e`, also where a template does not show that yet
+        } else if (auto const op = operation(outer)) {
+            if (CXXOperatorCallExpr::isComparisonOp(op->kind) ||
+                llvm::is_contained({OO_Star, OO_Arrow, OO_Subscript}, op->kind))
                 return true;
-            if (binary->isAssignmentOp() && !binary->isCompoundAssignmentOp() && !leadsBack(binary->getRHS()))
-                return false;
-        } else if (auto const *unary = dyn_cast<UnaryOperator>(outer)) {
-            if (!unary->isIncrementDecrementOp())
+            if (op->kind == OO_Equal && op->lhs != e) // `g = std::move(it)`, which copies it
+                return ASTContext::hasSameUnqualifiedType(op->lhs->getType(), type);
+            bool const isStep = llvm::is_contained({OO_PlusPlus, OO_MinusMinus, OO_PlusEqual, OO_MinusEqual}, op->kind);
+            if (op->lhs != e || !(isStep || (op->kind == OO_Equal && leadsBack(op->rhs))))
                 return false;
         } else if (auto const *call = dyn_cast<CallExpr>(outer)) {
-            if (keepsInside(call, type))
-                return true;
             if (movedFrom(call) != e)
-                return false;
+                return keepsInside(call, type);
         } else if (isa<CXXConstructExpr>(outer)) {
             return holdsCopies(outer->getType(), type);
-        } else if (auto const *cast = dyn_cast<CastExpr>(outer); cast && cast->getCastKind() == CK_ToVoid) {
-            return true;
         } else if (!isa<ParenExpr, ImplicitCastExpr, FullExpr, ConditionalOperator>(outer)) {
             return false;
         }
