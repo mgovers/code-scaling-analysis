@@ -573,7 +573,7 @@ export class CallAnalyzer {
     CostEvaluator &evaluator_;
     Library library_;
     LibraryCode libraryCode_;
-    std::map<VarDecl const *, Expr const *> fixedValues_;                  // see csa::fixedValue
+    std::map<std::pair<VarDecl const *, bool>, Expr const *> fixedValues_; // see csa::fixedValue
     std::map<QualType, std::set<FunctionDecl const *>, TypeOrder> makers_; // see makersIn
     std::map<Symbol, bool> changes_;                                       // see isChanged
     // functions that were given to a view and are counted where that is walked, by the function that this is in: the
@@ -1635,11 +1635,14 @@ export class CallAnalyzer {
         if (auto const *element = symbols_.elementName(*size.variable()); element && !isChanged(size, variable))
             return Poly::symbol(size.withName(size.name().withRoot(*element)));
         auto const *var = dyn_cast<VarDecl>(variable);
-        if (!var)
+        // A caller sees a pointer that is not constant by its own name. To look through it would make results lower:
+        // that is for a change of its own.
+        if (!var || (var->getType()->isPointerType() && !var->getType().isConstQualified()))
             return std::nullopt;
-        auto [it, isNew] = fixedValues_.try_emplace(var, nullptr);
+        bool const isOnlyCount = size.kind() == SizeKind::count && size.name().isJustVariable();
+        auto [it, isNew] = fixedValues_.try_emplace({var, isOnlyCount}, nullptr);
         if (isNew)
-            it->second = fixedValue(var, callee->getBody(), symbols_);
+            it->second = fixedValue(var, loops_.changes(), isOnlyCount);
         Expr const *value = it->second;
         if (!value)
             return std::nullopt;

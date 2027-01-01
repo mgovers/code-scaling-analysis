@@ -8,39 +8,55 @@
 //
 // A reference to a temporary object is the only name of it. Here it is changed: to a + b in the caller, and to
 // `p[i] + n` in the loop.
-// XFAIL: ex::call_written O(written::e)
+// CHECK: ex::call_written O(written::e)
+//
+// Gap: what `pick` gives has no name that stays right in the loop. The result says that it does not know it.
 // XFAIL: ex::written_in_loop O(n*pick(...))
+// CHECK: ex::written_in_loop O(iter@N*n) incomplete
 //
 // A lambda that captures a reference by value has an object of its own, with n elements more than d.
-// XFAIL: ex::call_captured O(count(captured::x))
+// CHECK: ex::call_captured O(count(captured::x))
 //
 // A constant copy can still change: in a `mutable` member, also of a member, a base or an element, or if it has a copy
 // of its own of what a pointer leads to. Each x has n elements more than what it is a copy of.
-// XFAIL: ex::call_grown O(count(grown::x))
-// XFAIL: ex::call_grown_member O(count(grown_member::x.inner))
-// XFAIL: ex::call_grown_base O(count(grown_base::x))
-// XFAIL: ex::call_grown_element O(count(grown_element::x[...]))
-// XFAIL: ex::call_deep O(count(deep::x))
-// XFAIL: ex::grown_in_loop O(count(r)*count(same(...)))
+// CHECK: ex::call_grown O(count(grown::x))
+// CHECK: ex::call_grown_member O(count(grown_member::x.inner))
+// CHECK: ex::call_grown_base O(count(grown_base::x))
+// CHECK: ex::call_grown_element O(count(grown_element::x[...]))
+// CHECK: ex::call_grown_elements O(count(z) + total(grown_elements::x))
+// CHECK: ex::call_deep O(count(deep::x))
+// CHECK: ex::grown_in_loop O(count(r)*count(same(...)))
+//
+// A copy constructor of its own can do anything: this copy of a reader starts at the first element again, and one of a
+// `Padded` has n + extra. Gap: if it does copy what it gets, z.n is right too, but that is not looked at.
+// CHECK: ex::call_rewind O(count(rewind::x))
+// CHECK: ex::call_padded O(padded::x.inner.n)
+// XFAIL: ex::call_own_copy O(z.n)
 //
 // A copy of an object of a derived class is not one: z can be a `Single`, of which count(z) is 1, but x has n elements.
-// XFAIL: ex::call_shape O(count(shape::x))
+// CHECK: ex::call_shape O(count(shape::x))
 //
 // A `static` variable keeps the value of the first call, which is `big`, or the first row.
-// XFAIL: ex::call_first O(big + first::m*small)
-// XFAIL: ex::first_row O(count(same(...))*n)
+// CHECK: ex::call_first O(big + first::m*small)
+// CHECK: ex::first_row O(count(same(...))*n)
 // One that is not constant can also be changed by a class in the function: m is 5 + n here.
-// XFAIL: ex::call_local_class O(local_class::m)
-// XFAIL: ex::call_local_class_reference O(local_class_reference::m)
+// CHECK: ex::call_local_class O(local_class::m)
+// CHECK: ex::call_local_class_reference O(local_class_reference::m)
 //
 // The base class has other elements than the object: `all`, and not `own`.
-// XFAIL: ex::call_base O(count(base::x))
-// XFAIL: ex::call_base_pointer O(count(*base_pointer::x))
-// XFAIL: ex::call_sliced O(count(sliced::x))
-// XFAIL: ex::base_in_loop O(count(same(...))*n)
+// CHECK: ex::call_base O(count(base::x))
+// CHECK: ex::call_base_pointer O(count(*base_pointer::x))
+// CHECK: ex::call_sliced O(count(sliced::x))
+// CHECK: ex::base_in_loop O(count(same(...))*n)
 //
 // `Squares` has the square of the number of elements that it is made from.
-// XFAIL: ex::converted_in_loop O(count(same(...))*n)
+// CHECK: ex::converted_in_loop O(count(same(...))*n)
+//
+// `Two` converts itself to its other row.
+// CHECK: ex::call_other_row O(count(other_row::x))
+//
+// Gap: `grow` casts away the `const` of what it gets, so m is a + b.
+// XFAIL: ex::call_cast_away O(cast_away::m)
 //
 // Gap: names leave out casts, so this seems to be about the elements of `All`.
 // XFAIL: ex::call_cast O(count(cast::x))
@@ -51,18 +67,28 @@
 // CHECK: ex::call_temporary O(a) complete
 // CHECK: ex::call_row O(count(z)) complete
 // CHECK: ex::call_copy O(count(z))
+// CHECK: ex::call_resource_copy O(count(z))
+// CHECK: ex::call_numbers O(count(z))
+// CHECK: ex::call_functions O(count(z))
+// CHECK: ex::call_view O(count(z)) complete
 // CHECK: ex::call_nested_copy O(count(z) + total(z))
 // CHECK: ex::call_pointer O(count(*z))
 // CHECK: ex::call_same_object O(count(z)) complete
 // CHECK: ex::call_shared O(count(shared)) complete
 // CHECK: ex::call_fixed O(small) complete
 // CHECK: ex::call_read_by_lambda O(a) complete
+// A pointer that is not constant keeps its own name for a caller, so this is a product.
+// CHECK: ex::call_with_rows O(count(*by_pointer::x)*n) complete
 // CHECK: ex::row_in_loop O(n + total(same(...))) complete
 // CHECK: ex::copy_in_loop O(count(r[...])*n + total(same(...))) complete
 // CHECK: ex::number_in_loop O(n + total(pick(...))) complete
 
+#include <complex>
 #include <cstddef>
+#include <functional>
 #include <memory>
+#include <memory_resource>
+#include <ranges>
 #include <vector>
 
 namespace ex {
@@ -151,6 +177,20 @@ int grown_element(std::vector<Growing> const &d, int n) {
 }
 int call_grown_element(std::vector<Growing> const &z, int b) { return grown_element(z, b); }
 
+// only the number of rows is that of z
+int grown_elements(std::vector<Growing> const &d, int n) {
+    std::vector<Growing> const x = d;
+    x[0].n += n;
+    int s = 0;
+    for (auto const &row : x) {
+        for (int v : row) {
+            s += v;
+        }
+    }
+    return s;
+}
+int call_grown_elements(std::vector<Growing> const &z, int b) { return grown_elements(z, b); }
+
 int grown_in_loop(std::vector<Growing> const &r, int n) {
     int s = 0;
     for (Growing const &w : r) {
@@ -180,6 +220,42 @@ int deep(Deep const &d, int n) {
     return s;
 }
 int call_deep(Deep const &z, int b) { return deep(z, b); }
+
+struct Reader {
+    int const *first;
+    int const *at;
+    int const *last;
+    Reader(Reader const &other) : first(other.first), at(other.first), last(other.last) {}
+    int const *begin() const { return at; }
+    int const *end() const { return last; }
+};
+int rewind(Reader const &d) {
+    Reader const x = d;
+    int s = 0;
+    for (int v : x) {
+        s += v;
+    }
+    return s;
+}
+int call_rewind(Reader const &z) { return rewind(z); }
+
+struct Padded {
+    int n;
+    int extra;
+    Padded(Padded const &other) : n(other.n + other.extra), extra(other.extra) {}
+};
+struct Box {
+    Padded inner;
+};
+int padded(Box const &d) {
+    Box const x = d;
+    int s = 0;
+    for (int i = 0; i < x.inner.n; ++i) {
+        ++s;
+    }
+    return s;
+}
+int call_padded(Box const &z) { return padded(z); }
 
 struct Shape {
     int const *p;
@@ -315,6 +391,35 @@ int base_pointer(Own const *d) {
 }
 int call_base_pointer(Own const *z) { return base_pointer(z); }
 
+struct Two {
+    Row a;
+    Row b;
+    operator Row const &() const { return b; }
+    auto begin() const { return a.begin(); }
+    auto end() const { return a.end(); }
+};
+int other_row(Two const &d) {
+    Row const &x = d;
+    int s = 0;
+    for (int v : x) {
+        s += v;
+    }
+    return s;
+}
+int call_other_row(Two const &z) { return other_row(z); }
+
+void grow(int const &m, int by) { const_cast<int &>(m) += by; }
+int cast_away(int n, int by) {
+    int m = n;
+    grow(m, by);
+    int s = 0;
+    for (int i = 0; i < m; ++i) {
+        ++s;
+    }
+    return s;
+}
+int call_cast_away(int a, int b) { return cast_away(a, b); }
+
 int cast(All const &d) {
     auto const &x = static_cast<Own const &>(d);
     int s = 0;
@@ -415,6 +520,62 @@ int copy(Row const &v) {
 }
 int call_copy(Row const &z) { return copy(z); }
 
+int resource_copy(std::pmr::vector<int> const &v) {
+    auto const x = v;
+    int s = 0;
+    for (int a : x) {
+        s += a;
+    }
+    return s;
+}
+int call_resource_copy(std::pmr::vector<int> const &z) { return resource_copy(z); }
+
+int numbers(std::vector<std::complex<double>> const &v) {
+    auto const x = v;
+    int s = 0;
+    for (auto const &a : x) {
+        s += a.real() > 0;
+    }
+    return s;
+}
+int call_numbers(std::vector<std::complex<double>> const &z) { return numbers(z); }
+
+// what a function keeps can change in a copy, but not how many functions there are
+int functions(std::vector<std::function<void()>> const &v) {
+    auto const x = v;
+    int s = 0;
+    for ([[maybe_unused]] auto const &a : x) {
+        ++s;
+    }
+    return s;
+}
+int call_functions(std::vector<std::function<void()>> const &z) { return functions(z); }
+
+struct Counted {
+    int const *p;
+    int n;
+    Counted(Counted const &other) : p(other.p), n(other.n) {}
+};
+int own_copy(Counted const &d) {
+    Counted const x = d;
+    int s = 0;
+    for (int i = 0; i < x.n; ++i) {
+        s += x.p[i];
+    }
+    return s;
+}
+int call_own_copy(Counted const &z) { return own_copy(z); }
+
+int view(std::ranges::subrange<int const *> const &v) {
+    auto const x = v;
+    int s = 0;
+    for (int a : x) {
+        s += a;
+    }
+    return s;
+}
+int call_view(std::ranges::subrange<int const *> const &z) { return view(z); }
+
 int nested_copy(Rows const &v) {
     Rows const x = v;
     int s = 0;
@@ -487,6 +648,22 @@ int read_by_lambda(int n) {
     return count();
 }
 int call_read_by_lambda(int a) { return read_by_lambda(a); }
+
+int by_pointer(Row const &v) {
+    Row const *x = &v;
+    int s = 0;
+    for (int a : *x) {
+        s += a;
+    }
+    return s;
+}
+int call_with_rows(Rows const &r, int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i) {
+        s += by_pointer(r[i]);
+    }
+    return s;
+}
 
 int row_in_loop(Rows const &r, int n) {
     int s = 0;

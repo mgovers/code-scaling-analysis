@@ -606,13 +606,13 @@ export class Walk {
             return owner(variable) ? std::nullopt : std::optional(Found{.place = {.variable = variable}});
         if (isOutside(variable))
             return Found{.place = {.variable = variable}};
-        // another name for something
+        // Another name for something. To look through a number that is not constant would make results lower: that is
+        // for a change of its own.
         auto const *local = dyn_cast<VarDecl>(variable);
+        QualType const type = variable->getType();
         bool const isName =
-            local && !local->isCXXForRangeDecl() && !isa<ParmVarDecl>(local) && declares(local) &&
-            (local->getType()->isReferenceType() || local->getType().isConstQualified() ||
-             (local->getType()->isPointerType() && !changes_->mayChange(Place{.variable = local}, loop_, loop_)));
-        auto const *value = isName ? initialValue(local) : nullptr;
+            local && declares(local) && (type->isReferenceType() || type.isConstQualified() || type->isPointerType());
+        auto const *value = isName ? fixedValue(local, *changes_) : nullptr;
         return value ? placeOf(value, depth + 1) : std::nullopt;
     }
 

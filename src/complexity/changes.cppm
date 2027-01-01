@@ -241,13 +241,18 @@ ValueDecl const *usedVariable(Expr const *use) {
     return ref ? ref->getDecl() : nullptr;
 }
 
-void findDeclared(Stmt const *s, std::set<Decl const *> &declared) {
+// what is declared in `s`, and what lambdas in it have a copy of
+void findDeclared(Stmt const *s, std::set<Decl const *> &declared, std::set<ValueDecl const *> &copied) {
     if (!s)
         return;
     if (auto const *decls = dyn_cast<DeclStmt>(s))
         declared.insert(decls->decl_begin(), decls->decl_end());
+    if (auto const *lambda = dyn_cast<LambdaExpr>(s))
+        for (auto const &capture : lambda->captures())
+            if (capture.capturesVariable() && capture.getCaptureKind() == LCK_ByCopy)
+                copied.insert(capture.getCapturedVar());
     for (auto const *child : s->children())
-        findDeclared(child, declared);
+        findDeclared(child, declared, copied);
 }
 
 } // namespace
@@ -260,7 +265,8 @@ struct Code {
     };
     std::map<ValueDecl const *, std::vector<Use>> uses = {};
     std::set<Decl const *> declared = {};
-    std::vector<QualType> castAway = {}; // see findCastAway
+    std::set<ValueDecl const *> copied = {}; // by a lambda
+    std::vector<QualType> castAway = {};     // see findCastAway
 
     explicit Code(Stmt const *s) {
         std::vector<Stmt const *> parents;
@@ -268,7 +274,7 @@ struct Code {
             uses[usedVariable(use)].emplace_back(use, around);
             return true;
         });
-        findDeclared(s, declared);
+        findDeclared(s, declared, copied);
         findCastAway(s, castAway);
     }
 };
@@ -283,6 +289,9 @@ export class Changes {
 
     // whether `variable` is declared in `body`
     bool declares(Stmt const *body, ValueDecl const *variable) { return codeOf(body).declared.contains(variable); }
+
+    // whether a lambda in `body` has a copy of `variable`, which it uses by the same name
+    bool isCopied(Stmt const *body, ValueDecl const *variable) { return codeOf(body).copied.contains(variable); }
 
   private:
     std::map<Stmt const *, Code> codes_;
