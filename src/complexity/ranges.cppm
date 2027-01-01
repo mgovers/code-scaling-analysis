@@ -400,13 +400,22 @@ class Origin {
 
     // whether `e` leads to the container if the variables in `open_` do
     bool isOf(Expr const *e) {
+        if (auto const *cast = dyn_cast<CastExpr>(e->IgnoreParens()); cast && cast->getCastKind() == CK_NullToPointer)
+            return true; // nothing can be done with it
         e = withoutOffsets(e);
         if (auto const *container = containerOfPlace(e))
             return isSame(container, container_);
         if (auto const *conditional = dyn_cast<ConditionalOperator>(e))
             return isOf(conditional->getTrueExpr()) && isOf(conditional->getFalseExpr());
-        if (isa<CXXNullPtrLiteralExpr>(e)) // nothing can be done with it
+        if (e->getType()->isArrayType())
+            return isSame(e, container_);
+        if (isEmpty(e))
             return true;
+        if (auto const *list = dyn_cast<InitListExpr>(e))
+            return list->getNumInits() == 1 && isOf(list->getInit(0));
+        if (auto const *cast = dyn_cast<ExplicitCastExpr>(e))
+            return (cast->getCastKind() == CK_NoOp || cast->getCastKind() == CK_ConstructorConversion) &&
+                   isOf(cast->getSubExpr());
         if (auto const op = operation(e)) {
             if (op->kind == OO_Amp && !op->rhs)
                 return isPlaceOf(op->lhs->IgnoreParenImpCasts());
@@ -416,9 +425,26 @@ class Origin {
                    isOf(op->lhs);
         }
         if (auto const *call = dyn_cast<CallExpr>(e))
-            return isResultOf(call);
+            return isResultOf(call, e->getType());
+        // `.first` and `.second` of a pair that a call gives
+        auto const *member = dyn_cast<MemberExpr>(e);
+        auto const *pair = member ? member->getBase()->getType()->getAsCXXRecordDecl() : nullptr;
+        if (pair && pair->isInStdNamespace() && pair->getName() == "pair")
+            if (auto const *call = dyn_cast<CallExpr>(withoutCopies(member->getBase())))
+                return isResultOf(call, e->getType());
         auto const *variable = iteratorVariable(e);
         return variable && isOfVariable(variable);
+    }
+
+    // whether `e` is a pointer, or an iterator of the standard library, that leads nowhere: `{}` or `It()`
+    static bool isEmpty(Expr const *e) {
+        if (auto const *list = dyn_cast<InitListExpr>(e))
+            return list->getNumInits() == 0;
+        if (auto const *made = dyn_cast<CXXConstructExpr>(e)) {
+            auto const &sources = made->getConstructor()->getASTContext().getSourceManager();
+            return made->getNumArgs() == 0 && sources.isInSystemHeader(made->getConstructor()->getLocation());
+        }
+        return isa<CXXScalarValueInitExpr, ImplicitValueInitExpr>(e);
     }
 
     bool staysInside(VarDecl const *variable) {
@@ -448,57 +474,125 @@ class Origin {
         return isOf(from);
     }
 
-    // whether `call` is to a function of the standard library that gives a place in the container
-    bool isResultOf(CallExpr const *call) {
+    // Whether `call`, or the part of type `type` of the pair that it gives, is a place in the container because of what
+    // a function of the standard library does.
+    bool isResultOf(CallExpr const *call, QualType type) {
         if (auto const *same = movedFrom(call))
             return isOf(same);
         if (auto const *member = dyn_cast<CXXMemberCallExpr>(call)) {
             auto const *method = member->getMethodDecl();
-            return method && method->getParent()->isInStdNamespace() && method->getIdentifier() &&
-                   llvm::is_contained({"erase", "insert", "emplace", "find", "lower_bound", "upper_bound"},
-                                      method->getName()) &&
-                   (isSame(member->getImplicitObjectArgument(), container_) ||
-                    (call->getNumArgs() > 0 && isOf(call->getArg(0))));
+            auto const *object = member->getImplicitObjectArgument();
+            if (!method || !method->getParent()->isInStdNamespace() || !method->getIdentifier())
+                return false;
+            static std::set<std::string> const places{"erase",        "insert",          "emplace",     "try_emplace",
+                                                      "find",         "lower_bound",     "upper_bound", "equal_range",
+                                                      "emplace_hint", "insert_or_assign"};
+            return method->getName() == "base" // of a reverse iterator
+                       ? isOf(object)
+                       : places.contains(method->getName().str()) &&
+                             (isSame(object, container_) || (call->getNumArgs() > 0 && isOf(call->getArg(0))));
         }
         auto const standard = standardCall(call);
         if (!standard || standard->arguments.empty())
             return false;
-        auto const &arguments = standard->arguments;
+        auto const &[name, arguments] = *standard;
+        auto const *front = arguments.front();
+        if (name == "addressof")
+            return isPlaceOf(front->IgnoreParenImpCasts());
+        if (name == "to_address")
+            return isOf(front);
         auto const isPlace = [&](Expr const *argument) {
-            return ASTContext::hasSameUnqualifiedType(argument->getType(), call->getType());
+            return ASTContext::hasSameUnqualifiedType(argument->getType(), type);
         };
+        if (name == "min" || name == "max")
+            return arguments.size() > 1 && isPlace(front) && isOf(front) && isOf(arguments[1]);
         // These give a place in the range that is given as a whole, or that the first place is in. What they look for
         // can be an iterator as well.
-        static std::set<std::string> const searches{"next",        "prev",        "find",
-                                                    "find_if",     "find_if_not", "adjacent_find",
-                                                    "lower_bound", "upper_bound", "partition_point",
-                                                    "min_element", "max_element", "is_sorted_until",
-                                                    "unique",      "remove",      "remove_if",
-                                                    "rotate",      "partition",   "stable_partition",
-                                                    "fill_n",      "generate_n",  "find_first_of",
-                                                    "find_end",    "search",      "search_n"};
-        if (searches.contains(standard->name)) {
-            auto const *front = arguments.front();
+        static std::set<std::string> const searches{"begin",
+                                                    "end",
+                                                    "cbegin",
+                                                    "cend",
+                                                    "data",
+                                                    "rbegin",
+                                                    "rend",
+                                                    "next",
+                                                    "prev",
+                                                    "find",
+                                                    "find_if",
+                                                    "find_if_not",
+                                                    "find_first_of",
+                                                    "find_end",
+                                                    "adjacent_find",
+                                                    "search",
+                                                    "search_n",
+                                                    "lower_bound",
+                                                    "upper_bound",
+                                                    "equal_range",
+                                                    "partition_point",
+                                                    "min_element",
+                                                    "max_element",
+                                                    "minmax_element",
+                                                    "is_sorted_until",
+                                                    "is_heap_until",
+                                                    "unique",
+                                                    "remove",
+                                                    "remove_if",
+                                                    "rotate",
+                                                    "shift_left",
+                                                    "shift_right",
+                                                    "partition",
+                                                    "stable_partition",
+                                                    "fill_n",
+                                                    "generate_n"};
+        if (searches.contains(name)) {
             if (front->getType()->isArrayType() || isContainer(front->getType()))
                 return isSame(front, container_);
             auto const first = std::ranges::find_if(arguments, isPlace);
             return first != arguments.end() && isOf(*first);
         }
-        // these give the end of what they wrote, which starts at the last place
-        static std::set<std::string> const writers{
-            "copy",         "copy_if",         "copy_n",           "move",
-            "transform",    "merge",           "remove_copy",      "remove_copy_if",
-            "replace_copy", "replace_copy_if", "unique_copy",      "reverse_copy",
-            "rotate_copy",  "set_union",       "set_intersection", "set_difference"};
+        // these give a place in what they wrote, which starts or ends at the last place
+        static std::set<std::string> const writers{"copy",
+                                                   "copy_if",
+                                                   "copy_n",
+                                                   "copy_backward",
+                                                   "move",
+                                                   "move_backward",
+                                                   "swap_ranges",
+                                                   "transform",
+                                                   "merge",
+                                                   "remove_copy",
+                                                   "remove_copy_if",
+                                                   "replace_copy",
+                                                   "replace_copy_if",
+                                                   "unique_copy",
+                                                   "reverse_copy",
+                                                   "rotate_copy",
+                                                   "partial_sum",
+                                                   "adjacent_difference",
+                                                   "inclusive_scan",
+                                                   "exclusive_scan",
+                                                   "partial_sort_copy",
+                                                   "set_union",
+                                                   "set_intersection",
+                                                   "set_difference",
+                                                   "set_symmetric_difference"};
         auto const last = std::ranges::find_if(arguments | std::views::reverse, isPlace);
-        return writers.contains(standard->name) && last != arguments.rend() && isOf(*last);
+        return writers.contains(name) && last != arguments.rend() && isOf(*last);
+    }
+
+    // `this` for `*this`, so that `(*this).v` is the same as `v`
+    static Expr const *withoutThis(Expr const *e) {
+        auto const *pointee = dyn_cast<UnaryOperator>(e);
+        return pointee && isa<CXXThisExpr>(pointee->getSubExpr()->IgnoreParenImpCasts())
+                   ? pointee->getSubExpr()->IgnoreParenImpCasts()
+                   : e;
     }
 
     // Whether `a` and `b` are the same object, and not only the same code: another element or another pointee can have
     // the same name.
     bool isSame(Expr const *a, Expr const *b) const {
-        a = a->IgnoreParenImpCasts();
-        b = b->IgnoreParenImpCasts();
+        a = withoutThis(a->IgnoreParenImpCasts());
+        b = withoutThis(b->IgnoreParenImpCasts());
         if (a == b)
             return true;
         if (isa<CXXThisExpr>(a))

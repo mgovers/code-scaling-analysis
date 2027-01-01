@@ -145,16 +145,6 @@ bool isOneOf(NamedDecl const *decl, std::initializer_list<std::string_view> name
     return decl->getIdentifier() && std::ranges::contains(names, std::string_view{decl->getName()});
 }
 
-// The type of the element that `method`, of a standard container, makes from its arguments (`v.emplace_back(x)`), or
-// null
-QualType emplacedElement(CXXMethodDecl const *method) {
-    auto const *container = method ? dyn_cast<ClassTemplateSpecializationDecl>(method->getParent()) : nullptr;
-    return container && container->isInStdNamespace() && isOneOf(container, {"vector", "deque", "list"}) &&
-                   isOneOf(method, {"emplace", "emplace_back", "emplace_front"})
-               ? container->getTemplateArgs()[0].getAsType()
-               : QualType{};
-}
-
 } // namespace
 
 // whether `record`, a class of the standard library, is one that keeps its elements in itself
@@ -806,10 +796,14 @@ class Uses {
     // Whether the arguments of a member function of a standard container are only copied into a new element. That is so
     // for numbers and for the arguments of a thread; the constructor of another type can do anything with them.
     static bool copiesIntoElement(CXXMethodDecl const *method) {
-        QualType const element = emplacedElement(method);
-        auto const *record = element.isNull() ? nullptr : element->getAsCXXRecordDecl();
-        return !element.isNull() && (element->isArithmeticType() ||
-                                     (record && record->isInStdNamespace() && isOneOf(record, {"thread", "jthread"})));
+        auto const *container = method ? dyn_cast<ClassTemplateSpecializationDecl>(method->getParent()) : nullptr;
+        if (!container || !container->isInStdNamespace() || !isOneOf(container, {"vector", "deque", "list"}) ||
+            !isOneOf(method, {"emplace", "emplace_back", "emplace_front"}))
+            return false;
+        QualType const element = container->getTemplateArgs().get(0).getAsType();
+        auto const *record = element->getAsCXXRecordDecl();
+        return element->isArithmeticType() ||
+               (record && record->isInStdNamespace() && isOneOf(record, {"thread", "jthread"}));
     }
 
     // whether a member function of a standard class gives access to elements, and does nothing else
@@ -852,15 +846,22 @@ bool Changes::mayChange(Place const &place, Stmt const *body, Stmt const *functi
 
 namespace {
 
-// whether an object of this type that is made from iterators of type `iterator` only has copies of them
+// Whether an object of this type that is made from iterators of type `iterator`, and from other things, only has copies
+// of them
 bool holdsCopies(QualType type, QualType iterator) {
-    if (ASTContext::hasSameUnqualifiedType(type, iterator))
+    if (type->isScalarType() || ASTContext::hasSameUnqualifiedType(type, iterator))
         return true;
     auto const *record = dyn_cast_or_null<ClassTemplateSpecializationDecl>(type->getAsCXXRecordDecl());
-    return record && record->isInStdNamespace() && isOneOf(record, {"pair", "optional"}) &&
-           std::ranges::all_of(record->getTemplateArgs().asArray(), [&](TemplateArgument const &held) {
-               return held.getAsType()->isArithmeticType() || holdsCopies(held.getAsType(), iterator);
-           });
+    if (!record || !record->isInStdNamespace())
+        return false;
+    auto const areCopies = [&](this auto const &self, llvm::ArrayRef<TemplateArgument> held) -> bool {
+        return std::ranges::all_of(held, [&](TemplateArgument const &one) {
+            return one.getKind() == TemplateArgument::Pack ? self(one.pack_elements())
+                                                           : holdsCopies(one.getAsType(), iterator);
+        });
+    };
+    return isOneOf(record, {"basic_string"}) ||
+           (isOneOf(record, {"pair", "tuple", "optional"}) && areCopies(record->getTemplateArgs().asArray()));
 }
 
 // whether `call` only copies its arguments, which are iterators of type `iterator`, or moves them in their container
@@ -873,10 +874,18 @@ bool keepsInside(CallExpr const *call, QualType iterator) {
     }
     auto const *callee = call->getDirectCallee();
     if (auto const *method = dyn_cast_or_null<CXXMethodDecl>(callee)) {
-        QualType const element = emplacedElement(method);
-        return !element.isNull() && holdsCopies(element, iterator);
+        auto const *container = dyn_cast<ClassTemplateSpecializationDecl>(method->getParent());
+        if (!container || !container->isInStdNamespace() ||
+            !isOneOf(method, {"emplace", "emplace_back", "emplace_front", "try_emplace", "insert_or_assign"}))
+            return false;
+        bool const isMap = isOneOf(container, {"map", "multimap", "unordered_map", "unordered_multimap"});
+        auto const arguments = container->getTemplateArgs().asArray();
+        return (isMap || isOneOf(container, {"vector", "deque", "list"})) &&
+               holdsCopies(arguments[0].getAsType(), iterator) &&
+               (!isMap || holdsCopies(arguments[1].getAsType(), iterator));
     }
-    return callee && callee->isInStdNamespace() && isOneOf(callee, {"advance", "make_pair", "make_tuple"});
+    return callee && callee->isInStdNamespace() &&
+           isOneOf(callee, {"advance", "make_pair", "make_tuple", "make_optional"});
 }
 
 // See Changes::mayLeave. This lists what is safe: as long as an expression is the iterator itself, and not a copy or a

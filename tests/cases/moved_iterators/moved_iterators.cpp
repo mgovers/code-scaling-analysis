@@ -47,6 +47,23 @@
 // CHECK: ex::in_conditional O(count(f)*log(count(f)))
 // CHECK: ex::either O(count(f)*log(count(f)))
 // CHECK: ex::as_range O(count(f))
+// CHECK: ex::other_array O(count(p)*log(count(p)))
+// CHECK: ex::other_in_cast O(count(p)*log(count(p)))
+// CHECK: ex::other_in_braces O(count(f)*log(count(f)))
+// CHECK: ex::other_made O(count(f)*log(count(f)))
+// CHECK: ex::other_last O(count(f)*log(count(f)))
+// CHECK: ex::other_first O(count(f)*log(count(f)))
+// CHECK: ex::other_of_pair O(count(b) + count(f)*log(count(f)))
+// CHECK: ex::other_reverse O(count(f)*log(count(f)))
+// CHECK: ex::other_address O(count(p)*log(count(p)))
+// CHECK: ex::other_address_of_place O(count(p)*log(count(p)))
+// CHECK: ex::other_if_true O(count(f)*log(count(f)))
+// CHECK: ex::other_object O(count(f)*log(count(f)))
+// CHECK: ex::other_pointer O(count(f)*log(count(f)))
+// CHECK: ex::kept_by_element O(count(f)*log(count(f)))
+// CHECK: ex::other_behind_pointer O(count(f)*log(count(f)))
+// CHECK: ex::kept_by_value_of_map O(count(f)*log(count(f)) + log(count(m)))
+// CHECK: ex::made_from_number O(count(f))
 // CHECK: ex::after_comma O(count(f)*log(count(f)))
 // CHECK: ex::given_to_keeper O(count(f)*log(count(f)))
 // CHECK: ex::other_member O(count(f)*log(count(f)))
@@ -83,6 +100,9 @@
 // Gap: what a generic lambda assigns to a variable around it is not followed. The result is O(count(a)*log(count(a))).
 // XFAIL: ex::local_of_generic_lambda O(count(f)*log(count(f)))
 //
+// Gap: the pointer has another name. The result is O(count(p)*log(count(p))), where `p` is first `a`.
+// XFAIL: ex::pointer_with_two_names O(count(f)*log(count(f)))
+//
 // Gap: what follows a part of a text can be reached from it: this counts in all of `text`.
 // XFAIL: ex::after_token O(count(text))
 //
@@ -104,6 +124,19 @@
 // CHECK: ex::take_turns O(count(v)*log(count(v))) complete
 // CHECK: ex::written_after O(count(a) + count(v)*log(count(v))) complete
 // CHECK: ex::found_in_range O(count(v)*log(count(v))) incomplete
+// CHECK: ex::ring O(count(buf) + n) complete
+// CHECK: ex::emptied O(count(v)) complete
+// CHECK: ex::emptied_iterator O(count(v)) complete
+// CHECK: ex::in_cast O(count(v)) complete
+// CHECK: ex::in_braces O(count(v)) complete
+// CHECK: ex::end_by_name O(count(v)) complete
+// CHECK: ex::last_of_two O(count(v)) complete
+// CHECK: ex::from_pair O(count(m) + log(count(m))) complete
+// CHECK: ex::from_reverse O(count(v))
+// CHECK: ex::by_address O(count(v)) complete
+// CHECK: ex::kept_in_tuple O(count(v)*log(count(v)))
+// CHECK: ex::kept_in_map O(count(v)*log(count(v)) + log(count(m)))
+// CHECK: ex::Named::both_names O(count(r)) complete
 // CHECK: ex::not_used O(count(v)*log(count(v))) complete
 // CHECK: ex::result_of_step O(count(v)) complete
 // CHECK: ex::both_assigned O(count(v)) complete
@@ -141,10 +174,13 @@
 // CHECK: ex::in_template O(count(v)*log(count(v)) + unknown(begin) + unknown(end)) incomplete
 
 #include <algorithm>
+#include <cstddef>
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -584,6 +620,292 @@ void known_after(Row &a, Row &b) {
     f = g;
     std::sort(f, b.end());
     std::sort(g, b.end());
+}
+
+int ring(int const *in, int n) {
+    int buf[64]{};
+    int *w = std::begin(buf);
+    for (int i = 0; i < n; ++i) {
+        *w++ = in[i];
+        if (w == std::end(buf)) {
+            w = buf;
+        }
+    }
+    int s = 0;
+    for (int *p = buf; p != w; ++p) {
+        s += *p;
+    }
+    return s;
+}
+
+int emptied(Row &v) {
+    int *e = v.data() + v.size();
+    int s = 0;
+    for (int *p = v.data(); p != e; ++p) {
+        s += *p;
+    }
+    e = {};
+    e = 0;
+    e = NULL;
+    return s;
+}
+
+int emptied_iterator(Row &v) {
+    auto e = v.end();
+    int s = 0;
+    for (auto i = v.begin(); i != e; ++i) {
+        s += *i;
+    }
+    e = {};
+    e = It();
+    return s;
+}
+
+int in_cast(Row &v) {
+    int const *e = v.data();
+    e = static_cast<int const *>(v.data() + 2);
+    e = (int const *)v.data() + 1;
+    int s = 0;
+    for (int const *p = v.data(); p != e; ++p) {
+        s += *p;
+    }
+    return s;
+}
+
+int in_braces(Row &v) {
+    auto e = v.end();
+    e = {v.begin() + 3};
+    e = It{v.begin() + 2};
+    e = It(v.begin() + 1);
+    int s = 0;
+    for (auto i = v.begin(); i != e; ++i) {
+        s += *i;
+    }
+    return s;
+}
+
+int end_by_name(Row &v) {
+    auto e = v.begin();
+    e = std::end(v);
+    e = std::ranges::end(v);
+    int s = 0;
+    for (auto i = v.begin(); i != e; ++i) {
+        s += *i;
+    }
+    return s;
+}
+
+int last_of_two(Row &v) {
+    auto e = v.end();
+    e = std::max(v.begin(), e - 3);
+    int s = 0;
+    for (auto i = v.begin(); i != e; ++i) {
+        s += *i;
+    }
+    return s;
+}
+
+int from_pair(std::map<int, int> &m) {
+    auto e = m.end();
+    e = m.emplace(3, 4).first;
+    e = m.equal_range(3).second;
+    int s = 0;
+    for (auto i = m.begin(); i != e; ++i) {
+        s += i->second;
+    }
+    return s;
+}
+
+int from_reverse(Row &v) {
+    auto e = v.end();
+    e = std::find(v.rbegin(), v.rend(), 3).base();
+    int s = 0;
+    for (auto i = v.begin(); i != e; ++i) {
+        s += *i;
+    }
+    return s;
+}
+
+int by_address(Row &v) {
+    int *e = v.data() + v.size();
+    e = std::to_address(v.begin() + 1);
+    e = std::addressof(v[3]);
+    int s = 0;
+    for (int *p = v.data(); p != e; ++p) {
+        s += *p;
+    }
+    return s;
+}
+
+auto kept_in_tuple(Row &v) {
+    auto f = v.begin();
+    auto l = v.end();
+    std::sort(f, l);
+    return std::tuple(f, l, 1);
+}
+
+void kept_in_map(Row &v, std::map<std::string, It> &m) {
+    auto f = v.begin();
+    std::sort(f, v.end());
+    m.insert_or_assign("first", f);
+}
+
+struct Named {
+    Row r;
+    int both_names() {
+        auto e = r.end();
+        e = (*this).r.end();
+        int s = 0;
+        for (auto i = r.begin(); i != e; ++i) {
+            s += *i;
+        }
+        return s;
+    }
+};
+
+void other_array(int (&a)[9], int (&b)[9]) {
+    int *p = std::begin(a);
+    p = b;
+    std::sort(p, std::end(b));
+}
+
+void other_in_cast(Row const &a, Row &b) {
+    auto p = a.data();
+    p = static_cast<int const *>(b.data());
+    std::sort(const_cast<int *>(p), b.data() + b.size());
+}
+
+void other_in_braces(Row &a, Row &b) {
+    auto f = a.begin();
+    f = {b.begin()};
+    std::sort(f, b.end());
+}
+
+void other_made(Row &a, Row &b) {
+    auto f = a.begin();
+    f = It{b.begin()};
+    std::sort(f, b.end());
+}
+
+void other_last(Row &a, Row &b) {
+    auto f = a.begin();
+    f = std::max(a.begin(), b.begin());
+    std::sort(f, b.end());
+}
+
+void other_first(Row &a, Row &b) {
+    auto f = a.begin();
+    f = std::max(b.begin(), a.begin());
+    std::sort(f, b.end());
+}
+
+void other_of_pair(Row &a, Row &b) {
+    auto f = a.begin();
+    f = std::minmax_element(b.begin(), b.end()).first;
+    std::sort(f, b.end());
+}
+
+void other_reverse(Row &a, Row &b) {
+    auto f = a.begin();
+    f = b.rend().base();
+    std::sort(f, b.end());
+}
+
+void other_address(Row &a, Row &b) {
+    int *p = a.data();
+    p = std::addressof(b[3]);
+    std::sort(p, b.data() + b.size());
+}
+
+void other_address_of_place(Row &a, Row &b) {
+    int *p = a.data();
+    p = std::to_address(b.begin());
+    std::sort(p, b.data() + b.size());
+}
+
+void other_if_true(Row &a, Row &b, bool c) {
+    auto f = a.begin();
+    f = c ? b.begin() : a.begin();
+    std::sort(f, b.end());
+}
+
+void other_object(Two &t, Two &u) {
+    auto f = t.x.begin();
+    f = u.x.begin();
+    std::sort(f, u.x.end());
+}
+
+void other_pointer(Row **a, Row **b) {
+    auto f = (*a)->begin();
+    f = (*b)->begin();
+    std::sort(f, (*b)->end());
+}
+
+struct Holder {
+    It &place;
+    explicit Holder(It &it) : place(it) {}
+};
+void kept_by_element(Row &a, Row &b) {
+    auto f = a.begin();
+    std::vector<Holder> v;
+    v.emplace_back(f);
+    v[0].place = b.begin();
+    std::sort(f, b.end());
+}
+
+int numbers[1000];
+void other_behind_pointer(Row **a, Row *b) {
+    auto f = (*a)->begin();
+    *a = b;
+    f = (*a)->begin();
+    std::sort(f, (*a)->end());
+}
+
+void kept_by_value_of_map(Row &a, Row &b) {
+    auto f = a.begin();
+    std::map<int, Holder> m;
+    m.emplace(1, f);
+    m.begin()->second.place = b.begin();
+    std::sort(f, b.end());
+}
+
+struct Numbered {
+    int *p;
+    explicit Numbered(int *q) : p(q) {}
+    Numbered(int i) : p(numbers + i) {}
+    int &operator*() const { return *p; }
+    Numbered &operator++() {
+        ++p;
+        return *this;
+    }
+    Numbered operator++(int) {
+        Numbered old = *this;
+        ++p;
+        return old;
+    }
+    bool operator==(Numbered const &o) const = default;
+    using difference_type = long;
+    using value_type = int;
+    using pointer = int *;
+    using reference = int &;
+    using iterator_category = std::forward_iterator_tag;
+};
+struct Small {
+    int d[2];
+    Numbered begin() { return Numbered{d}; }
+};
+auto made_from_number(Small &a) {
+    Numbered f = a.begin();
+    f = 0;
+    return std::count(f, Numbered{1000}, 1);
+}
+
+void pointer_with_two_names(Row *a, Row *b) {
+    Row *&p = a;
+    auto f = p->begin();
+    a = b;
+    f = p->begin();
+    std::sort(f, p->end());
 }
 
 void by_name_of_operator(Row &a, Row &b) {
