@@ -8,7 +8,6 @@
 //
 // CHECK: ex::offsets_direct O(n + total(offsets[...])) complete
 // CHECK: ex::offsets_shifted O(n + total(offsets[...])) complete
-// CHECK: ex::offsets_running O(n + total(offsets[...])) complete
 // CHECK: ex::offsets_at O(n + total(offsets.at(...))) complete
 // CHECK: ex::offsets_iota O(count(views::iota(...)) + total(views::iota(...))) complete
 // CHECK: ex::offsets_subspan O(n + total(all.subspan(...))) complete
@@ -17,6 +16,13 @@
 // XFAIL: ex::offsets_pointer O(n + total(*(...))) complete
 // XFAIL: ex::offsets_accumulate O(n + total(offsets[...])) complete
 // XFAIL: ex::offsets_pairwise O(count(offsets | views::pairwise) + total(end)) complete
+//
+// Right by accident. The inner loop goes on where it stopped, but is taken to start at 0 for every row, which adds up
+// the ends of the rows: too high. That sum is named like the number of entries, which is too low for it: the README
+// documents both meanings of `total(offsets[...])`. If such a loop from 0 is multiplied instead, the answer
+// becomes `O(n*offsets[...])`, which is too high.
+//
+// ACCIDENTAL: ex::offsets_running O(n + total(offsets[...])) complete
 //
 // Every row is a vector of its own.
 //
