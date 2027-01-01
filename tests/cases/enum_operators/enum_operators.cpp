@@ -64,6 +64,17 @@
 //
 // CHECK: ex::equal_pairs_of_three O(1) incomplete
 //
+// What one operator returns is the operand of the next: the `*` of the enum is constant and gives a number or a class,
+// but the `+` for that is slow. And `==` is the built-in one, but there is a slow `+` for what that gives.
+//
+// CHECK: ex::sums_numbers O(count(a)) incomplete
+// CHECK: ex::sums_products O(count(a)) incomplete
+// CHECK: ex::sums_conditions O(count(a)) incomplete
+//
+// A class that is made from anything.
+//
+// CHECK: ex::finds_anything O(count(v)) incomplete
+//
 // The algorithm gets a function, but also applies `+` to what that returns. And a string compares its characters.
 //
 // CHECK: ex::sums_results O(count(v)) incomplete
@@ -72,6 +83,8 @@
 // Counting up with the `++` of the enum: in the iterator of a view, and in an algorithm.
 //
 // CHECK: ex::steps O(1) incomplete
+// CHECK: ex::steps_by_two O(1) incomplete
+// CHECK: ex::second_of_view O(1) incomplete
 // CHECK: ex::numbers O(count(v)) incomplete
 //
 // Right without a mark in libstdc++, but not in every library: some compare the elements when they copy a tree. A copy
@@ -109,6 +122,15 @@
 // CHECK: ex::finds_flag O(count(v)) complete
 // CHECK: ex::finds_unused O(count(v)) complete
 // CHECK: ex::finds_scaled O(count(v)) complete
+// CHECK: ex::finds_scaled_in_array O(1) complete
+// CHECK: ex::larger_unscoped O(1) complete
+// CHECK: ex::sorts_unscoped O(count(v)*log(count(v))) complete
+// CHECK: ex::finds_combined O(count(v)) complete
+//
+// Not repaired: an operator of the user for a pair that the enum is in, and a `swap` of the user for an enum.
+//
+// XFAIL: ex::sorts_own_pairs O(count(table)*count(v)*log(count(v)))
+// XFAIL: ex::reverses_swapped O(count(table)*count(v))
 //
 // Controls: the slow enum where no operator runs on it, because it is only copied, the function that is given does all,
 // or there is nothing to compare with.
@@ -145,6 +167,7 @@ early::Early operator%(early::Early a, early::Early) {
 }
 
 #include <algorithm>
+#include <array>
 #include <compare>
 #include <cstddef>
 #include <functional>
@@ -229,6 +252,52 @@ Scaled operator*(Scaled a, int n) {
 std::string operator+(std::string const &text, Scaled) { return text; }
 Scaled times(Scaled a) { return a * 3; }
 std::string with(std::string const &text) { return text + Scaled::a; }
+
+enum class Factor { a, b };
+int operator*(Factor a, Factor b) { return static_cast<int>(a) * static_cast<int>(b); }
+Factor operator+(Factor a, int n) { return slow() + n == 0 ? a : Factor::b; }
+struct Product {
+    int k;
+};
+enum class Term { a, b };
+Product operator*(Term a, Term b) { return {static_cast<int>(a) * static_cast<int>(b)}; }
+Term operator+(Term a, Product b) { return slow() + b.k == 0 ? a : Term::b; }
+struct Anything {
+    Anything(...) {}
+};
+enum class Unlike { a, b };
+bool operator==(Unlike, Anything) { return slow() == 0; }
+enum class Step { a, b, c };
+Step &operator++(Step &a) { return a = a == Step::a ? Step::b : Step::c; }
+Step operator++(Step &a, int) { return std::exchange(a, a == Step::a ? Step::b : Step::c); }
+Step &operator--(Step &a) { return a = a == Step::c ? Step::b : Step::a; }
+Step operator--(Step &a, int) { return std::exchange(a, a == Step::c ? Step::b : Step::a); }
+int operator-(Step a, Step b) { return static_cast<int>(a) - static_cast<int>(b); }
+Step &operator+=(Step &a, int n) { return a = slow() == n ? Step::a : Step::c; }
+Step &operator-=(Step &a, int n) { return a = slow() == n ? Step::a : Step::c; }
+Step operator+(Step a, int n) { return a += n; }
+Step operator+(int n, Step a) { return a += n; }
+Step operator-(Step a, int n) { return a -= n; }
+
+enum Importance { debug, warning };
+std::string operator+(std::string const &text, Importance) { return text; }
+std::string logs(std::string const &text) { return text + debug; }
+enum class Option { a = 1, b = 2 };
+struct Options {
+    int bits;
+};
+Options operator|(Option a, Option b) { return {static_cast<int>(a) | static_cast<int>(b)}; }
+Options operator|(Options a, Option b) { return {a.bits | static_cast<int>(b)}; }
+Options all_options() { return Option::a | Option::b | Option::a; }
+
+enum class Inside { a, b };
+bool operator<(std::pair<int, Inside> const &a, std::pair<int, Inside> const &b) { return a.first + slow() < b.first; }
+enum class Swapped { a, b };
+void swap(Swapped &a, Swapped &b) noexcept {
+    Swapped const x = slow() == 0 ? a : b;
+    a = b;
+    b = x;
+}
 
 enum class Plain { a, b };
 enum class Fast { a, b };
@@ -318,6 +387,17 @@ bool less_pairs_by_reference(std::pair<ByReference, int> const &a, std::pair<ByR
 bool less_pairs_by_number(std::pair<ByNumber, int> const &a, std::pair<ByNumber, int> const &b) { return a < b; }
 bool equal_pairs_of_three(std::pair<Three, Three> const &a, std::pair<Three, Three> const &b) { return a == b; }
 
+Factor sums_numbers(std::vector<Factor> const &a, std::vector<Factor> const &b) {
+    return std::inner_product(a.begin(), a.end(), b.begin(), Factor::a);
+}
+Term sums_products(std::vector<Term> const &a, std::vector<Term> const &b) {
+    return std::inner_product(a.begin(), a.end(), b.begin(), Term::a);
+}
+Factor sums_conditions(std::vector<Factor> const &a, std::vector<Factor> const &b) {
+    return std::inner_product(a.begin(), a.end(), b.begin(), Factor::a, std::plus<>{}, std::equal_to<>{});
+}
+auto finds_anything(std::vector<int> const &v) { return std::find(v.begin(), v.end(), Unlike::a); }
+
 E sums_results(std::vector<int> const &v) {
     return std::transform_reduce(v.begin(), v.end(), E::a, std::plus<>{}, [](int x) { return x == 0 ? E::a : E::b; });
 }
@@ -333,6 +413,16 @@ void steps() {
     auto const all = std::views::iota(first, second);
     auto at = all.begin();
     ++at;
+}
+Step steps_by_two() {
+    auto const all = std::views::iota(Step::a, Step::c);
+    auto at = all.begin();
+    at += 2;
+    return *at;
+}
+Step second_of_view() {
+    auto const all = std::views::iota(Step::a, Step::c);
+    return all[1];
 }
 void numbers(std::vector<int> &v) { std::iota(v.begin(), v.end(), first); }
 
@@ -356,6 +446,15 @@ auto finds_unused(std::vector<InTemplate<int>::Kind> const &v) {
     return std::find(v.begin(), v.end(), InTemplate<int>::Kind::a);
 }
 auto finds_scaled(std::vector<Scaled> const &v) { return std::find(v.begin(), v.end(), Scaled::a); }
+
+constexpr std::array<Scaled, 2> both_scaled{Scaled::a, Scaled::b};
+auto finds_scaled_in_array(Scaled a) { return std::find(both_scaled.begin(), both_scaled.end(), a); }
+Importance larger_unscoped(Importance a, Importance b) { return std::max(a, b); }
+void sorts_unscoped(std::vector<Importance> &v) { std::sort(v.begin(), v.end()); }
+auto finds_combined(std::vector<Option> const &v) { return std::find(v.begin(), v.end(), Option::a); }
+
+void sorts_own_pairs(std::vector<std::pair<int, Inside>> &v) { std::sort(v.begin(), v.end()); }
+void reverses_swapped(std::vector<Swapped> &v) { std::reverse(v.begin(), v.end()); }
 
 std::byte larger_byte(std::byte a, std::byte b) { return std::max(a, b); }
 

@@ -1150,12 +1150,14 @@ export class CallAnalyzer {
         std::set<void const *> elements;
         std::vector<QualType> given; // that a function can be called with
         auto const args = arguments(call);
+        bool const isGivenOperators = std::ranges::any_of(args, [](Expr const *arg) {
+            return Library::isOperatorObject(arg->getType().getNonReferenceType()->getAsCXXRecordDecl());
+        });
         // whether it applies operators itself: if it is given functions, those do all that is not copying
-        bool const applies =
-            !copiesOnly.contains(name) && (!callsCode || std::ranges::any_of(args, [](Expr const *arg) {
-                return Library::isOperatorObject(arg->getType().getNonReferenceType()->getAsCXXRecordDecl());
-            }));
+        bool const applies = !copiesOnly.contains(name) && (!callsCode || isGivenOperators);
         std::vector<QualType> operands; // what it can apply operators to
+        if (isGivenOperators)           // one can get what another one returns, such as a condition or a difference
+            operands.push_back(ctx_.IntTy);
         bool areNumbers = true;
         auto isRange = [&](QualType type) {
             if (!Library::isPlainRange(type))
@@ -1163,7 +1165,8 @@ export class CallAnalyzer {
             QualType const element = elementType(type, ctx_);
             if (!element.isNull())
                 given.push_back(element);
-            operands.push_back(type); // an iterator can count
+            if (!type.getNonReferenceType()->isPointerType()) // an iterator can count
+                operands.push_back(type);
             if (!element.isNull() && applies)
                 operands.push_back(element);
             if (callsOnlyCode)
