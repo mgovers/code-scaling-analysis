@@ -65,12 +65,20 @@
 // XFAIL: ex::moves_pmr O(count(b))
 // CHECK: ex::moves_plain O(1) complete
 //
+// The library calls the lambda with one argument, so each element evaluates the default argument. Control: a constant
+// default argument.
+//
+// XFAIL: ex::counts_with_default O(count(table)*count(v))
+// CHECK: ex::counts_with_constant_default O(count(v)) complete
+//
 // Not in the library, but also a function of the user that runs without a sign: the copy of a `Reader` starts at the
 // first element again, so it can have many more elements left than `z`. Like an argument that is converted, it is only
-// known as the parameter. Control: by reference, it is the same object.
+// known as the parameter. Controls: by reference, it is the same object, and the copy of a `Kept` starts where `z`
+// does.
 //
 // XFAIL: ex::passes_copy O(count(by_value::x))
 // CHECK: ex::passes_reference O(count(z)) complete
+// CHECK: ex::passes_kept O(count(z)) complete
 
 #include <algorithm>
 #include <functional>
@@ -149,6 +157,14 @@ struct Reader {
     int const *begin() const { return at; }
     int const *end() const { return last; }
 };
+struct Kept {
+    int const *first;
+    int const *at;
+    int const *last;
+    Kept(Kept const &other) : first{other.first}, at{other.at}, last{other.last} {}
+    int const *begin() const { return at; }
+    int const *end() const { return last; }
+};
 } // namespace ex
 
 template <> struct std::less<ex::Compared *> {
@@ -199,7 +215,21 @@ void destroys() { std::unique_ptr<Deleted> const p{new Deleted{1}}; }
 void moves_pmr(std::pmr::vector<int> &a, std::pmr::vector<int> &b) { a = std::move(b); }
 void moves_plain(std::vector<int> &a, std::vector<int> &b) { a = std::move(b); }
 
+auto counts_with_default(std::vector<int> const &v) {
+    return std::count_if(v.begin(), v.end(), [](int x, int least = slow()) { return x > least; });
+}
+auto counts_with_constant_default(std::vector<int> const &v) {
+    return std::count_if(v.begin(), v.end(), [](int x, int least = 1) { return x > least; });
+}
+
 int by_value(Reader x) {
+    int sum = 0;
+    for (int const i : x) {
+        sum += i;
+    }
+    return sum;
+}
+int kept_by_value(Kept x) {
     int sum = 0;
     for (int const i : x) {
         sum += i;
@@ -215,4 +245,5 @@ int by_reference(Reader const &x) {
 }
 int passes_copy(Reader const &z) { return by_value(z); }
 int passes_reference(Reader const &z) { return by_reference(z); }
+int passes_kept(Kept const &z) { return kept_by_value(z); }
 } // namespace ex
