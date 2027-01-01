@@ -29,17 +29,17 @@ NOT_FROM_HEAD = re.compile(r"(src|tests)/.*")
 DOCKER = "/var/run/docker.sock"  # GitHub mounts it in the container of a job
 
 
-def run(*command):
+def run(*command: str) -> bytes:
     return subprocess.run(command, check=True, stdout=subprocess.PIPE).stdout
 
 
-def files(commit, *ignored):
+def files(commit: str, *ignored: re.Pattern[str]) -> list[str]:
     """Mode, type, hash and path of every file that can have an effect."""
     entries = [os.fsdecode(entry) for entry in run("git", "ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0")]
     return [e for e in entries if e and not any(p.fullmatch(e.partition("\t")[2]) for p in (NO_EFFECT, *ignored))]
 
 
-def image(container):
+def image(container: str) -> str:
     """The hash of the image that the container was made from: its tag can point to another one tomorrow."""
     if not re.fullmatch(r"[0-9a-f]{12,64}", container):
         raise ValueError(f"not the id of a container: {container!r}")
@@ -50,7 +50,7 @@ def image(container):
     return found
 
 
-def environment(container):
+def environment(container: str) -> dict[str, str | list[str]]:
     packages = run("dpkg-query", "--show", "--showformat", "${Package} ${Version} ${Architecture}\n").decode()
     return {
         "image": image(container),
@@ -62,11 +62,11 @@ def environment(container):
     }
 
 
-def digest(value):
+def digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
     parser.add_argument("base", help="the commit to build")
     parser.add_argument("--container", required=True, help="the id of the container that this runs in")

@@ -20,6 +20,7 @@ lint = [
     "clang-format==23.*",                 # C/C++ formatter
     "reuse[charset-normalizer,chardet]", # license check
     "ruff",                              # Python linter and formatter
+    "ty",                                # Python type checker; a new minor version can report more
     "zizmor",                            # security of the GitHub workflows
     "lychee-bin",                        # broken links in the documentation
 ]
@@ -30,6 +31,10 @@ dev = [{ include-group = "lint" }, { include-group = "build" }]
 package = false
 default-groups = ["dev"]
 
+[tool.ty.environment]
+# the tests import the scripts after adding their directory to sys.path, which ty cannot see
+extra-paths = ["src/compare"]
+
 [tool.ruff]
 line-length = 120
 
@@ -37,6 +42,7 @@ line-length = 120
 # whole groups, mostly for mistakes and outdated Python. The formatter decides on the layout
 select = [
     "A",    # names that hide a builtin
+    "ANN",  # missing type annotations, which ty checks
     "ARG",  # unused arguments
     "B",    # bugbear: likely mistakes
     "BLE",  # `except` that catches everything

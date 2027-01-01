@@ -41,7 +41,7 @@ EFFECT = (
 
 
 class NeedsComparison(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         top = Path(directory.name).resolve()
@@ -52,20 +52,20 @@ class NeedsComparison(unittest.TestCase):
         self.git("init", "-q")
         self.commit()
 
-    def write(self, name, text="two\n"):
+    def write(self, name: str, text: str = "two\n") -> None:
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def git(self, *arguments):
+    def git(self, *arguments: str) -> None:
         identity = ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
         subprocess.run(["git", *identity, *arguments], cwd=self.root, check=True)
 
-    def commit(self, *options):
+    def commit(self, *options: str) -> None:
         self.git("add", "-A")
         self.git("commit", "-q", "--no-verify", "-m", "change", *options)
 
-    def skips(self, base="HEAD^1", status=0):
+    def skips(self, base: str = "HEAD^1", status: int = 0) -> bool:
         """Whether the script says so, in both files or in none."""
         for file in self.output, self.summary:
             file.write_text("before\n")
@@ -78,27 +78,27 @@ class NeedsComparison(unittest.TestCase):
         self.assertEqual("skipped" in self.summary.read_text(), skipped)
         return skipped
 
-    def test_no_effect(self):
+    def test_no_effect(self) -> None:
         for name in NO_EFFECT:
             with self.subTest(name):
                 self.write(name)
                 self.commit()
                 self.assertTrue(self.skips())
 
-    def test_effect(self):
+    def test_effect(self) -> None:
         for name in EFFECT:
             with self.subTest(name):
                 self.write(name)
                 self.commit()
                 self.assertFalse(self.skips())
 
-    def test_mixed(self):
+    def test_mixed(self) -> None:
         for name in ("README.md", SOURCE, "SECURITY.md"):
             self.write(name)
         self.commit()
         self.assertFalse(self.skips())
 
-    def test_renamed(self):
+    def test_renamed(self) -> None:
         for old, new, skipped in (
             ("README.md", "NOTES.md", True),
             ("NOTES.md", "tests/NOTES.md", False),
@@ -110,14 +110,14 @@ class NeedsComparison(unittest.TestCase):
                 self.commit()
                 self.assertEqual(self.skips(), skipped)
 
-    def test_deleted(self):
+    def test_deleted(self) -> None:
         for name, skipped in ("README.md", True), (SOURCE, False):
             with self.subTest(name):
                 self.git("rm", "-q", name)
                 self.commit("--allow-empty")
                 self.assertEqual(self.skips(), skipped)
 
-    def test_command_in_name(self):
+    def test_command_in_name(self) -> None:
         self.write("##[set-output name=skip;]true\n::error::x")
         self.commit()
         command = [sys.executable, str(SCRIPT), "HEAD^1"]
@@ -126,11 +126,11 @@ class NeedsComparison(unittest.TestCase):
         self.assertNotIn("##[", log)
         self.assertEqual(log.count("\n"), 1)
 
-    def test_no_difference(self):
+    def test_no_difference(self) -> None:
         self.commit("--allow-empty")
         self.assertFalse(self.skips())
 
-    def test_no_base(self):
+    def test_no_base(self) -> None:
         self.assertFalse(self.skips("no-such-commit", status=1))
 
 
