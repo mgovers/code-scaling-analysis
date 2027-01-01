@@ -77,6 +77,11 @@ Each test has a time limit, and so has each time that one runs the tool: 300 and
   Never copy what the tool prints: that only tests that the tool does what it does.
 - **Write down known gaps** as `// XFAIL:` with the correct answer. A test fails as soon as the tool gives that answer, and
   the line then becomes a `// CHECK:`.
+- **Mark what is right by accident** as `// ACCIDENTAL:` instead of `// CHECK:`, if the answer is only right because two
+  errors of the analysis cancel out. Say which two in a comment above the line, with an empty comment line between. It
+  passes and fails like a `// CHECK:`. If it fails because one of the two was repaired, and the new result is too high or
+  marked as incomplete, the line becomes an `// XFAIL:` with the same right answer. If the new result is too low without a
+  sign, the change is wrong. If both are repaired, the line becomes a `// CHECK:`; no test asks for that.
 - **Add a control:** a similar function for which the result must not change. For a function that became cheaper, add one
   that looks alike but is not cheap.
 - **Keep cases small and self-contained.** Reduce them from real code; do not copy code with another license.
@@ -106,8 +111,9 @@ of the base and that of the merge. The report is in the summary of the check, an
 changed does not make the check fail: you and the reviewer decide whether it is right. The check fails if nothing could be
 compared, if the release build or its tests fail, or if only the new tool crashes, fails or exceeds the time limit on an
 input. It skips all of this, and says so in the summary, if every changed file is on
-[a list](src/compare/needs_comparison.py) of what cannot change a result or the release build, such as documentation. To
-compare on other code, or before you push, build both versions and run:
+[a list](src/compare/needs_comparison.py) of what cannot change the tool, such as documentation and most of `tests/`. Such
+a pull request does not build or run its tests with the `release` preset. To compare on other code, or before you push,
+build both versions and run:
 
 ```bash
 uv run src/compare/compare_tools.py <tool of main> <new tool> <files or directories> -- -std=c++23
