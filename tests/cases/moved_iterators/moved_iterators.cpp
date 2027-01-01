@@ -1,0 +1,682 @@
+// SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A local iterator or pointer only stands for the container that it starts in if it is proven that it stays there.
+// Otherwise a result must not have the name of that container alone. In all of these, `f` and `l` start in `a`, and
+// are at the ends of `b` when they are used: the right answer is that for count(b). An algorithm shows the name of the
+// iterator instead: count(f) is the number of elements from f. A loop says that its number of iterations is not known.
+//
+// The iterator is assigned to, by itself, in a loop or in a branch:
+// CHECK: ex::end_assigned O(iter@N) incomplete
+// CHECK: ex::assigned O(iter@N) incomplete
+// CHECK: ex::call_assigned O(iter@N) incomplete
+// CHECK: ex::in_branch O(iter@N) incomplete
+// CHECK: ex::copied_after_branch O(iter@N) incomplete
+// CHECK: ex::in_rows O(count(r)*iter@N) incomplete
+// CHECK: ex::in_named_row O(n*iter@N) incomplete
+// CHECK: ex::copied_before O(count(g)*log(count(g)))
+// CHECK: ex::copied_after O(count(g)*log(count(g)))
+// A pointer that is assigned to is still a bound, by its own name.
+// CHECK: ex::pointer_assigned O(e)
+// CHECK: ex::call_pointer_assigned O(pointer_assigned::e)
+// What is at the iterator has the name of that already.
+// CHECK: ex::call_row_at O(count(*row_at::f))
+// CHECK: ex::call_row_copied O(count(*row_copied::f))
+//
+// Something else changes it:
+// CHECK: ex::swapped O(count(f)*log(count(f)))
+// CHECK: ex::call_swapped O(count(swapped::f)*log(count(swapped::f)))
+// CHECK: ex::tied O(count(f)*log(count(f)))
+// CHECK: ex::by_reference O(count(f)*log(count(f)))
+// CHECK: ex::in_lambda O(count(f)*log(count(f)))
+// CHECK: ex::in_generic_lambda O(count(lambda@N::f)*log(count(lambda@N::f)))
+// CHECK: ex::captured_by_reference O(count(f)*log(count(f)))
+// CHECK: ex::returned_by_lambda O(count(f)*log(count(f)))
+// CHECK: ex::exchanged O(count(f)*log(count(f)))
+// CHECK: ex::through_pointer O(count(f)*log(count(f)))
+// CHECK: ex::through_reference O(count(f)*log(count(f)))
+// CHECK: ex::through_cast O(count(f)*log(count(f)))
+// CHECK: ex::through_tuple O(count(f)*log(count(f)))
+// CHECK: ex::through_nested_tuple O(count(f)*log(count(f)))
+// CHECK: ex::through_wrapper O(count(f)*log(count(f))) incomplete
+// CHECK: ex::result_assigned O(count(f)*log(count(f)))
+// CHECK: ex::result_referenced O(count(f)*log(count(f)))
+// CHECK: ex::in_conditional O(count(f)*log(count(f)))
+// CHECK: ex::by_name_of_operator O(count(f)*log(count(f)))
+//
+// What is assigned looks like it is in `a`: an algorithm that returns where it stopped writing, the same member
+// function of another container, and a pointer, also in an object, that leads to another vector.
+// CHECK: ex::end_of_copy O(count(f)*log(count(f)))
+// CHECK: ex::erased_from_other O(count(f)*log(count(f))) incomplete
+// CHECK: ex::other_pointee O(count(f)*log(count(f)))
+// CHECK: ex::Cursor::other_pointee O(count(f)*log(count(f)))
+// CHECK: ex::end_of_other_copy O(count(f)*log(count(f)))
+//
+// A pointer that leaves is not the start of a part of anything either: here the loop runs n + off[i + 1] - off[i]
+// times, and not once for each element.
+// CHECK: ex::between_offsets O(n*iter@N) incomplete
+//
+// Gap: what follows a part of a text can be reached from it: this counts in all of `text`.
+// XFAIL: ex::after_token O(count(text))
+//
+// A `static` variable keeps the place from the first call, and any function can change a global one.
+// CHECK: ex::kept_from_first_call O(count(f)*log(count(f)))
+// CHECK: ex::constant_from_first_call O(count(f)*log(count(f)))
+// CHECK: ex::global O(count(cursor)*log(count(cursor)))
+//
+// Controls: these stay in `v`, whatever is done with them.
+// CHECK: ex::next O(count(v)*log(count(v))) complete
+// CHECK: ex::find O(count(v)) complete
+// CHECK: ex::erase O(count(v)*log(count(v))) incomplete
+// CHECK: ex::unique O(count(v)*log(count(v))) complete
+// CHECK: ex::plus O(count(v)*log(count(v))) complete
+// CHECK: ex::steps O(count(v)*log(count(v))) complete
+// CHECK: ex::partition O(count(v)*log(count(v))) complete
+// CHECK: ex::start_again O(count(v)*log(count(v))) complete
+// CHECK: ex::best O(count(v)*log(count(v))) complete
+// CHECK: ex::take_turns O(count(v)*log(count(v))) complete
+// CHECK: ex::written_after O(count(a) + count(v)*log(count(v))) complete
+// CHECK: ex::found_in_range O(count(v)*log(count(v))) incomplete
+// CHECK: ex::moved_from O(count(v)*log(count(v))) complete
+// CHECK: ex::one_of_two O(count(v)*log(count(v))) complete
+// CHECK: ex::lookup O(log(count(m)) + count(m)) complete
+// CHECK: ex::Table::member O(count(items)*log(count(items))) complete
+// CHECK: ex::walk O(count(v)) complete
+// CHECK: ex::pointers O(count(v)*log(count(v))) complete
+// CHECK: ex::passed_on O(count(v)*log(count(v))) complete
+// CHECK: ex::read_by_lambda O(count(v)*log(count(v))) complete
+// CHECK: ex::converted O(count(v)*log(count(v))) complete
+// CHECK: ex::returned O(count(v)*log(count(v))) complete
+// CHECK: ex::in_pair O(count(v)*log(count(v))) complete
+// CHECK: ex::in_made_pair O(count(v)*log(count(v))) complete
+// CHECK: ex::stored O(count(v)*log(count(v))) complete
+// CHECK: ex::constant_global O(count(table)*log(count(table))) complete
+// CHECK: ex::each_row O(count(rows) + total(rows)) complete
+// An iterator without a container at the start has a name of its own in any case.
+// CHECK: ex::each_row_outside O(count(f)*count(rows)) complete
+//
+// A template that is not instantiated says that not everything is known.
+// CHECK: ex::in_template O(count(v)*log(count(v)) + unknown(begin) + unknown(end)) incomplete
+
+#include <algorithm>
+#include <functional>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace ex {
+using Row = std::vector<int>;
+using Rows = std::vector<Row>;
+using It = Row::iterator;
+
+int end_assigned(Row const &a, Row const &b) {
+    int s = 0;
+    auto l = a.end();
+    l = b.end();
+    for (auto it = b.begin(); it != l; ++it) {
+        s += *it;
+    }
+    return s;
+}
+
+int assigned(Row const &a, Row const &b) {
+    auto f = a.begin();
+    auto l = a.end();
+    f = b.begin();
+    l = b.end();
+    int s = 0;
+    for (; f != l; ++f) {
+        s += *f;
+    }
+    return s;
+}
+int call_assigned(Row const &y, Row const &z) { return assigned(y, z); }
+
+int in_branch(Row &a, Row &b, bool c) {
+    auto f = a.begin();
+    auto l = a.end();
+    if (c) {
+        f = b.begin();
+        l = b.end();
+    }
+    int s = 0;
+    for (; f != l; ++f) {
+        s += *f;
+    }
+    return s;
+}
+
+int copied_after_branch(Row &a, Row &b, bool c) {
+    auto l = a.end();
+    auto f = a.begin();
+    if (c) {
+        f = b.begin();
+        l = b.end();
+    }
+    int s = 0;
+    for (auto i = f; i != l; ++i) {
+        s += *i;
+    }
+    return s;
+}
+
+// b can be walked for each row
+int in_rows(Rows const &r, Row const &b) {
+    int s = 0;
+    for (auto const &a : r) {
+        auto l = a.end();
+        auto f = a.begin();
+        if (s > 3) {
+            f = b.begin();
+            l = b.end();
+        }
+        for (; f != l; ++f) {
+            s += *f;
+        }
+    }
+    return s;
+}
+int in_named_row(Rows const &r, Row const &b, int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i) {
+        auto const &a = r[i];
+        auto f = a.begin();
+        auto l = a.end();
+        if (s > 3) {
+            f = b.begin();
+            l = b.end();
+        }
+        for (; f != l; ++f) {
+            s += *f;
+        }
+    }
+    return s;
+}
+
+// a copy is as good as what it is a copy of
+void copied_before(Row &a, Row &b) {
+    auto f = a.begin();
+    auto g = f;
+    g = b.begin();
+    std::sort(g, b.end());
+}
+void copied_after(Row &a, Row &b) {
+    auto f = a.begin();
+    f = b.begin();
+    auto g = f;
+    std::sort(g, b.end());
+}
+
+int pointer_assigned(Row const &a, Row const &b) {
+    int const *p = a.data();
+    int const *e = p + a.size();
+    p = b.data();
+    e = p + b.size();
+    int s = 0;
+    for (; p != e; ++p) {
+        s += *p;
+    }
+    return s;
+}
+int call_pointer_assigned(Row const &y, Row const &z) { return pointer_assigned(y, z); }
+
+int row_at(Rows const &a, Rows const &b) {
+    auto f = a.begin();
+    f = b.begin();
+    Row const &x = *f;
+    int s = 0;
+    for (int v : x) {
+        s += v;
+    }
+    return s;
+}
+int call_row_at(Rows const &y, Rows const &z) { return row_at(y, z); }
+int row_copied(Rows const &a, Rows const &b) {
+    auto f = a.begin();
+    f = b.begin();
+    Row const x = *f;
+    int s = 0;
+    for (int v : x) {
+        s += v;
+    }
+    return s;
+}
+int call_row_copied(Rows const &y, Rows const &z) { return row_copied(y, z); }
+
+void swapped(Row &a, Row &b) {
+    auto f = a.begin();
+    auto l = a.end();
+    auto g = b.begin();
+    auto m = b.end();
+    std::swap(f, g);
+    std::swap(l, m);
+    std::sort(f, l);
+}
+void call_swapped(Row &y, Row &z) { swapped(y, z); }
+
+void tied(Row &a, Row &b) {
+    auto f = a.begin();
+    auto l = a.end();
+    std::tie(f, l) = std::pair(b.begin(), b.end());
+    std::sort(f, l);
+}
+
+void move_to(It &f, It &l, Row &v) {
+    f = v.begin();
+    l = v.end();
+}
+void by_reference(Row &a, Row &b) {
+    auto f = a.begin();
+    auto l = a.end();
+    move_to(f, l, b);
+    std::sort(f, l);
+}
+
+void in_lambda(Row &a, Row &b) {
+    auto f = a.begin();
+    auto l = a.end();
+    auto next = [&] {
+        f = b.begin();
+        l = b.end();
+    };
+    next();
+    std::sort(f, l);
+}
+
+void in_generic_lambda(Row &a, Row &b) {
+    auto go = [](auto &x, auto &y) {
+        auto f = x.begin();
+        auto l = x.end();
+        f = y.begin();
+        l = y.end();
+        std::sort(f, l);
+    };
+    go(a, b);
+}
+
+void captured_by_reference(Row &a, Row &b) {
+    auto f = a.begin();
+    auto go = [&g = f, &b] { g = b.begin(); };
+    go();
+    std::sort(f, b.end());
+}
+
+void returned_by_lambda(Row &a, Row &b) {
+    auto f = a.begin();
+    auto get = [&]() -> It & { return f; };
+    get() = b.begin();
+    std::sort(f, b.end());
+}
+
+void exchanged(Row &a, Row &b) {
+    auto f = a.begin();
+    auto l = a.end();
+    std::exchange(f, b.begin());
+    std::exchange(l, b.end());
+    std::sort(f, l);
+}
+
+void through_pointer(Row &a, Row &b) {
+    int *f = a.data();
+    int *l = f + a.size();
+    int **q = &f;
+    *q = b.data();
+    q = &l;
+    *q = b.data() + b.size();
+    std::sort(f, l);
+}
+
+void through_reference(Row &a, Row &b) {
+    auto f = a.begin();
+    auto l = a.end();
+    auto &g = f;
+    auto &m = l;
+    g = b.begin();
+    m = b.end();
+    std::sort(f, l);
+}
+
+void through_cast(Row &a, Row &b) {
+    auto f = a.begin();
+    auto const &g = f;
+    const_cast<It &>(g) = b.begin();
+    std::sort(f, b.end());
+}
+
+void through_tuple(Row &a, Row &b) {
+    auto f = a.begin();
+    std::tuple<It &> t(f);
+    std::get<0>(t) = b.begin();
+    std::sort(f, b.end());
+}
+
+void through_nested_tuple(Row &a, Row &b) {
+    auto f = a.begin();
+    std::tuple<std::tuple<It &>> t(f);
+    std::get<0>(std::get<0>(t)) = b.begin();
+    std::sort(f, b.end());
+}
+void through_wrapper(Row &a, Row &b) {
+    auto f = a.begin();
+    std::pair<std::reference_wrapper<It>, int> p(f, 0);
+    p.first.get() = b.begin();
+    std::sort(f, b.end());
+}
+
+void result_assigned(Row &a, Row &b) {
+    auto f = a.begin();
+    (++f) = b.begin();
+    std::sort(f, b.end());
+}
+void result_referenced(Row &a, Row &b) {
+    auto f = a.begin();
+    auto &g = f = a.begin();
+    g = b.begin();
+    std::sort(f, b.end());
+}
+
+void in_conditional(Row &a, Row &b, bool c) {
+    auto f = a.begin();
+    auto g = b.begin();
+    (c ? f : g) = b.begin();
+    std::sort(f, b.end());
+}
+
+void by_name_of_operator(Row &a, Row &b) {
+    auto f = a.begin();
+    f.operator=(b.begin());
+    std::sort(f, b.end());
+}
+
+// the elements of a are copied to the start of b
+void end_of_copy(Row &a, Row &b) {
+    auto f = a.begin();
+    f = std::copy(f, a.end(), b.begin());
+    std::sort(f, b.end());
+}
+
+void erased_from_other(Row &a, Row &b) {
+    auto f = a.begin();
+    f = b.erase(b.begin());
+    std::sort(f, b.end());
+}
+
+void other_pointee(Row *a, Row *b) {
+    auto f = a->begin();
+    auto l = a->end();
+    a = b;
+    f = a->begin();
+    l = a->end();
+    std::sort(f, l);
+}
+
+struct Cursor {
+    Row *row;
+    void other_pointee(Row &b) {
+        auto f = row->begin();
+        auto l = row->end();
+        row = &b;
+        f = row->begin();
+        l = row->end();
+        std::sort(f, l);
+    }
+};
+
+void end_of_other_copy(Row &a, Row &b) {
+    auto f = a.begin();
+    f = std::remove_copy(f, a.end(), b.begin(), 0);
+    std::sort(f, b.end());
+}
+
+int between_offsets(Row const &d, Row const &off, int n) {
+    int s = 0;
+    int const *f = d.data();
+    auto &g = f;
+    for (int i = 0; i < n; ++i) {
+        g = d.data();
+        int const *p = f + off[i];
+        g = d.data() + n;
+        for (; p != f + off[i + 1]; ++p) {
+            ++s;
+        }
+    }
+    return s;
+}
+
+long after_token(std::string_view text, std::string_view token) {
+    char const *p = token.data();
+    p += token.size();
+    return std::count(p, text.data() + text.size(), ',');
+}
+
+void constant_from_first_call(Row &a) {
+    static auto const f = a.begin();
+    static auto const l = a.end();
+    std::sort(f, l);
+}
+void kept_from_first_call(Row &a) {
+    static auto f = a.begin();
+    static auto l = a.end();
+    std::sort(f, l);
+}
+
+Row table(1000);
+It cursor = table.begin();
+void move_cursor(Row &b) { cursor = b.begin(); }
+void global(Row &b) { std::sort(cursor, b.end()); }
+
+void next(Row &v) {
+    auto it = v.begin();
+    it = std::next(it);
+    std::sort(it, v.end());
+}
+
+int find(Row &v) {
+    auto it = v.begin();
+    it = std::find(it, v.end(), 1);
+    return static_cast<int>(std::count(it, v.end(), 2));
+}
+
+void erase(Row &v) {
+    auto it = v.begin();
+    it = v.erase(it);
+    std::sort(it, v.end());
+}
+
+void unique(Row &v) {
+    auto e = v.end();
+    auto b = v.begin();
+    std::sort(b, e);
+    e = std::unique(b, e);
+    std::reverse(b, e);
+}
+
+void plus(Row &v) {
+    auto it = v.begin();
+    it = it + 1;
+    std::sort(it, v.end());
+}
+
+void steps(Row &v) {
+    auto it = v.begin();
+    ++it;
+    it += 2;
+    std::advance(it, 1);
+    std::sort(it, v.end());
+}
+
+void partition(Row &v) {
+    auto b = v.begin();
+    b = std::partition(b, v.end(), [](int x) { return x < 0; });
+    std::sort(b, v.end());
+}
+
+void start_again(Row &v) {
+    auto it = v.begin();
+    ++it;
+    it = v.begin();
+    std::sort(it, v.end());
+}
+
+void best(Row &v) {
+    auto most = v.begin();
+    for (auto it = v.begin(); it != v.end(); ++it) {
+        if (*it > *most) {
+            most = it;
+        }
+    }
+    std::sort(most, v.end());
+}
+
+// what each of the two starts with is assigned to the other
+void take_turns(Row &v) {
+    auto f = v.begin();
+    auto g = f;
+    f = g;
+    g = f;
+    std::sort(g, v.end());
+}
+
+void written_after(Row const &a, Row &v) {
+    auto f = v.begin();
+    f = std::copy(a.begin(), a.end(), f);
+    std::sort(f, v.end());
+}
+
+void found_in_range(Row &v) {
+    auto f = v.begin();
+    f = std::ranges::find(v, 1);
+    f = std::ranges::find(f, v.end(), 2);
+    std::sort(f, v.end());
+}
+
+void moved_from(Row &v) {
+    auto f = v.begin();
+    auto g = v.begin();
+    g = std::move(f);
+    std::optional<It> kept(f);
+    std::sort(g, v.end());
+}
+
+void one_of_two(Row &v, bool c) {
+    auto f = v.begin();
+    f = c ? f + 1 : v.begin();
+    std::sort(f, v.end());
+}
+
+int lookup(std::map<int, int> const &m, int k) {
+    auto it = m.begin();
+    it = m.find(k);
+    return static_cast<int>(std::count_if(it, m.end(), [](auto const &entry) { return entry.second > 0; }));
+}
+
+struct Table {
+    Row items;
+    int at;
+    void member() {
+        auto f = items.begin();
+        f = this->items.begin() + at;
+        std::sort(f, items.end());
+    }
+};
+void member(Table &t) { t.member(); }
+
+int walk(Row const &v) {
+    auto it = v.begin();
+    auto const e = v.end();
+    int s = 0;
+    while (it != e) {
+        s += *it++;
+    }
+    return s;
+}
+
+long pointers(Row &v) {
+    int *p = v.data();
+    int *e = p + v.size();
+    p[0] = 1;
+    *p = 2;
+    std::sort(p, e);
+    return e - p;
+}
+
+void take(It, It const &) {}
+void passed_on(Row &v) {
+    auto f = v.begin();
+    auto l = v.end();
+    take(f, l);
+    take(l, f);
+    std::sort(f, l);
+}
+
+void read_by_lambda(Row &v) {
+    auto f = v.begin();
+    auto l = v.end();
+    auto copies = [f, l] { return l - f; };
+    auto refers = [&] { return *f; };
+    auto names = [&f] { return *f; };
+    std::sort(f, l + copies() - copies() + refers() - names());
+}
+
+Row::const_iterator converted(Row &v) {
+    auto f = v.begin();
+    Row::const_iterator g = f;
+    std::sort(f, v.end());
+    return g;
+}
+
+It returned(Row &v) {
+    auto f = v.begin();
+    std::sort(f, v.end());
+    return f;
+}
+
+auto in_pair(Row &v) {
+    auto f = v.begin();
+    auto l = v.end();
+    std::sort(f, l);
+    return std::pair(f, l);
+}
+auto in_made_pair(Row &v) {
+    auto f = v.begin();
+    auto l = v.end();
+    std::sort(f, l);
+    return std::make_pair(f, l);
+}
+
+void stored(Row &v, std::vector<It> &places) {
+    auto f = v.begin();
+    places.push_back(f);
+    places.emplace_back(f);
+    std::sort(f, v.end());
+}
+
+int *const first = table.data();
+void constant_global() { std::sort(first, first + table.size()); }
+
+void each_row(Rows &rows) {
+    for (auto &r : rows) {
+        auto f = r.begin();
+        f = std::next(f);
+        std::reverse(f, r.end());
+    }
+}
+void each_row_outside(Rows &rows) {
+    auto f = It{};
+    for (auto &r : rows) {
+        f = r.begin();
+        std::reverse(f, r.end());
+    }
+}
+
+template <class C> void in_template(C &v) {
+    auto f = v.begin();
+    auto l = v.end();
+    std::sort(f, l);
+}
+} // namespace ex
