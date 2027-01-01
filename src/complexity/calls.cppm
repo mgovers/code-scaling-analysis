@@ -1549,7 +1549,16 @@ export class CallAnalyzer {
         Bindings bindings;
         bindArguments(bindings.arguments, summary, def, call);
         bindClosures(bindings, call);
-        return inCallerTerms(summary.cost, def, bindings);
+        Poly result = inCallerTerms(summary.cost, def, bindings);
+        // EXPERIMENT: a name is read as of the start of the function that prints it, so nothing may change here either
+        auto const *caller = definition(evaluator_.currentFunction());
+        for (auto const &[monomial, coefficient] : result.terms)
+            for (auto const &[size, exponent] : monomial)
+                if (size.name().isTimed && caller &&
+                    loops_.changes().mayChangeElements(caller->getBody(), caller->getBody(),
+                                                       size.kind() == SizeKind::plain))
+                    evaluator_.leaveOut("(changes of elements behind an iterator)");
+        return result;
     }
 
     // By parameter. There can be more than one for the parameters of a function that made several closures.
@@ -1658,14 +1667,21 @@ export class CallAnalyzer {
                                      .variable = range.variable,
                                      .begin = before.size() + range.begin,
                                      .length = range.length,
-                                     .isReach = isReach}};
+                                     .isReach = isReach,
+                                     .isTimed = true}};
         };
         // `container` is that of a start
         auto const inContainer = [&](Starts::Container const &start) {
             Name range = symbols_.name(start.what);
-            if (start.isBehind)
+            bool isReach = start.isBehind;
+            if (range.text.starts_with('*') && range.begin == 1 && range.begin + range.length == range.text.size()) {
+                range.text.erase(0, 1); // `(*p).begin()` is `p->begin()`
+                range.begin = 0;
+                isReach = true;
+            }
+            if (isReach)
                 range.text += "[...]";
-            return elementOf(range, start.isBehind);
+            return elementOf(range, isReach);
         };
         std::vector<Poly> values;
         auto const add = [&](Poly value) {
@@ -1694,7 +1710,7 @@ export class CallAnalyzer {
             add(inCallerTerms(Poly::symbol(inContainer(start)), callee, bindings, depth + 1));
         // the names are about the sizes at the call
         if (auto const *def = definition(owner(variable));
-            def && loops_.changes().mayChangeElements(def->getBody(), def->getBody()))
+            def && loops_.changes().mayChangeElements(def->getBody(), def->getBody(), kind == SizeKind::plain))
             evaluator_.leaveOut("(changes of elements behind an iterator)");
         return std::ranges::fold_left(values, Poly{}, std::plus{});
     }

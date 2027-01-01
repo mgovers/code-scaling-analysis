@@ -39,17 +39,29 @@ Consequences:
   are treated like any size that varies. If it does not, `total(R.path)` is a constant of that loop.
 - Recursion: R of the parameter maps to R of the parameter; what does not is a region of its own.
 
-## 2. Conditions as the experiment checks them
+## 2. Time: what the first round of the spar changed
+
+The lemma bounds the sizes *at the call*. A printed name is read *at the start of the function that prints it*. Between
+the two, a container can get other contents (`v.swap(w)`, `v[0].c = std::move(big)`), while every iterator stays where it
+is. So the lemma needs one more condition, which also replaces M4 and the "during the call" of O2:
+
+- **Still (S).** In every function that the name passes through, from its start to the last step, no container or element
+  that the name can be about changes, by any name. If that is not proven, the result says so.
+
+A name is a triple then: a region, a path, and a time, and S is what makes the time irrelevant.
+
+## 3. Conditions as the experiment checks them
 
 A name of an element behind an iterator gets a flag, `Name::isReach`: "any element that this iterator can get to", instead
 of "the one that it is at". Only such a name may be filled in for an iterator that moves, and only from where it *started*.
+A second flag, `Name::isTimed`, stays with the name in all callers, so that each of them checks S.
 
 | condition | proof in the experiment |
 |---|---|
 | M1, stays inside | `Origin` of the names fix part 2, which now collects where an iterator can have started (`iteratorStarts`): containers, and parameters by value. Every assigned value has to have a start as well. Otherwise the name stays `f::first->c`. |
 | M2, a stored element | the iterator is a pointer or of a class that `visitsOf` lists as `elements`; what it is converted to has the same element type (not a base class); the container owns its elements (`ownsElements`, an array, or a class whose `begin()` and `end()` are those of such a member), so no `span` or `string_view` |
 | M3, the path | the printed path after `*p`, `p->` or `p[...]` is kept as it is; what it goes through is as today |
-| M4, same sizes | `mayChangeElements`: a list of what only reads or moves. If that is not proven, the name is still given, but the result lists `(changes of elements behind an iterator)` and is incomplete |
+| S, still | `mayChangeElements`, for the function with the iterator and for each caller: a list of what only reads or moves, also in functions that it calls. If that is not proven, the name is still given, but the result lists `(changes of elements behind an iterator)` and is incomplete |
 | O1, once | a `for` with `++p` or `--p` as a step, and `courseOf` says that each iteration has another one |
 | O2, same places | `mayChangeElements` for the loop, and `Walk::isKept` as for a local iterator |
 
@@ -58,7 +70,7 @@ If several starts are possible, their sizes are added. `max(v)` is used for `*p`
 At a call, each argument for the parameter is looked up with the same function, so a name can go through several calls. If
 the argument has no proven start, such as `&x`, `s.data()` of a view or `node->next`, the name stays one of its own.
 
-## 3. First pull request
+## 4. First pull request
 
-Only the largest element: M1 to M4, without `total`. It adds `Name::isReach`, `iteratorStarts`, `elementsSize` at the place
-where a cost gets the terms of the caller, and `mayChangeElements`. Once (O1, O2) is the second one.
+Only the largest element: M1 to M3 and S, without `total`. It adds the two flags, `iteratorStarts`, `elementsSize` at the
+place where a cost gets the terms of the caller, and `mayChangeElements`. Once (O1, O2) is the second one.

@@ -469,6 +469,7 @@ export class Symbols {
             std::string const spelled = variable->getNameAsString();
             Name result = name.withRoot(Name::of(own ? spelled : scope + spelled, *name.variable));
             result.isReach = name.isReach;
+            result.isTimed = name.isTimed;
             return result;
         }
         // the variable cannot be replaced inside the text, so qualify all of it: `f::(end - begin)`
