@@ -94,9 +94,13 @@ class ToolKey(unittest.TestCase):
         self.assertNotIn(None, keys)
         self.assertEqual(len(set(keys)), len(keys))
 
-    def test_documentation_of_the_base(self) -> None:
+    def test_no_effect_in_the_base(self) -> None:
         before = self.key()
         self.write("README.md")
+        self.write("tests/cases/new/new.cpp")
+        self.commit()
+        self.assertEqual(self.key(), before)
+        self.git("rm", "-qr", "tests/cases")
         self.commit()
         self.assertEqual(self.key(), before)
 

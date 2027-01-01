@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
-"""Decide whether the results or the release build of csa-complexity can differ between a commit and HEAD.
+"""Decide whether csa-complexity can differ between a commit and HEAD.
 
 Usage, in the repository: needs_comparison.py base [--summary file] [--output file]
 
@@ -18,20 +18,25 @@ import subprocess
 import sys
 from pathlib import Path
 
-# What the "Compare with main" check does not read when it builds, compares and tests. No run on main finds a mistake in
-# this list, so an entry needs a proof: look for what reads the file, in the CMake files, the tests, src/compare, the
-# workflow and uv. A pattern for a whole directory also covers files that do not exist yet. Markdown is not listed for
-# tests/ and src/: a new directory in tests/cases is a test case, whatever is in it. If something that is built, tested
-# or compared starts to include, read or link to a listed file, take that file off the list. The key of a stored tool,
-# in tool_key.py, leaves out these files as well.
+# What cannot change the tool of the "Compare with main" check, neither how it is built nor what it gives for the same
+# input. No run on main finds a mistake in this list, so an entry needs a proof: look for what reads the file, in the
+# CMake files, the tests, src/compare, the workflow and uv. A pattern for a whole directory also covers files that do
+# not exist yet. If something that builds the tool starts to include, read or link to a listed file, or the comparison
+# starts to fail without one, take that file off the list. The key of a stored tool, in tool_key.py, leaves out these
+# files as well.
 NO_EFFECT = re.compile(
     r"""[^/]*\.md | docs/.*\.md | LICENSE | LICENSES/.*    # uv only has the name of README.md, and does not open it
     | \.agents/.* | \.claude/.* | \.vscode/.*
     | REUSE\.toml | \.clang-format | \.gersemirc | \.pre-commit-config\.yaml    # for "Formatting and licenses"
     | \.github/(ISSUE_TEMPLATE/.* | dependabot\.yml | workflows/weekly\.yml)
-    # for "Build and test", which also runs the only test that reads src/tidy and tests/tidy. That test does not use the
-    # build, so the release build adds nothing to it
-    | \.clang-tidy | src/tidy/.* | tests/tidy/.*
+    # for "Build and test", which also runs the only test that reads src/tidy. That test does not use the build, so the
+    # release build adds nothing to it
+    | \.clang-tidy | src/tidy/.*
+    # The tests. Not a CMakeLists.txt, which is part of the CMake project of the tool, and not standard_headers.cpp,
+    # which the workflow names: without it, the comparison fails. "Build and test" builds and runs the tests, but not
+    # with the release preset, whose warnings are errors too: what fails only there is found by the next pull request
+    # that runs this check
+    | tests/(?!(.*/)?CMakeLists\.txt$ | compare/standard_headers\.cpp$).*
     """,
     re.VERBOSE,
 )
@@ -63,7 +68,8 @@ def main() -> None:
 
     reason = (
         f"Nothing was built, compared or tested here. All files that this pull request changes ({len(changed)}) are on "
-        "the list of files that cannot change the results or the release build, in `src/compare/needs_comparison.py`."
+        "the list of files that cannot change the tool, in `src/compare/needs_comparison.py`. Tests are on it and "
+        "were not built or run with the release preset here."
     )
     print(reason)
     if options.summary:

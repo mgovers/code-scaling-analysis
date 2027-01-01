@@ -20,13 +20,19 @@ NO_EFFECT = (
     ".clang-tidy",
     "src/tidy/check_tidy.py",
     ".github/workflows/weekly.yml",
+    # no part of the tool
+    "tests/cases/loops/loops.cpp",
+    "tests/cases/new/notes.md",
+    "tests/test_cases.cpp",
+    "tests/cli/helpers.cmake",
 )
 # next to what has no effect, or with a name that looks like it
 EFFECT = (
     SOURCE,
-    "tests/cases/new/notes.md",
-    "tests/cases/loops/loops.cpp",
     "tests/CMakeLists.txt",
+    "tests/cases/CMakeLists.txt",
+    "tests/compare/standard_headers.cpp",
+    "src/tests/test_cases.cpp",
     "docs/CMakeLists.txt",
     "README.md\n.cpp",
     ".github/workflows/checks.yml",
@@ -101,7 +107,7 @@ class NeedsComparison(unittest.TestCase):
     def test_renamed(self) -> None:
         for old, new, skipped in (
             ("README.md", "NOTES.md", True),
-            ("NOTES.md", "tests/NOTES.md", False),
+            ("NOTES.md", "src/NOTES.md", False),
             (SOURCE, "calls.md", False),
         ):
             with self.subTest(new):

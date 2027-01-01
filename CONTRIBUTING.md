@@ -111,8 +111,9 @@ of the base and that of the merge. The report is in the summary of the check, an
 changed does not make the check fail: you and the reviewer decide whether it is right. The check fails if nothing could be
 compared, if the release build or its tests fail, or if only the new tool crashes, fails or exceeds the time limit on an
 input. It skips all of this, and says so in the summary, if every changed file is on
-[a list](src/compare/needs_comparison.py) of what cannot change a result or the release build, such as documentation. To
-compare on other code, or before you push, build both versions and run:
+[a list](src/compare/needs_comparison.py) of what cannot change the tool, such as documentation and most of `tests/`. Such
+a pull request does not build or run its tests with the `release` preset. To compare on other code, or before you push,
+build both versions and run:
 
 ```bash
 uv run src/compare/compare_tools.py <tool of main> <new tool> <files or directories> -- -std=c++23
