@@ -49,7 +49,8 @@ class NotComparableError(Exception):
 # --- reading a result
 
 
-# what is read of the JSON output. `class` is a keyword, so this one cannot be written as a class
+# what is expected of the JSON output, not checked: read_result reports an entry that does not fit.
+# `class` is a keyword, so this one cannot be written as a class
 RawEntry = TypedDict(
     "RawEntry",
     {
