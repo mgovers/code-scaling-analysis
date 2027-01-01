@@ -11,8 +11,12 @@ A tool to analyze the scaling of source code
 functions from the AST, as a symbolic polynomial in loop/range sizes. Input that does not fully compile is analyzed as
 far as Clang's error recovery allows.
 
-Building needs [uv](https://docs.astral.sh/uv/) and LLVM/Clang 23 with development files, with its `clang++` on the
-`PATH`. [CONTRIBUTING.md](CONTRIBUTING.md) has the details, and how to change the tool.
+**Disclaimer:** This project is developed mostly agentically. I value keeping the quality high and do a quick review on
+all PRs, but I do not guarantee that all the code is in its optimal condition at any point in time.
+
+Building needs LLVM/Clang 23 with development files, with its `clang++` on the `PATH`. [uv](https://docs.astral.sh/uv/)
+is recommended for installing the build dependencies. [CONTRIBUTING.md](CONTRIBUTING.md) has the details, and how to
+change the tool.
 
 ```bash
 uv sync
