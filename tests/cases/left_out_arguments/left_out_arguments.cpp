@@ -1,0 +1,210 @@
+// SPDX-FileCopyrightText: Martijn Govers <martygovers@hotmail.com>
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A function that is called with fewer arguments than it has parameters evaluates its default arguments in every call.
+// If the library calls it, there is no expression for that in the code. `slow` goes through the global `table`, and
+// `slow_too` through `other`.
+//
+// A call in the code has the default argument as an expression. An algorithm that leaves it out costs the same:
+//
+// CHECK: ex::ordinary O(count(table)*count(v)) complete
+// XFAIL: ex::for_each_lambda O(count(table)*count(v))
+// XFAIL: ex::accumulate_lambda O(count(table)*count(v))
+// XFAIL: ex::named_lambda O(count(table)*count(v))
+// XFAIL: ex::each_row O(count(table)*total(rows) + count(rows))
+//
+// a comparator with a third parameter, for each comparison
+//
+// XFAIL: ex::sorts O(count(table)*count(v)*log(count(v)))
+//
+// several default arguments, each of which is evaluated, and one that makes an object with a slow constructor
+//
+// XFAIL: ex::several O(count(table)*count(v) + count(other)*count(v))
+// XFAIL: ex::new_object O(count(table)*count(v))
+//
+// Function objects: a plain one, one that inherits the operator, one with two of them (for an `int`, the one with the
+// slow default argument runs), one from a class template, and a generic lambda.
+//
+// XFAIL: ex::object O(count(table)*count(v))
+// XFAIL: ex::inherited O(count(table)*count(v))
+// XFAIL: ex::overloaded O(count(table)*count(v))
+// XFAIL: ex::class_template O(count(table)*count(v))
+// XFAIL: ex::generic O(count(table)*count(v))
+//
+// A constructor can have a default argument too, and still be the one that copies. It runs for each element that is
+// passed by value. In the code, a copy has an expression for it.
+//
+// CHECK: ex::ordinary_copy O(count(table)) complete
+// XFAIL: ex::passes_copies O(count(table)*count(v))
+//
+// A default argument that copies a container: the copy is listed and not counted, as in a call in the code.
+//
+// XFAIL: ex::copies_table O(count(v)) incomplete
+//
+// For a `double`, the operator with a default argument runs, which gives the object itself to an algorithm over
+// `table`. That is not followed any further, so what it costs there is not known.
+//
+// XFAIL: ex::with_itself O(count(table)*count(v)*unknown(ex::Itself::operator())) incomplete
+//
+// controls: default arguments that are constant, such as the size of a parameter, which is not evaluated
+//
+// CHECK: ex::constant O(count(v)) complete
+// CHECK: ex::constant_object O(count(v)) complete
+// CHECK: ex::size_of_parameter O(count(v)) complete
+//
+// A function is given to an algorithm as a pointer. That has no default arguments: the algorithm has to pass all.
+//
+// CHECK: ex::function_pointer O(count(v)*log(count(v))) complete
+//
+// `accumulate` passes two arguments, so nothing is left out. Clang does not even make the default argument of an
+// instance of a template then.
+//
+// CHECK: ex::passes_all O(count(v)) complete
+// CHECK: ex::passes_all_generic O(count(v)) complete
+// CHECK: ex::passes_all_template O(count(v)) complete
+//
+// other places where the code has an expression for what is left out: a member, and a constructor that is inherited
+//
+// CHECK: ex::member_initializer O(count(table)) complete
+// CHECK: ex::inherited_constructor O(count(table)) complete
+
+#include <algorithm>
+#include <numeric>
+#include <vector>
+
+namespace ex {
+using Row = std::vector<int>;
+Row table;
+Row other;
+int slow() {
+    int sum = 0;
+    for (int const x : table) {
+        sum += x;
+    }
+    return sum;
+}
+int slow_too() {
+    int sum = 0;
+    for (int const x : other) {
+        sum += x;
+    }
+    return sum;
+}
+
+int add(int x, int y = slow()) { return x + y; }
+int ordinary(Row const &v) {
+    int sum = 0;
+    for (int const x : v) {
+        sum += add(x);
+    }
+    return sum;
+}
+void for_each_lambda(Row &v) {
+    std::for_each(v.begin(), v.end(), [](int &x, int y = slow()) { x = y; });
+}
+int accumulate_lambda(Row const &v) {
+    return std::accumulate(v.begin(), v.end(), 0, [](int sum, int x, int y = slow()) { return sum + x * y; });
+}
+auto named_lambda(Row const &v) {
+    auto const is_larger = [](int x, int y = slow()) { return x > y; };
+    return std::count_if(v.begin(), v.end(), is_larger);
+}
+void each_row(std::vector<Row> &rows) {
+    for (auto &row : rows) {
+        std::for_each(row.begin(), row.end(), [](int &x, int y = slow()) { x = y; });
+    }
+}
+void sorts(Row &v) {
+    std::sort(v.begin(), v.end(), [](int a, int b, int y = slow()) { return a * y < b * y; });
+}
+auto several(Row const &v) {
+    return std::count_if(v.begin(), v.end(), [](int x, int y = slow(), int z = slow_too()) { return x > y + z; });
+}
+struct Made {
+    int k;
+    Made() : k{slow()} {}
+};
+auto new_object(Row const &v) {
+    return std::count_if(v.begin(), v.end(), [](int x, int y = Made{}.k) { return x > y; });
+}
+
+struct Larger {
+    bool operator()(int x, int y = slow()) const { return x > y; }
+};
+struct Inheriting : Larger {};
+struct Overloaded {
+    bool operator()(int x, int y = slow()) const { return x > y; }
+    bool operator()(Row const &x) const { return x.empty(); }
+};
+template <class T> struct LargerT {
+    bool operator()(T x, T y = slow()) const { return x > y; }
+};
+auto object(Row const &v) { return std::count_if(v.begin(), v.end(), Larger{}); }
+auto inherited(Row const &v) { return std::count_if(v.begin(), v.end(), Inheriting{}); }
+auto overloaded(Row const &v) { return std::count_if(v.begin(), v.end(), Overloaded{}); }
+auto class_template(Row const &v) { return std::count_if(v.begin(), v.end(), LargerT<int>{}); }
+auto generic(Row const &v) {
+    return std::count_if(v.begin(), v.end(), [](auto x, int y = slow()) { return x > y; });
+}
+
+struct Copied {
+    int k;
+    explicit Copied(int k) : k{k} {}
+    Copied(Copied const &from, int y = slow()) : k{from.k + y} {}
+};
+int get(Copied c) { return c.k; }
+int ordinary_copy(Copied const &c) { return get(c); }
+auto passes_copies(std::vector<Copied> const &v) {
+    return std::count_if(v.begin(), v.end(), [](Copied c) { return c.k > 1; });
+}
+
+auto copies_table(Row const &v) {
+    return std::count_if(v.begin(), v.end(), [](int x, int y = Row(table).front()) { return x > y; });
+}
+
+struct Itself {
+    bool operator()(int x) const { return x > 1; }
+    bool operator()(double x, long y = std::count_if(table.begin(), table.end(), Itself{})) const { return x > y; }
+};
+auto with_itself(std::vector<double> const &v) { return std::count_if(v.begin(), v.end(), Itself{}); }
+
+auto constant(Row const &v) {
+    return std::count_if(v.begin(), v.end(), [](int x, int y = 1, int z = add(1, 2)) { return x > y + z; });
+}
+struct LargerThanOne {
+    bool operator()(int x, int y = 1) const { return x > y; }
+};
+auto constant_object(Row const &v) { return std::count_if(v.begin(), v.end(), LargerThanOne{}); }
+auto size_of_parameter(Row const &v) {
+    return std::count_if(v.begin(), v.end(),
+                         [](int x, unsigned long y = sizeof(x)) { return x > static_cast<int>(y); });
+}
+bool is_less(int a, int b = slow()) { return a < b; }
+void function_pointer(Row &v) { std::sort(v.begin(), v.end(), is_less); }
+
+int passes_all(Row const &v) {
+    return std::accumulate(v.begin(), v.end(), 0, [](int sum, int x = slow()) { return sum + x; });
+}
+int passes_all_generic(Row const &v) {
+    return std::accumulate(v.begin(), v.end(), 0, [](auto sum, auto x = slow()) { return sum + x; });
+}
+template <class T> struct Add {
+    T operator()(T sum, T x = T{}) const { return sum + x; }
+};
+int passes_all_template(Row const &v) { return std::accumulate(v.begin(), v.end(), 0, Add<int>{}); }
+
+struct Initialized {
+    int a;
+    int b = slow();
+};
+int member_initializer() { return Initialized{1}.b; }
+struct Base {
+    int k;
+    explicit Base(int k, int y = slow()) : k{k + y} {}
+};
+struct Derived : Base {
+    using Base::Base;
+};
+int inherited_constructor() { return Derived(1).k; }
+} // namespace ex
