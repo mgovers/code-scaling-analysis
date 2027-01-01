@@ -45,6 +45,26 @@ EFFECT = (
     "something/new",
 )
 
+# whether "Build and test" skips
+BUILD = {
+    "README.md": True,
+    "docs/design/costs.md": True,
+    ".github/workflows/weekly.yml": True,
+    # unlike the comparison
+    ".github/workflows/checks.yml": True,
+    "tests/cases/loops/loops.cpp": False,
+    "tests/cases/new/notes.md": False,
+    "tests/test_cases.cpp": False,
+    ".clang-tidy": False,
+    "src/tidy/check_tidy.py": False,
+    # next to what has no effect, and sources
+    ".github/workflows/build.yml": False,
+    ".github/actions/install-llvm/action.yml": False,
+    "src/compare/needs_comparison.py": False,
+    SOURCE: False,
+    "uv.lock": False,
+}
+
 
 class NeedsComparison(unittest.TestCase):
     def setUp(self) -> None:
@@ -71,11 +91,13 @@ class NeedsComparison(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "--no-verify", "-m", "change", *options)
 
-    def skips(self, base: str = "HEAD^1", status: int = 0) -> bool:
+    def skips(self, base: str = "HEAD^1", status: int = 0, check: str | None = None) -> bool:
         """Whether the script says so, in both files or in none."""
         for file in self.output, self.summary:
             file.write_text("before\n")
         command = [sys.executable, str(SCRIPT), base, "--output", str(self.output), "--summary", str(self.summary)]
+        if check:
+            command += ["--check", check]
         done = subprocess.run(command, check=False, cwd=self.root, capture_output=True)
         self.assertEqual(done.returncode, status, done.stderr)
         skipped = self.output.read_text() == "before\nskip=true\n"
@@ -97,6 +119,18 @@ class NeedsComparison(unittest.TestCase):
                 self.write(name)
                 self.commit()
                 self.assertFalse(self.skips())
+
+    def test_build(self) -> None:
+        for name, skipped in BUILD.items():
+            with self.subTest(name):
+                self.write(name)
+                self.commit()
+                self.assertEqual(self.skips(check="build"), skipped)
+
+    def test_unknown_check(self) -> None:
+        self.write("README.md")
+        self.commit()
+        self.assertFalse(self.skips(check="other", status=2))
 
     def test_mixed(self) -> None:
         for name in ("README.md", SOURCE, "SECURITY.md"):
