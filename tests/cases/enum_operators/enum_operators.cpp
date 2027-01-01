@@ -4,8 +4,9 @@
 
 // Enums with operators of the user, in calls of the standard library. What such a call costs is how often the library
 // applies an operator, times what that operator costs. For two enums that is the built-in one, which is constant,
-// unless the user wrote one that fits: that one then runs instead. The analysis does not know how often the library
-// applies which operator, so it marks the call as incomplete if one of those that can run is not known to be constant.
+// unless the user wrote one that fits: that one then runs instead. The analysis finds those in the code of the library.
+// It does not know how often that runs them, so it marks the call as incomplete if one of them is not known to be
+// constant.
 //
 // `slow` goes through a global table. The right answers for what it marks are the ones with `count(table)`; those
 // without are what it gives, and only right together with the mark.
@@ -87,21 +88,41 @@
 // CHECK: ex::second_of_view O(1) incomplete
 // CHECK: ex::numbers O(count(v)) incomplete
 //
-// Right without a mark in libstdc++, but not in every library: some compare the elements when they copy a tree. A copy
-// that can do more than copying is not counted.
+// Copying a tree does not compare the elements in libstdc++. Some other libraries do.
 //
-// XFAIL: ex::copies_set O(count(s)) complete
-// CHECK: ex::copies_set O(1) incomplete
+// CHECK: ex::copies_set O(count(s)) complete
 //
 // A predicate returns an enum with a slow `!`. Some libraries apply that in this algorithm, but libstdc++ does not.
 //
 // CHECK: ex::finds_answer O(count(v)) complete
 //
-// Right without a mark too: `|` uses `std::max`, which does not use `|`. But the analysis does not know that, and an
-// operator that calls itself through the library need not be constant.
+// Here `|` uses `std::max`, which does not use `|`. So nothing calls itself, also if there is a function in between.
 //
-// XFAIL: ex::larger_level O(1) complete
-// CHECK: ex::larger_level O(1) incomplete
+// CHECK: ex::larger_level O(1) complete
+// CHECK: ex::worst O(1) complete
+// CHECK: ex::worst_of O(count(v)) complete
+//
+// Only pointers to the enum are compared, and sorting does not apply the slow `+`, although it fits.
+//
+// CHECK: ex::finds_pointer O(count(v)) complete
+// CHECK: ex::sorts_turned_pairs O(count(v)*log(count(v))) complete
+// CHECK: ex::sorts_turned O(count(v)*log(count(v))) complete
+//
+// An operator of the user for a pair that the enum is in.
+//
+// XFAIL: ex::sorts_own_pairs O(count(table)*count(v)*log(count(v)))
+// CHECK: ex::sorts_own_pairs O(count(v)*log(count(v))) incomplete
+//
+// The code that the library has for this enum is in another file, so what it runs is not known.
+//
+// CHECK: ex::sorts_extern O(count(v)*log(count(v))) incomplete
+//
+// Going through a view of such an enum applies none of its operators.
+//
+// CHECK: ex::counts_reversed O(count(v | views::reverse)) complete
+// CHECK: ex::counts_values O(count(m | views::values)) complete
+// CHECK: ex::counts_first O(count(views::drop(...))) complete
+// CHECK: ex::counts_transformed O(count(v | views::transform(...))) complete
 //
 // Controls: an enum without operators, one with constant ones (also if that returns another enum), and one that is
 // converted to a class with a slow `==`: without an operand of a class, only operators that name the enum itself fit.
@@ -127,9 +148,8 @@
 // CHECK: ex::sorts_unscoped O(count(v)*log(count(v))) complete
 // CHECK: ex::finds_combined O(count(v)) complete
 //
-// Not repaired: an operator of the user for a pair that the enum is in, and a `swap` of the user for an enum.
+// Not repaired: a `swap` of the user for an enum.
 //
-// XFAIL: ex::sorts_own_pairs O(count(table)*count(v)*log(count(v)))
 // XFAIL: ex::reverses_swapped O(count(table)*count(v))
 //
 // Controls: the slow enum where no operator runs on it, because it is only copied, the function that is given does all,
@@ -171,6 +191,7 @@ early::Early operator%(early::Early a, early::Early) {
 #include <compare>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <numeric>
 #include <optional>
 #include <ranges>
@@ -289,6 +310,27 @@ struct Options {
 Options operator|(Option a, Option b) { return {static_cast<int>(a) | static_cast<int>(b)}; }
 Options operator|(Options a, Option b) { return {a.bits | static_cast<int>(b)}; }
 Options all_options() { return Option::a | Option::b | Option::a; }
+
+enum class Kept { a, b };
+bool operator<(Kept a, Kept b) { return static_cast<int>(a) + slow() < static_cast<int>(b); }
+} // namespace ex
+extern template void std::sort<std::vector<ex::Kept>::iterator>(std::vector<ex::Kept>::iterator,
+                                                                std::vector<ex::Kept>::iterator);
+namespace ex {
+void sorts_extern(std::vector<Kept> &v) { std::sort(v.begin(), v.end()); }
+
+enum class Status { ok, warning, error };
+Status worst(Status a, Status b) { return std::max(a, b); }
+Status operator|(Status a, Status b) { return worst(a, b); }
+Status worst_of(std::vector<Status> const &v) {
+    Status result = Status::ok;
+    for (Status const s : v)
+        result = result | s;
+    return result;
+}
+enum class Turned { a, b };
+Turned operator+(Turned a, int n) { return slow() + n == 0 ? a : Turned::b; }
+Turned turns(Turned a) { return a + 3; }
 
 enum class Inside { a, b };
 bool operator<(std::pair<int, Inside> const &a, std::pair<int, Inside> const &b) { return a.first + slow() < b.first; }
@@ -455,6 +497,35 @@ auto finds_combined(std::vector<Option> const &v) { return std::find(v.begin(), 
 
 void sorts_own_pairs(std::vector<std::pair<int, Inside>> &v) { std::sort(v.begin(), v.end()); }
 void reverses_swapped(std::vector<Swapped> &v) { std::reverse(v.begin(), v.end()); }
+
+auto finds_pointer(std::vector<E *> const &v, E *p) { return std::find(v.begin(), v.end(), p); }
+void sorts_turned_pairs(std::vector<std::pair<int, Turned>> &v) { std::sort(v.begin(), v.end()); }
+void sorts_turned(std::vector<Turned> &v) { std::sort(v.begin(), v.end(), std::greater<>{}); }
+
+int counts_reversed(std::vector<E> const &v) {
+    int count = 0;
+    for (E const e : v | std::views::reverse)
+        count += static_cast<int>(e);
+    return count;
+}
+int counts_values(std::map<int, E> const &m) {
+    int count = 0;
+    for (E const e : m | std::views::values)
+        count += static_cast<int>(e);
+    return count;
+}
+int counts_first(std::vector<E> const &v) {
+    int count = 0;
+    for (E const e : std::views::drop(v, 1))
+        count += static_cast<int>(e);
+    return count;
+}
+int counts_transformed(std::vector<E> const &v) {
+    int count = 0;
+    for (int const e : v | std::views::transform([](E x) { return static_cast<int>(x); }))
+        count += e;
+    return count;
+}
 
 std::byte larger_byte(std::byte a, std::byte b) { return std::max(a, b); }
 
