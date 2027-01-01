@@ -7,6 +7,9 @@
 //   // CHECK: <function> O(...)   the analysis gives this answer
 //   // XFAIL: <function> O(...)   the correct answer, which the analysis does not give yet (a known gap). The test
 //                                 fails as soon as it does, so that the fix turns the line into a CHECK.
+//   // ACCIDENTAL: <function> O(...)   like CHECK, but the answer is only right because two errors of the analysis
+//                                      cancel out. A comment above it says which. If one of them is repaired, the
+//                                      test fails; CONTRIBUTING.md says what to do then.
 //
 // Instead of `O(...)`, `absent` expects that the function is not reported at all. In all other cases a function that is
 // not reported is a failure, also for XFAIL. A function name stands for all its overloads and template instantiations
@@ -54,6 +57,7 @@ struct Expectation {
     std::string function;
     std::optional<std::string> bigO; // empty: the function must not be reported
     bool xfail = false;
+    bool accidental = false;                       // right only because two errors cancel out
     std::optional<bool> incomplete = std::nullopt; // if it matters
 };
 
@@ -66,11 +70,13 @@ std::string canonical(std::string const &bigO) {
 
 // the expectation on a source line, if it is one
 std::optional<Expectation> parseExpectation(std::string const &line) {
-    static std::regex const expectation{R"(^// (CHECK|XFAIL): (.+?) (O\(.*\)|absent)( complete| incomplete)?\s*$)"};
+    static std::regex const expectation{
+        R"(^// (CHECK|XFAIL|ACCIDENTAL): (.+?) (O\(.*\)|absent)( complete| incomplete)?\s*$)"};
     std::smatch m;
     if (!std::regex_match(line, m, expectation))
         return std::nullopt;
-    Expectation result{.function = m[2], .bigO = std::nullopt, .xfail = m[1] == "XFAIL"};
+    Expectation result{
+        .function = m[2], .bigO = std::nullopt, .xfail = m[1] == "XFAIL", .accidental = m[1] == "ACCIDENTAL"};
     if (m[3] != "absent")
         result.bigO = canonical(m[3]);
     if (m[4].matched)
@@ -93,8 +99,10 @@ std::optional<std::string> verify(Expectation const &expected, std::vector<csa::
                 analyzed += " for " + r.name;
         }
 
+    std::string const hint =
+        expected.accidental ? "; the old result was right by accident, see the comment above its line" : "";
     if (expected.bigO && got.empty())
-        return expected.function + " is not reported";
+        return expected.function + " is not reported" + hint;
 
     // for every overload and instantiation: one right answer must not hide a wrong one, nor count as a closed gap
     std::string answer = expected.bigO.value_or("absent");
@@ -108,7 +116,7 @@ std::optional<std::string> verify(Expectation const &expected, std::vector<csa::
     }
     if (met)
         return std::nullopt;
-    return expected.function + ": expected " + answer + ", analyzed " + analyzed;
+    return expected.function + ": expected " + answer + ", analyzed " + analyzed + hint;
 }
 
 std::vector<std::string> linesOf(fs::path const &file) {
@@ -136,11 +144,12 @@ csa::Options parseOptions(fs::path const &file) {
 }
 
 // Whether `line` seems to contain an expectation that is not checked: a formatter may join comment lines into running
-// text, or split them.
+// text, or split them, and a mark may be misspelled.
 bool hidesExpectation(std::string const &line) {
-    static std::regex const marker{"(CHECK|XFAIL):"};
+    static std::regex const marker{"(CHECK|XFAIL|ACCIDENTAL):"};
+    static std::regex const anyMark{R"(^\s*// [A-Z]+: .+ (O\(.*\)|absent)( complete| incomplete)?\s*$)"};
     auto const count = std::distance(std::sregex_iterator(line.begin(), line.end(), marker), std::sregex_iterator());
-    return count > 1 || (count == 1 && !parseExpectation(line));
+    return count > 1 || (!parseExpectation(line) && (count == 1 || std::regex_match(line, anyMark)));
 }
 
 // all files of a case, since an expectation outside the main one is not read
@@ -206,6 +215,13 @@ TEST_CASE("Expectation lines") {
     CHECK(xfail->xfail);
     CHECK(xfail->bigO == "O(n)");
 
+    auto const accidental = parseExpectation("// ACCIDENTAL: ex::f O(n) complete");
+    REQUIRE(accidental.has_value());
+    CHECK(accidental->accidental);
+    CHECK_FALSE(accidental->xfail);
+    CHECK(accidental->bigO == "O(n)");
+    CHECK(accidental->incomplete == false);
+
     auto const instantiation = parseExpectation("// CHECK: ex::f<int, 3> O(n)");
     REQUIRE(instantiation.has_value());
     CHECK(instantiation->function == "ex::f<int, 3>");
@@ -229,6 +245,16 @@ TEST_CASE("Expectation lines") {
     CHECK(hidesExpectation("// CHECK: ex::f O(n +"));
     CHECK(hidesExpectation("    // XFAIL: ex::f O(n)"));
     CHECK(hidesExpectation("/* CHECK: ex::f O(n) */"));
+    CHECK_FALSE(hidesExpectation("// ACCIDENTAL: ex::f O(n)"));
+    CHECK(hidesExpectation("// ACCIDENTAL: ex::f O(n +"));
+    CHECK(hidesExpectation("// CHECK: ex::f O(n) ACCIDENTAL: ex::g O(n)"));
+
+    // nor must a misspelled mark
+    CHECK(hidesExpectation("// CHEKC: ex::f O(n)"));
+    CHECK(hidesExpectation("// ACIDENTAL: ex::f O(n) complete"));
+    CHECK(hidesExpectation("// XFIAL: ex::f absent"));
+    CHECK_FALSE(hidesExpectation("// OPTION: bound=ex::f=n"));
+    CHECK_FALSE(hidesExpectation("// NOTE: this takes O(n) steps"));
 }
 
 TEST_CASE("Verification of expectations") {
@@ -263,6 +289,20 @@ TEST_CASE("Verification of expectations") {
     CHECK(failure("// XFAIL: ex::f absent") == "");
     CHECK(failure("// XFAIL: ex::g absent") == "ex::g now gives absent: turn its XFAIL into a CHECK");
 
+    std::string const byAccident = "; the old result was right by accident, see the comment above its line";
+    CHECK(failure("// ACCIDENTAL: ex::f O(n)") == "");
+    CHECK(failure("// ACCIDENTAL: ex::f O(m)") == "ex::f: expected O(m), analyzed O(n) for ex::f<int>" + byAccident);
+    CHECK(failure("// ACCIDENTAL: ex::f O(n) complete") == "");
+    CHECK(failure("// ACCIDENTAL: ex::f O(n) incomplete") ==
+          "ex::f: expected O(n) incomplete, analyzed O(n) complete for ex::f<int>" + byAccident);
+    CHECK(failure("// ACCIDENTAL: ex::g O(n)") == "ex::g is not reported" + byAccident);
+    CHECK(failure("// ACCIDENTAL: ex::g absent") == "");
+    CHECK(failure("// ACCIDENTAL: ex::f absent") ==
+          "ex::f: expected absent, analyzed O(n) for ex::f<int>" + byAccident);
+    CHECK(failure("// ACCIDENTAL: ex::overloaded O(n)") ==
+          "ex::overloaded: expected O(n), analyzed O(n), O(m)" + byAccident);
+    CHECK(failure("// ACCIDENTAL: ex::differs<long> O(m)") == "");
+
     // `ex::foo` is another function than `ex::f`, checked above
     CHECK(failure("// CHECK: ex::foo O(m)") == "");
 
@@ -289,7 +329,7 @@ TEST_CASE("Complexity of the test cases") {
             hasRun = true;
             checkNoHiddenExpectations(file);
             auto const expected = parseExpectations(file);
-            REQUIRE_MESSAGE(!expected.empty(), name << " has no CHECK or XFAIL lines");
+            REQUIRE_MESSAGE(!expected.empty(), name << " has no CHECK, XFAIL or ACCIDENTAL lines");
 
             for (auto const &version : languageVersions(file)) {
                 clang::tooling::FixedCompilationDatabase const compilations(".", {"-std=" + version});
