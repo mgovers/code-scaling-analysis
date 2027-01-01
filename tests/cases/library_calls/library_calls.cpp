@@ -68,7 +68,7 @@
 // The library calls the lambda with one argument, so each element evaluates the default argument. Control: a constant
 // default argument.
 //
-// XFAIL: ex::counts_with_default O(count(table)*count(v))
+// CHECK: ex::counts_with_default O(count(table)*count(v)) complete
 // CHECK: ex::counts_with_constant_default O(count(v)) complete
 //
 // Not in the library, but also a function of the user that runs without a sign: the copy of a `Reader` starts at the

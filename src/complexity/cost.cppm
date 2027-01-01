@@ -85,7 +85,7 @@ export class CostAnalyzer final : private CostEvaluator {
         return visit.isReport && !visit.isInDefault;
     }
 
-    Poly defaultCost(Expr const *value) {
+    Poly defaultCost(Expr const *value) override {
         bool const wasInDefault = std::exchange(visits_.back().isInDefault, true);
         Poly result = cost(value).withoutConstant();
         visits_.back().isInDefault = wasInDefault;

@@ -137,6 +137,9 @@ checked. These are choices:
   copied by the caller. In a recursion, all copies are listed.
 - An algorithm can copy the function object that it is given any number of times. Unless that is trivial or impossible,
   `(copies of a function object)` is listed.
+- An algorithm evaluates the default arguments of a function object that it calls with fewer arguments than it has
+  parameters. How many it passes is not known, so all default arguments count, in every call. That can be too high, as in
+  `std::accumulate` with `[](int sum, int x = slow()) {...}`, which gets both.
 - The size of a container that is copied has its name, also if the function makes it larger before.
 - Finding, adding or removing one key in an unordered container of the standard library (`std::unordered_map` and the
   like) counts as constant. **That is the average, not the worst case**: see [below](#lookups-in-maps-and-sets).

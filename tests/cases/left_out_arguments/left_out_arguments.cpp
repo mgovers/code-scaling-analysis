@@ -9,43 +9,51 @@
 // A call in the code has the default argument as an expression. An algorithm that leaves it out costs the same:
 //
 // CHECK: ex::ordinary O(count(table)*count(v)) complete
-// XFAIL: ex::for_each_lambda O(count(table)*count(v))
-// XFAIL: ex::accumulate_lambda O(count(table)*count(v))
-// XFAIL: ex::named_lambda O(count(table)*count(v))
-// XFAIL: ex::each_row O(count(table)*total(rows) + count(rows))
+// CHECK: ex::for_each_lambda O(count(table)*count(v)) complete
+// CHECK: ex::accumulate_lambda O(count(table)*count(v)) complete
+// CHECK: ex::named_lambda O(count(table)*count(v)) complete
+// CHECK: ex::each_row O(count(table)*total(rows) + count(rows)) complete
 //
 // a comparator with a third parameter, for each comparison
 //
-// XFAIL: ex::sorts O(count(table)*count(v)*log(count(v)))
+// CHECK: ex::sorts O(count(table)*count(v)*log(count(v))) complete
 //
-// several default arguments, each of which is evaluated, and one that makes an object with a slow constructor
+// several default arguments, each of which is evaluated
 //
-// XFAIL: ex::several O(count(table)*count(v) + count(other)*count(v))
+// CHECK: ex::several O(count(table)*count(v) + count(other)*count(v)) complete
+//
+// One that makes an object with a slow constructor. The size in the cost of a constructor is not worked out, here as
+// in the code, so the result has `unknown(...)`.
+//
 // XFAIL: ex::new_object O(count(table)*count(v))
 //
 // Function objects: a plain one, one that inherits the operator, one with two of them (for an `int`, the one with the
 // slow default argument runs), one from a class template, and a generic lambda.
 //
-// XFAIL: ex::object O(count(table)*count(v))
-// XFAIL: ex::inherited O(count(table)*count(v))
-// XFAIL: ex::overloaded O(count(table)*count(v))
-// XFAIL: ex::class_template O(count(table)*count(v))
-// XFAIL: ex::generic O(count(table)*count(v))
+// CHECK: ex::object O(count(table)*count(v)) complete
+// CHECK: ex::inherited O(count(table)*count(v)) complete
+// CHECK: ex::overloaded O(count(table)*count(v)) complete
+// CHECK: ex::class_template O(count(table)*count(v)) complete
+// CHECK: ex::generic O(count(table)*count(v)) complete
 //
 // A constructor can have a default argument too, and still be the one that copies. It runs for each element that is
 // passed by value. In the code, a copy has an expression for it.
 //
 // CHECK: ex::ordinary_copy O(count(table)) complete
-// XFAIL: ex::passes_copies O(count(table)*count(v))
+// CHECK: ex::passes_copies O(count(table)*count(v)) complete
 //
-// A default argument that copies a container: the copy is listed and not counted, as in a call in the code.
+// A default argument that copies a container: the copy is listed and not counted, as in a call in the code. The first
+// line is how that shows, and the second one is the right answer.
 //
-// XFAIL: ex::copies_table O(count(v)) incomplete
+// CHECK: ex::copies_table O(count(v)) incomplete
+// XFAIL: ex::copies_table O(count(table)*count(v))
 //
 // For a `double`, the operator with a default argument runs, which gives the object itself to an algorithm over
-// `table`. That is not followed any further, so what it costs there is not known.
+// `table`. That is not followed any further, so what it costs there is not known. It is constant: for an `int`, the
+// other operator runs. Again, the second line is the right answer.
 //
-// XFAIL: ex::with_itself O(count(table)*count(v)*unknown(ex::Itself::operator())) incomplete
+// CHECK: ex::with_itself O(count(table)*count(v)*unknown(ex::Itself::operator())) incomplete
+// XFAIL: ex::with_itself O(count(table)*count(v))
 //
 // controls: default arguments that are constant, such as the size of a parameter, which is not evaluated
 //
@@ -57,12 +65,25 @@
 //
 // CHECK: ex::function_pointer O(count(v)*log(count(v))) complete
 //
-// `accumulate` passes two arguments, so nothing is left out. Clang does not even make the default argument of an
-// instance of a template then.
+// `accumulate` passes two arguments, so nothing is left out. The analysis does not know how many it passes, and counts
+// the default argument, which is too high. But clang only makes the default argument of an instance of a template if a
+// call leaves it out, so for those it is known.
 //
-// CHECK: ex::passes_all O(count(v)) complete
+// XFAIL: ex::passes_all O(count(v))
 // CHECK: ex::passes_all_generic O(count(v)) complete
 // CHECK: ex::passes_all_template O(count(v)) complete
+//
+// The hint says that each call of `next_row` has a row of its own. In one pass over `v`, those add up to all rows at
+// most, and that happens `n` times. The default argument costs the same as the same call in the body.
+//
+// OPTION: partitioned=row_ends
+// CHECK: ex::rows_in_body O(count(v)*n + n*total(row_ends[...])) complete
+// CHECK: ex::rows_by_default O(count(v)*n + n*total(row_ends[...])) complete
+//
+// What a default argument changes is not seen, here or in a call in the code: this one makes the loop around it run up
+// to `limit`. In the body of the lambda, it is seen.
+//
+// XFAIL: ex::changes_bound O(count(v)*end + count(v)*limit)
 //
 // other places where the code has an expression for what is left out: a member, and a constructor that is inherited
 //
@@ -193,6 +214,37 @@ template <class T> struct Add {
     T operator()(T sum, T x = T{}) const { return sum + x; }
 };
 int passes_all_template(Row const &v) { return std::accumulate(v.begin(), v.end(), 0, Add<int>{}); }
+
+Row row_ends;
+int row = 0;
+int next_row() {
+    int sum = 0;
+    int const r = row++;
+    for (int i = row_ends[r]; i < row_ends[r + 1]; ++i) {
+        sum += i;
+    }
+    return sum;
+}
+void rows_in_body(Row &v, int n) {
+    for (int i = 0; i < n; ++i) {
+        row = 0;
+        std::for_each(v.begin(), v.end(), [](int &x) { x = next_row(); });
+    }
+}
+void rows_by_default(Row &v, int n) {
+    for (int i = 0; i < n; ++i) {
+        row = 0;
+        std::for_each(v.begin(), v.end(), [](int &x, int y = next_row()) { x = y; });
+    }
+}
+
+int end = 1;
+int limit = 1;
+void changes_bound(Row &v) {
+    for (int i = 0; i < end; ++i) {
+        std::for_each(v.begin(), v.end(), [](int &x, int y = (end = limit)) { x = y; });
+    }
+}
 
 struct Initialized {
     int a;

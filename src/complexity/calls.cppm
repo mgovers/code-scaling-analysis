@@ -50,6 +50,8 @@ export using Overriders = std::map<CXXMethodDecl const *, std::vector<CXXMethodD
 export class CostEvaluator {
   public:
     virtual Poly cost(Stmt const *s) = 0;
+    // the cost of a default argument or a default member initializer, besides a constant
+    virtual Poly defaultCost(Expr const *value) = 0;
     // all iterations of `loop`, which each evaluate `parts`
     virtual Poly repeated(Loop const &loop, std::vector<Stmt const *> const &parts) = 0;
     virtual FunctionSummary const &summary(FunctionDecl const *fd) = 0;
@@ -525,7 +527,7 @@ export class CallAnalyzer {
             } else {
                 continue;
             }
-            if (!evaluator_.isConstant([&] { return defaultsCost(called); }))
+            if (!evaluator_.isConstant([&] { return defaultsCost(called, false); }))
                 continue;
             counted_.emplace(evaluator_.currentFunction(), function);
             Range range = describeRange(on);
@@ -792,19 +794,23 @@ export class CallAnalyzer {
                    : std::nullopt;
     }
 
-    // what the default arguments of `called` cost: they run in each call, and are not in the cost of the function
-    Poly defaultsCost(std::vector<FunctionDecl const *> const &called) {
+    // What the default arguments of `called` cost: they run in each call that leaves them out, and are not in the cost
+    // of the function. How many arguments the library passes is not known, so all of them count, which is the most that
+    // it can be. Clang makes the default argument of an instance of a template when a call leaves it out. Without one,
+    // no call in this source file does. That is taken as enough if `isCalled`, for a call by an algorithm. isCovered
+    // marks an algorithm that is instantiated elsewhere, but does not see one that is called by another algorithm.
+    Poly defaultsCost(std::vector<FunctionDecl const *> const &called, bool isCalled) {
         Poly result;
         for (auto const *fd : called) {
-            if (!inDefaults_.insert(fd).second) { // a default argument of `fd` gives `fd` to a view
+            if (!inDefaults_.insert(fd).second) { // a default argument of `fd` gives `fd` to the library
                 result += unknownCall(fd);
                 continue;
             }
             for (auto const *parameter : fd->parameters())
                 if (parameter->hasUninstantiatedDefaultArg())
-                    result += unknownCall(fd);
+                    result += isCalled ? Poly{} : unknownCall(fd);
                 else if (parameter->hasDefaultArg())
-                    result += evaluator_.cost(parameter->getDefaultArg());
+                    result += evaluator_.defaultCost(parameter->getDefaultArg());
             inDefaults_.erase(fd);
         }
         return result;
@@ -815,7 +821,7 @@ export class CallAnalyzer {
         return evaluator_.isConstant([&] {
             std::vector<FunctionDecl const *> called;
             Poly const cost = keptCost(arg, called).value_or(Poly{});
-            return cost + defaultsCost(called);
+            return cost + defaultsCost(called, false);
         });
     }
 
@@ -1099,7 +1105,8 @@ export class CallAnalyzer {
             if (!ASTContext::hasSameUnqualifiedType(from.getNonReferenceType(), type))
                 return;
             isCopied = isCopied || !from->isRValueReferenceType();
-            (from->isRValueReferenceType() ? move : copy) += hiddenCallCost(constructor);
+            (from->isRValueReferenceType() ? move : copy) +=
+                hiddenCallCost(constructor) + defaultsCost({constructor}, true);
         };
         for (auto const *member : record->decls())
             if (auto const *constructor = dyn_cast<CXXConstructorDecl>(member))
@@ -1138,7 +1145,9 @@ export class CallAnalyzer {
     // what each of those can call.
     bool isCovered(Expr const *call, Expr const *piped, bool callsCode,
                    std::vector<std::vector<FunctionDecl const *>> const &called) const {
-        if (!resolveCallee(call))
+        auto const *algorithm = resolveCallee(call);
+        // instantiated in another file (`extern template`): this one may not have all that a call of a function runs
+        if (!algorithm || (callsCode && !algorithm->hasBody()))
             return false;
         std::string const name = calleeName(call);
         bool const callsOnlyCode = callsCode && callsOnly.contains(name);
@@ -1481,7 +1490,7 @@ export class CallAnalyzer {
             bool callsCode = !lambdas.empty();
             std::vector<std::vector<FunctionDecl const *>> called;
             for (auto const *op : lambdas) {
-                result += passingCost(op);
+                result += passingCost(op) + defaultsCost({op}, true);
                 if (!op->isDependentContext())
                     called.push_back({op});
             }
@@ -1492,6 +1501,8 @@ export class CallAnalyzer {
                     continue;
                 callsCode = true;
                 result += *cost;
+                if (a->getType().getNonReferenceType()->isRecordType()) // a pointer has no default arguments
+                    result += defaultsCost(functions, true);
                 called.push_back(std::move(functions));
             }
             if (!isCovered(call, piped, callsCode, called)) {
