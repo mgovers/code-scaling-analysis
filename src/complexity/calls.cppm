@@ -1447,9 +1447,8 @@ export class CallAnalyzer {
         Expr const *walked = piped ? piped : objectOf(call);
         std::vector<Stmt const *> bodies;
         ParmVarDecl const *element = nullptr;
-        Poly perElement; // of functions that are not written in the call
-        bool callsCode = false;
-        std::vector<std::vector<FunctionDecl const *>> called;
+        std::vector<CXXMethodDecl const *> lambdas;
+        std::vector<Expr const *> others; // that can be functions which are not written in the call
         for (auto const *a : arguments(call)) {
             // the algorithm may pass it on by value, any number of times
             QualType const type = a->getType().getNonReferenceType();
@@ -1457,36 +1456,53 @@ export class CallAnalyzer {
             if (record && !type.isTriviallyCopyableType(ctx_) &&
                 (record->hasUserDeclaredCopyConstructor() || !record->defaultedCopyConstructorIsDeleted()))
                 evaluator_.leaveOut("(copies of a function object)");
-            std::vector<FunctionDecl const *> functions;
             auto const *lambda = dyn_cast<LambdaExpr>(a->IgnoreParenImpCasts());
             if (!lambda) {
-                if (!walked) {
+                if (!walked)
                     walked = a;
-                } else if (auto const cost = callableCost(a, functions)) {
-                    callsCode = true;
-                    perElement += *cost;
-                    called.push_back(std::move(functions));
-                }
+                else
+                    others.push_back(a);
                 continue;
             }
-            callsCode = true;
             auto const *op = calledOperator(lambda);
             if (op->isDependentContext())
                 evaluator_.leaveOut(templateDependent);
-            else
-                called.push_back({op});
-            perElement += passingCost(op);
+            lambdas.push_back(op);
             bodies.push_back(op->getBody());
             // with more parameters it is not known which of them is the element, or how often it is passed
             if (!element && op->getNumParams() == 1)
                 element = op->getParamDecl(0);
         }
-        if (!isCovered(call, piped, callsCode, called)) {
-            auto const *fd = resolveCallee(call);
-            evaluator_.leaveOut(fd ? qualifiedName(fd, ctx_) : calleeName(call));
-        }
+        // What each call of the functions costs besides the bodies above. It is evaluated inside the loop, as those
+        // are.
+        auto const callsCost = [&](Loop const &loop) {
+            auto const scope = loops_.enter(loop);
+            Poly result;
+            bool callsCode = !lambdas.empty();
+            std::vector<std::vector<FunctionDecl const *>> called;
+            for (auto const *op : lambdas) {
+                result += passingCost(op);
+                if (!op->isDependentContext())
+                    called.push_back({op});
+            }
+            for (auto const *a : others) {
+                std::vector<FunctionDecl const *> functions;
+                auto const cost = callableCost(a, functions);
+                if (!cost)
+                    continue;
+                callsCode = true;
+                result += *cost;
+                called.push_back(std::move(functions));
+            }
+            if (!isCovered(call, piped, callsCode, called)) {
+                auto const *fd = resolveCallee(call);
+                evaluator_.leaveOut(fd ? qualifiedName(fd, ctx_) : calleeName(call));
+            }
+            return result;
+        };
         auto const repeated = [&](Loop const &loop) {
-            return evaluator_.repeated(loop, bodies) + repeat(loop.iterations, loop.id, loop.partitionOf, perElement);
+            return evaluator_.repeated(loop, bodies) +
+                   repeat(loop.iterations, loop.id, loop.partitionOf, callsCost(loop));
         };
         if (!walked) // no argument tells which range it is
             return repeated(loops_.describeAlgorithm(call));
