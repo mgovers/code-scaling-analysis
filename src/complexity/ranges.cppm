@@ -924,6 +924,14 @@ bool keepsSizes(VarDecl const *variable, Expr const *value) {
     return source->hasDefinition() && record->hasDefinition() && source->isDerivedFrom(record); // it is a part of it
 }
 
+// whether `e` is converted to a base class, which can have other elements than the object
+export bool isOnlyBase(Expr const *e) {
+    auto const *made = e->getType().getNonReferenceType()->getAsCXXRecordDecl();
+    auto const *from = withoutCopies(e)->getType().getNonReferenceType()->getAsCXXRecordDecl();
+    return made && from && made->hasDefinition() && from->hasDefinition() && !isOfLibrary(from) &&
+           from->isDerivedFrom(made);
+}
+
 // The expression that a local variable has the value of, or refers to, as long as it exists: its initializer, unless
 // the variable may change in `body`, the body of its function. What the initializer depends on may still change.
 export Expr const *fixedValue(VarDecl const *variable, Stmt const *body, Symbols &symbols) {

@@ -21,6 +21,7 @@ module;
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/TokenKinds.h"
 #include "clang/Lex/Lexer.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -126,6 +127,28 @@ bool isOneOf(NamedDecl const *decl, std::initializer_list<std::string_view> name
     return decl->getIdentifier() && std::ranges::contains(names, std::string_view{decl->getName()});
 }
 
+} // namespace
+
+// whether `record`, a class of the standard library, is one that keeps its elements in itself
+export bool ownsElements(CXXRecordDecl const *record) {
+    return isOneOf(record, {"vector", "array", "deque", "list", "forward_list", "basic_string", "map", "multimap",
+                            "set", "multiset", "unordered_map", "unordered_multimap", "unordered_set",
+                            "unordered_multiset", "pair", "optional"});
+}
+
+// whether `isElement` holds for all types that `container` is made with, except for what has no state
+export bool areElements(ClassTemplateSpecializationDecl const *container,
+                        llvm::function_ref<bool(QualType)> isElement) {
+    return std::ranges::all_of(container->getTemplateArgs().asArray(), [&](TemplateArgument const &argument) {
+        if (argument.getKind() != TemplateArgument::Type)
+            return true;
+        auto const *policy = argument.getAsType()->getAsCXXRecordDecl();
+        return (policy && policy->isInStdNamespace() &&
+                isOneOf(policy, {"allocator", "less", "greater", "hash", "equal_to", "char_traits"})) ||
+               isElement(argument.getAsType());
+    });
+}
+
 // Whether nothing can be written through a constant of this type: it has no pointers or references to something that is
 // not constant, and nothing mutable.
 bool isConstantAllTheWay(QualType type, int depth = 0) {
@@ -149,18 +172,8 @@ bool isConstantAllTheWay(QualType type, int depth = 0) {
             QualType const pointee = container->getTemplateArgs().get(0).getAsType();
             return pointee.isConstQualified() && isConstantAllTheWay(pointee, depth + 1);
         }
-        return container && // these own their elements
-               isOneOf(container, {"vector", "array", "deque", "list", "forward_list", "basic_string",
-                                   "basic_string_view", "map", "multimap", "set", "multiset", "unordered_map",
-                                   "unordered_multimap", "unordered_set", "unordered_multiset", "pair", "optional"}) &&
-               std::ranges::all_of(container->getTemplateArgs().asArray(), [&](TemplateArgument const &argument) {
-                   if (argument.getKind() != TemplateArgument::Type)
-                       return true;
-                   auto const *policy = argument.getAsType()->getAsCXXRecordDecl();
-                   return (policy && policy->isInStdNamespace() &&
-                           isOneOf(policy, {"allocator", "less", "greater", "hash", "equal_to", "char_traits"})) ||
-                          isConstantAllTheWay(argument.getAsType(), depth + 1);
-               });
+        return container && (isOneOf(container, {"basic_string_view"}) || ownsElements(container)) &&
+               areElements(container, [&](QualType element) { return isConstantAllTheWay(element, depth + 1); });
     }
     return std::ranges::all_of(record->bases(),
                                [&](auto const &base) { return isConstantAllTheWay(base.getType(), depth + 1); }) &&
@@ -168,6 +181,8 @@ bool isConstantAllTheWay(QualType type, int depth = 0) {
                return !field->isMutable() && isConstantAllTheWay(field->getType(), depth + 1);
            });
 }
+
+namespace {
 
 // The types of which `s` casts a `const` away, as in `const_cast<int &>(r)`: a constant of such a type may be written.
 void findCastAway(Stmt const *s, std::vector<QualType> &types) {

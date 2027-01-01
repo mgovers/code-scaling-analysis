@@ -380,14 +380,6 @@ export class Walk {
                (record && (isOwner(record) || isOneOf(record, {"optional"})));
     }
 
-    // whether `e` is converted to a base class, which can have other elements than the object
-    static bool isOnlyBase(Expr const *e) {
-        auto const *made = e->getType().getNonReferenceType()->getAsCXXRecordDecl();
-        auto const *from = withoutCopies(e)->getType().getNonReferenceType()->getAsCXXRecordDecl();
-        return made && from && made->hasDefinition() && from->hasDefinition() && !isOfLibrary(from) &&
-               from->isDerivedFrom(made);
-    }
-
     // the operands of `a + b` or `a - b`, whether the operator is built in or not
     static std::optional<std::pair<Expr const *, Expr const *>> operands(Expr const *e, BinaryOperatorKind kind) {
         e = withoutCopies(e);
