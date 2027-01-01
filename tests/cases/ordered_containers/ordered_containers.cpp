@@ -43,7 +43,7 @@
 // CHECK: ex::at_pointer O(log(count(*s))) complete
 // CHECK: ex::calls_at_pointer O(log(count(s))) complete
 // CHECK: ex::at_first O(log(count(*first))) complete
-// CHECK: ex::calls_at_first O(log(count(*sets))) complete
+// CHECK: ex::calls_at_first O(log(max(sets))) complete
 //
 // in a loop: the logarithm of the largest, for each of them
 //

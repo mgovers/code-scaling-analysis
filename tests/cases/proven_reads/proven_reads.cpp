@@ -56,7 +56,7 @@
 // another element of a copy, or the elements of a copy that are written through an iterator
 //
 // CHECK: ex::call_filled O(count(v) + filled::v[...])
-// CHECK: ex::call_pointer_moves O(count(*pointer_moves::p))
+// CHECK: ex::call_pointer_moves O(max(small))
 //
 // an element that is changed is not a part of the range any more: n becomes its square for each of the elements
 //

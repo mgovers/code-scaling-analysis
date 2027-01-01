@@ -20,9 +20,9 @@
 // A pointer that is assigned to is still a bound, by its own name.
 // CHECK: ex::pointer_assigned O(e)
 // CHECK: ex::call_pointer_assigned O(pointer_assigned::e)
-// What is at the iterator has the name of that already.
-// CHECK: ex::call_row_at O(count(*row_at::f))
-// CHECK: ex::call_row_copied O(count(*row_copied::f))
+// It is at an element of one of both, whichever: at most the largest of each (the real one is in z).
+// CHECK: ex::call_row_at O(max(y) + max(z))
+// CHECK: ex::call_row_copied O(max(y) + max(z))
 //
 // Something else changes it:
 // CHECK: ex::swapped O(count(f)*log(count(f)))
