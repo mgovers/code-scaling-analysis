@@ -467,7 +467,9 @@ export class Symbols {
         bool const own = !function || isWithin(reader, function);
         if (name.length > 0) {
             std::string const spelled = variable->getNameAsString();
-            return name.withRoot(Name::of(own ? spelled : scope + spelled, *name.variable));
+            Name result = name.withRoot(Name::of(own ? spelled : scope + spelled, *name.variable));
+            result.isReach = name.isReach;
+            return result;
         }
         // the variable cannot be replaced inside the text, so qualify all of it: `f::(end - begin)`
         std::string const open = scope + "(";

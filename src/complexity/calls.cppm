@@ -34,6 +34,7 @@ import csa.polynomial;
 import csa.symbols;
 import csa.changes;
 import csa.ranges;
+import csa.partitions;
 import csa.loops;
 import csa.summary;
 import csa.library;
@@ -1572,11 +1573,14 @@ export class CallAnalyzer {
             auto const *variable = symbols_.declaration(*size.variable());
             auto const *function = owner(variable);
             if (size.name().length > 0) {
+                if (auto value = elementsSize(size, variable, callee, bindings, depth)) // EXPERIMENT
+                    return value;
+                bool const isReach = size.name().isReach; // what is below is about the element that it is at
                 auto const it = bindings.arguments.find(*size.variable());
-                if (it != bindings.arguments.end() && !isChanged(size, variable))
+                if (it != bindings.arguments.end() && !isReach && !isChanged(size, variable))
                     if (auto value = argumentsSize(size, it->second))
                         return value;
-                if (function && isWithin(function, callee) && depth < 8) {
+                if (function && !isReach && isWithin(function, callee) && depth < 8) {
                     std::pair const key{size, loops_.signs().isNegated(variable)};
                     auto const [known, isNew] = bindings.derived.try_emplace({key, depth});
                     if (isNew) {
@@ -1601,6 +1605,94 @@ export class CallAnalyzer {
                 name.variable = symbols_.inUnknownCall(*name.variable); // later callers do not know its value either
             return Poly::symbol(size.withName(std::move(name)));
         });
+    }
+
+    // EXPERIMENT: `size`, which is about an element that the iterator or pointer `variable` of `callee` is at, in terms
+    // of what the iterator came from: the largest of all elements there, or all of them if `size` was summed already.
+    // See docs/design/iterator_element_names.md. Nothing if it is not proven where the iterator can be.
+    std::optional<Poly> elementsSize(Symbol const &size, ValueDecl const *variable, FunctionDecl const *callee,
+                                     Bindings &bindings, int depth) {
+        if (size.isLog()) {
+            auto const value = elementsSize(size.withoutLogarithm(), variable, callee, bindings, depth);
+            return value ? std::optional(logarithm(*value)) : std::nullopt;
+        }
+        auto const *iterator = dyn_cast<VarDecl>(variable);
+        if (!iterator || depth >= 8 || !owner(variable) || !isWithin(owner(variable), callee) || size.openOver() ||
+            iterator->getType()->isDependentType() || isContainer(iterator->getType()) ||
+            visitsOf(iterator->getType()) != Visits::elements || iterator->getType()->isArrayType())
+            return std::nullopt;
+        // `*p`, `p->x` and `p[...].x`: what is before the element, and after it
+        Name const name = size.name();
+        std::string before = name.text.substr(0, name.begin);
+        std::string after = name.text.substr(name.begin + name.length);
+        bool const isAll = name.isJustVariable(); // all elements: the loop over them is done
+        bool const isIndexed = after.starts_with("[...]");
+        if (after.starts_with("->"))
+            after.replace(0, 2, ".");
+        else if (isIndexed)
+            after.erase(0, std::string_view{"[...]"}.size());
+        else if (before.ends_with('*') && (after.empty() || after.starts_with('.')))
+            before.pop_back();
+        else if (!isAll)
+            return std::nullopt;
+        SizeKind kind = size.kind();
+        if (isAll ? kind != SizeKind::total && kind != SizeKind::max
+                  : kind != SizeKind::total && kind != SizeKind::max && kind != SizeKind::count &&
+                        kind != SizeKind::plain)
+            return std::nullopt;
+        auto const given = bindings.arguments.find(*size.variable());
+        bool const isGiven = given != bindings.arguments.end();
+        if (isGiven && !name.isReach && !isChanged(Symbol{SizeKind::plain, symbols_.name(variable)}, variable) &&
+            (isIndexed || std::ranges::any_of(given->second, [&](Expr const *argument) {
+                 return !iteratedContainer(argument, loops_.changes());
+             })))
+            return std::nullopt; // it is always at the element that the caller names
+        auto const starts = iteratorStarts(iterator, loops_.changes());
+        if (!starts)
+            return std::nullopt;
+        bool const isElement = isAll || (kind == SizeKind::count && before.empty() && after.empty());
+        if (kind == SizeKind::count)
+            kind = SizeKind::max;
+        auto const elementOf = [&](Name const &range, bool isReach) {
+            return Symbol{kind, Name{.text = before + range.text + (isElement ? "" : "[...]") + after,
+                                     .variable = range.variable,
+                                     .begin = before.size() + range.begin,
+                                     .length = range.length,
+                                     .isReach = isReach}};
+        };
+        // `container` is that of a start
+        auto const inContainer = [&](Starts::Container const &start) {
+            Name range = symbols_.name(start.what);
+            if (start.isBehind)
+                range.text += "[...]";
+            return elementOf(range, start.isBehind);
+        };
+        std::vector<Poly> values;
+        auto const add = [&](Poly value) {
+            if (!std::ranges::contains(values, value.terms, &Poly::terms))
+                values.push_back(std::move(value));
+        };
+        for (auto const *parameter : starts->parameters) {
+            auto const arguments = bindings.arguments.find(*symbols_.name(parameter).variable);
+            if (arguments == bindings.arguments.end())
+                return std::nullopt;
+            for (auto const *argument : arguments->second) {
+                auto const origin = iteratorStarts(argument, loops_.changes());
+                if (!origin)
+                    return std::nullopt;
+                for (auto const *own : origin->parameters)
+                    add(Poly::symbol(elementOf(symbols_.name(own), true)));
+                for (auto const &start : origin->containers) {
+                    Symbol const element = inContainer(start);
+                    auto const part = loops_.sizeOf(Range{SizeKind::count, start.what}, LoopNest::PartRule::element)
+                                          .partitionOf;
+                    add(Poly::symbol(part && kind == SizeKind::total ? element.as(kind, part) : element));
+                }
+            }
+        }
+        for (auto const &start : starts->containers)
+            add(inCallerTerms(Poly::symbol(inContainer(start)), callee, bindings, depth + 1));
+        return std::ranges::fold_left(values, Poly{}, std::plus{});
     }
 
     // how many local variables are multiplied in `cost`, at most
@@ -1851,6 +1943,8 @@ export class CallAnalyzer {
         }
         if (auto const *byDefault = dyn_cast<CXXDefaultArgExpr>(arg))
             arg = byDefault->getExpr();
+        while (auto const *same = movedFrom(arg->IgnoreParenImpCasts())) // EXPERIMENT
+            arg = same;
         bool const isParameter = size.name().isJustVariable();
         auto const sizeOf = [&](Range const &range) { return loops_.sizeOf(range, LoopNest::PartRule::element); };
         if (isParameter && size.kind() == SizeKind::plain)

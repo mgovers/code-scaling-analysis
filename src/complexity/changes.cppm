@@ -35,6 +35,7 @@ module;
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -291,6 +292,10 @@ export class Changes {
     // `body`, that of its function, does. `leadsBack`: whether a value that is assigned to it is proven to lead there.
     bool mayLeave(VarDecl const *variable, Stmt const *body, llvm::function_ref<bool(Expr const *)> leadsBack);
 
+    // EXPERIMENT: whether `body` may write something that is reached from another variable than `variable`. Then an
+    // element that `variable` is at later can have another size, because both can lead to the same elements.
+    bool mayChangeByOthers(VarDecl const *variable, Stmt const *body, Stmt const *function);
+
     // whether `variable` is declared in `body`
     bool declares(Stmt const *body, ValueDecl const *variable) { return codeOf(body).declared.contains(variable); }
 
@@ -361,6 +366,12 @@ class Uses {
     // whether the use `e` of the variable, inside `parents`, leaves the size alone
     bool isRead(Expr const *e, std::vector<Stmt const *> const &parents) {
         parents_ = parents;
+        auto const isAny = [&]<class T>(std::type_identity<T>) {
+            return std::ranges::any_of(parents, [](Stmt const *around) { return isa<T>(around); });
+        };
+        if (place_ && place_->isCursor && isAny(std::type_identity<ReturnStmt>{}) &&
+            !isAny(std::type_identity<LambdaExpr>{})) // EXPERIMENT: the loop is over after it
+            return true;
         return isRead(e);
     }
 
@@ -884,6 +895,20 @@ bool staysInside(Code::Use const &use, llvm::function_ref<bool(Expr const *)> le
 }
 
 } // namespace
+
+bool Changes::mayChangeByOthers(VarDecl const *variable, Stmt const *body, Stmt const *function) {
+    std::vector<ValueDecl const *> others;
+    for (auto const &[other, uses] : codeOf(body).uses)
+        if (other != variable && !isa_and_nonnull<FunctionDecl, EnumConstantDecl>(other))
+            others.push_back(other);
+    return std::ranges::any_of(others, [&](ValueDecl const *other) {
+        QualType const type = other ? other->getType() : QualType{};
+        if (other && !type->isReferenceType() && type->isScalarType() && !type->isPointerType())
+            return false;
+        bool const isCursor = other && !type->isReferenceType() && !isContainer(type);
+        return mayChange(Place{.variable = other, .isCursor = isCursor}, body, function);
+    });
+}
 
 bool Changes::mayLeave(VarDecl const *variable, Stmt const *body, llvm::function_ref<bool(Expr const *)> leadsBack) {
     auto const &code = codeOf(body);

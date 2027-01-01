@@ -89,6 +89,15 @@ export class LoopNest {
             loop.range = symbols_.name(count->container);
             loop.body = f->getBody();
         }
+        if (auto const *walker = loop.variable ? nullptr : walkerOf(parts, count)) { // EXPERIMENT
+            loop.variable = walker;
+            loop.range = count && count->container && count->counter == walker ? symbols_.name(count->container)
+                                                                               : symbols_.name(walker);
+            loop.body = f->getBody();
+            loop.visits = Visits::places;
+            loop.code = f;
+            return loop;
+        }
         if (auto const *counter = dyn_cast_or_null<VarDecl>(loop.variable)) {
             auto const course = courseOf(counter, parts, count, ctx_);
             QualType const type = counter->getType().getNonReferenceType();
@@ -321,6 +330,42 @@ export class LoopNest {
     Signs signs_;
     std::size_t functionStart_ = 0;      // the first of `enclosing_` that is in the current function
     std::map<Stmt const *, LoopId> ids_; // also of calls to algorithms
+
+    // EXPERIMENT: An iterator from before the loop that is at another element in every iteration, or null. Nothing else
+    // in the loop may write anything by another name: that could be the same elements.
+    VarDecl const *walkerOf(LoopParts const &loop, std::optional<Count> const &count) {
+        std::vector<Expr const *> steps{loop.inc};
+        while (!steps.empty()) {
+            Expr const *step = steps.back();
+            steps.pop_back();
+            if (!step)
+                continue;
+            step = step->IgnoreImplicit()->IgnoreParenImpCasts();
+            Expr const *moved = nullptr;
+            if (auto const *comma = dyn_cast<BinaryOperator>(step); comma && comma->getOpcode() == BO_Comma)
+                steps.insert(steps.end(), {comma->getRHS(), comma->getLHS()});
+            else if (auto const *unary = dyn_cast<UnaryOperator>(step); unary && unary->isIncrementDecrementOp())
+                moved = unary->getSubExpr();
+            else if (auto const *op = dyn_cast<CXXOperatorCallExpr>(step);
+                     op && (op->getOperator() == OO_PlusPlus || op->getOperator() == OO_MinusMinus))
+                moved = op->getArg(0);
+            else if (op && op->getOperator() == OO_Comma)
+                steps.insert(steps.end(), {op->getArg(1), op->getArg(0)});
+            auto const *ref = moved ? dyn_cast<DeclRefExpr>(moved->IgnoreParenImpCasts()) : nullptr;
+            auto const *variable = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+            FunctionDecl const *def = nullptr;
+            if (!variable || !owner(variable) || owner(variable)->isDependentContext() ||
+                variable->getType()->isReferenceType() || isContainer(variable->getType()) ||
+                visitsOf(variable->getType()) != Visits::elements || !owner(variable)->hasBody(def))
+                continue;
+            if (courseOf(variable, loop, count, ctx_).isOnce &&
+                std::ranges::none_of(loop.repeated(), [&](Stmt const *part) {
+                    return part && changes_.mayChangeByOthers(variable, part, def->getBody());
+                }))
+                return variable;
+        }
+        return nullptr;
+    }
 
     // the same loop has the same id each time it is analyzed (a lambda body can be analyzed more than once)
     LoopId idOf(Stmt const *loop) {

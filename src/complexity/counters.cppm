@@ -230,6 +230,9 @@ class Moves {
                 if (movedFrom(call))
                     return e->getType()->isArithmeticType();
                 return isReadBy(call, e);
+            } else if (auto const *construct = dyn_cast<CXXConstructExpr>(outer)) { // EXPERIMENT: `return it;`
+                return construct->getConstructor()->isCopyOrMoveConstructor() &&
+                       e->getType().isTriviallyCopyableType(ctx_);
             } else if (!isa<ConditionalOperator, ImplicitCastExpr>(outer)) {
                 return false;
             }

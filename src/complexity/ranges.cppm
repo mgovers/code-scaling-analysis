@@ -337,34 +337,112 @@ Expr const *firstContainer(Expr const *e, int depth = 0) {
     return init ? firstContainer(init, depth + 1) : nullptr;
 }
 
+// EXPERIMENT: where an iterator or pointer can have started: in one of these containers, or where one of these
+// parameters is when the function is called.
+export struct Starts {
+    std::set<ParmVarDecl const *> parameters = {};
+    // `isBehind`: the container that this pointer or iterator is at
+    struct Container {
+        Expr const *what;
+        bool isBehind;
+    };
+    std::vector<Container> containers = {};
+};
+
 // Whether an iterator or pointer is proven to lead to `container`, which is where the initializers lead (see
 // firstContainer). That is so if all variables that it can come from start there, and never get anything else.
 class Origin {
   public:
     Origin(Expr const *container, Changes &changes) : container_(container), changes_(changes) {}
+    // EXPERIMENT: with this, every start is accepted, and remembered there
+    Origin(Starts &starts, Changes &changes) : starts_(&starts), changes_(changes) {}
 
     bool isOf(Expr const *e) {
+        QualType const wanted = e->getType().getNonReferenceType();
         e = withoutCopies(e);
+        if (starts_) { // EXPERIMENT: a pointer to a base class is about something else
+            QualType const type = e->getType().getNonReferenceType();
+            QualType const element = elementType(type);
+            if (element.isNull() || !ASTContext::hasSameUnqualifiedType(element, elementType(wanted)))
+                return false;
+            if (type->isArrayType())
+                return isStart(e);
+        }
         if (auto const *base = iteratorIn(e))
             return isOf(base);
         if (auto const *container = containerOfPlace(e))
-            return isSame(container, container_);
+            return isStart(container);
         if (auto const *conditional = dyn_cast<ConditionalOperator>(e))
             return isOf(conditional->getTrueExpr()) && isOf(conditional->getFalseExpr());
         if (auto const *call = dyn_cast<CallExpr>(e))
             return isResultOf(call);
         auto const *ref = dyn_cast<DeclRefExpr>(e);
         auto const *variable = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
-        if (!variable || isa<ParmVarDecl>(variable) || isContainer(variable->getType()))
+        if (!variable || isContainer(variable->getType()))
             return false;
+        if (auto const *parameter = dyn_cast<ParmVarDecl>(variable))
+            return isParameterInside(parameter);
         // one that was seen before only gets what the others have, which is looked at already
         return !seen_.insert(variable).second || staysInside(variable);
     }
 
   private:
-    Expr const *container_;
+    Expr const *container_ = nullptr;
+    Starts *starts_ = nullptr;
     Changes &changes_;
     std::set<VarDecl const *> seen_;
+
+    bool isStart(Expr const *container) {
+        if (!starts_)
+            return isSame(container, container_);
+        QualType type = container->getType().getNonReferenceType();
+        bool const isBehind = !type->isArrayType() && !isContainer(type); // `p->begin()`
+        if (isBehind)
+            type = type->isPointerType() ? type->getPointeeType() : QualType{};
+        starts_->containers.emplace_back(container, isBehind);
+        return isSelection(container) && !isa<CXXThisExpr>(container->IgnoreParenImpCasts()) &&
+               (type.isNull() || isWhole(type));
+    }
+
+    // what `*it` is for an iterator, pointer or array of this type, or null
+    static QualType elementType(QualType type) {
+        if (type->isArrayType())
+            return type->getAsArrayTypeUnsafe()->getElementType();
+        if (type->isPointerType())
+            return type->getPointeeType();
+        auto const *record = type->getAsCXXRecordDecl();
+        if (!record || !record->hasDefinition())
+            return {};
+        auto const name = record->getASTContext().DeclarationNames.getCXXOperatorName(OO_Star);
+        for (auto const *decl : record->lookup(name))
+            if (auto const *method = dyn_cast<CXXMethodDecl>(decl);
+                method && method->getNumParams() == 0 && !method->getReturnType()->isUndeducedType())
+                return method->getReturnType().getNonReferenceType();
+        return {};
+    }
+
+    // whether an iterator of a container of this type cannot get to anything else: unlike a pointer into a view
+    static bool isWhole(QualType type) {
+        if (type->isArrayType())
+            return true;
+        auto const *record = type->getAsCXXRecordDecl();
+        if (auto const *member = walkedMember(record))
+            return isWhole(member->getType());
+        return record && record->isInStdNamespace() && ownsElements(record);
+    }
+
+    // A parameter is an iterator of whatever its argument is one of. Only this function can change one that it gets by
+    // value.
+    bool isParameterInside(ParmVarDecl const *parameter) {
+        auto const *function = owner(parameter);
+        FunctionDecl const *def = nullptr;
+        if (!starts_ || parameter->getType()->isReferenceType() || !function || function->isDependentContext() ||
+            !function->hasBody(def))
+            return false;
+        starts_->parameters.insert(parameter);
+        return !seen_.insert(parameter).second ||
+               !changes_.mayLeave(parameter, def->getBody(), [this](Expr const *value) { return isOf(value); });
+    }
 
     bool staysInside(VarDecl const *variable) {
         auto const *function = owner(variable);
@@ -389,7 +467,7 @@ class Origin {
             return method && method->getParent()->isInStdNamespace() && method->getIdentifier() &&
                    llvm::is_contained({"erase", "insert", "emplace", "find", "lower_bound", "upper_bound"},
                                       method->getName()) &&
-                   (isSame(member->getImplicitObjectArgument(), container_) ||
+                   (isStart(member->getImplicitObjectArgument()) ||
                     (call->getNumArgs() > 0 && isOf(call->getArg(0))));
         }
         // These give a place in the range that the last argument of the same type is in, or else in the one that they
@@ -436,7 +514,7 @@ class Origin {
         for (auto const *argument : standard->arguments | std::views::reverse)
             if (ASTContext::hasSameUnqualifiedType(argument->getType(), call->getType()))
                 return isOf(argument);
-        return isSame(standard->arguments.front(), container_);
+        return isStart(standard->arguments.front());
     }
 
     // Whether `a` and `b` are the same object, and not only the same code: another element or another pointee can have
@@ -472,6 +550,20 @@ class Origin {
 export Expr const *iteratedContainer(Expr const *e, Changes &changes) {
     auto const *container = firstContainer(e);
     return container && Origin{container, changes}.isOf(e) ? container : nullptr;
+}
+
+// EXPERIMENT: all places where the iterator or pointer `e` can have started, if it is proven that it never leads
+// anywhere else; or nothing.
+export std::optional<Starts> iteratorStarts(Expr const *e, Changes &changes) {
+    Starts result;
+    bool const isKnown = Origin{result, changes}.isOf(e);
+    return isKnown && !(result.parameters.empty() && result.containers.empty()) ? std::optional(std::move(result))
+                                                                               : std::nullopt;
+}
+export std::optional<Starts> iteratorStarts(VarDecl const *variable, Changes &changes) {
+    return iteratorStarts(DeclRefExpr::Create(variable->getASTContext(), {}, {}, const_cast<VarDecl *>(variable), false,
+                                              SourceLocation{}, variable->getType().getNonReferenceType(), VK_LValue),
+                          changes);
 }
 
 // Whether `e` was an iterator of a container at first, but can be one of another now: nothing is known about where it
