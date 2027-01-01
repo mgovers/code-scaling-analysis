@@ -38,9 +38,16 @@ jobs:
     runs-on: ubuntu-latest
     container: ubuntu:26.04
     timeout-minutes: 60
+    env:
+      UV_NO_SYNC: "1" # otherwise, `uv run` adds the linters to what `uv sync` installs below
     steps:
-      - name: Install LLVM and the C++ standard library
-        uses: $/.github/actions/install-llvm
+      # The container has neither. Without git, the checkout makes no repository. What takes long comes after the decision
+      - name: Install git and Python
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git python3
       # the merge of the pull request with its base, and the parents of that commit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,16 +60,21 @@ jobs:
           git rev-parse --verify 'HEAD^2^{commit}'
           git worktree add --detach tmp/base 'HEAD^1'
           git log --no-walk --format='%H %P' HEAD 'HEAD^1'
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: uv sync --frozen
       # With the script of the base: a change of its list does not decide about itself. All steps below run unless it says
       # `skip`, also if it fails or the base does not have it.
       - name: Decide whether a result can change
         id: changes
         run: |
-          uv run --frozen python tmp/base/src/compare/needs_comparison.py 'HEAD^1' \
+          python3 tmp/base/src/compare/needs_comparison.py 'HEAD^1' \
               --summary "$GITHUB_STEP_SUMMARY" --output "$GITHUB_OUTPUT" ||
               echo "::warning::Could not decide whether a result can change, so everything runs"
+      - name: Install LLVM and the C++ standard library
+        if: steps.changes.outputs.skip != 'true'
+        uses: $/.github/actions/install-llvm
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.changes.outputs.skip != 'true'
+      - run: uv sync --frozen --only-group build
+        if: steps.changes.outputs.skip != 'true'
       - name: Get the tool of the base
         if: steps.changes.outputs.skip != 'true'
         uses: $/.github/actions/base-tool
