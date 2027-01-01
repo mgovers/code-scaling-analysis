@@ -910,8 +910,9 @@ bool canReach(QualType type, bool numbers) {
     if (type->isScalarType())
         return numbers;
     auto const *record = type->getAsCXXRecordDecl();
-    return !record || !record->isLambda() ||
-           std::ranges::any_of(record->fields(), [&](FieldDecl const *field) { return canReach(field->getType(), numbers); });
+    return !record || !record->isLambda() || std::ranges::any_of(record->fields(), [&](FieldDecl const *field) {
+        return canReach(field->getType(), numbers);
+    });
 }
 
 } // namespace
@@ -981,9 +982,9 @@ bool Changes::onlyReadsElements(Code::Use const &use, Stmt const *function, bool
             if (op->isComparisonOp())
                 return true;
             isElement = op->getArg(0) == e && llvm::is_contained({OO_Star, OO_Arrow, OO_Subscript}, kind);
-            if (!isElement && !llvm::is_contained({OO_PlusPlus, OO_MinusMinus, OO_PlusEqual, OO_MinusEqual, OO_Plus,
-                                                   OO_Minus, OO_Equal},
-                                                  kind))
+            if (!isElement &&
+                !llvm::is_contained(
+                    {OO_PlusPlus, OO_MinusMinus, OO_PlusEqual, OO_MinusEqual, OO_Plus, OO_Minus, OO_Equal}, kind))
                 return false;
         } else if (auto const *call = dyn_cast<CallExpr>(outer)) {
             auto const *callee = call->getDirectCallee();
@@ -1013,7 +1014,8 @@ bool Changes::onlyReadsElements(Code::Use const &use, Stmt const *function, bool
     return true;
 }
 
-// whether a function that `s` calls, and of which the body is known, may change elements: also those in a global variable
+// whether a function that `s` calls, and of which the body is known, may change elements: also those in a global
+// variable
 bool Changes::callsChange(Stmt const *s, bool numbers) {
     if (!s)
         return false;
@@ -1024,12 +1026,15 @@ bool Changes::callsChange(Stmt const *s, bool numbers) {
         callee = construct->getConstructor();
     // what is done with something that a function gives access to is not followed
     QualType const result = callee ? callee->getReturnType() : QualType{};
-    if (callee && !callee->isInStdNamespace() && (result->isReferenceType() || result->isPointerType()) &&
+    // the operators of some iterators are not in `std`
+    bool const isLibrary =
+        callee && (callee->isInStdNamespace() ||
+                   callee->getASTContext().getSourceManager().isInSystemHeader(callee->getLocation()));
+    if (callee && !isLibrary && (result->isReferenceType() || result->isPointerType()) &&
         !result->getPointeeType().isConstQualified() && canReach(result, numbers))
         return true;
     FunctionDecl const *def = nullptr;
-    if (callee && !callee->isInStdNamespace() && callee->hasBody(def) && !def->isDefaulted() &&
-        !callee->getASTContext().getSourceManager().isInSystemHeader(def->getLocation()) &&
+    if (callee && !isLibrary && callee->hasBody(def) && !def->isDefaulted() &&
         mayChangeElements(def->getBody(), def->getBody(), numbers))
         return true;
     return std::ranges::any_of(s->children(), [&](Stmt const *child) { return callsChange(child, numbers); });
@@ -1039,24 +1044,28 @@ bool Changes::mayChangeElements(Stmt const *body, Stmt const *function, bool num
     auto const [found, isNew] = changed_.try_emplace({body, numbers}, false); // of a recursion, the rest decides
     if (!isNew)
         return found->second;
-    bool const result = callsChange(body, numbers) || std::ranges::any_of(codeOf(body).uses, [&](auto const &entry) {
-        auto const &[variable, uses] = entry;
-        if (isa_and_nonnull<FunctionDecl, EnumConstantDecl>(variable))
-            return false;
-        QualType const type = variable ? variable->getType() : QualType{};
-        // a container that is a parameter has the name of the argument, but another one of this function has its own
-        bool const isOwn = variable && !type->isReferenceType() && variable->getType()->isRecordType() &&
-                           isConstantAllTheWay(type) && !isa<ParmVarDecl>(variable) && owner(variable);
-        if (variable && (!canReach(type, numbers) || isOwn || (!type->isReferenceType() && type->isArithmeticType())))
-            return false;
-        if (variable && isContainer(type.getNonReferenceType()) &&
-            std::ranges::all_of(uses, [&](Code::Use const &use) { return onlyReadsElements(use, function, numbers); }))
-            return false;
-        if (variable && !isContainer(type) && !type->isReferenceType() && !elementType(type).isNull())
-            return !std::ranges::all_of(
-                uses, [&](Code::Use const &use) { return onlyReadsElements(use, function, numbers); });
-        return mayChange(Place{.variable = variable}, body, function);
-    });
+    bool const result =
+        callsChange(body, numbers) || std::ranges::any_of(codeOf(body).uses, [&](auto const &entry) {
+            auto const &[variable, uses] = entry;
+            if (isa_and_nonnull<FunctionDecl, EnumConstantDecl>(variable))
+                return false;
+            QualType const type = variable ? variable->getType() : QualType{};
+            // a container that is a parameter has the name of the argument, but another one of this function has its
+            // own
+            bool const isOwn = variable && !type->isReferenceType() && variable->getType()->isRecordType() &&
+                               isConstantAllTheWay(type) && !isa<ParmVarDecl>(variable) && owner(variable);
+            if (variable &&
+                (!canReach(type, numbers) || isOwn || (!type->isReferenceType() && type->isArithmeticType())))
+                return false;
+            if (variable && isContainer(type.getNonReferenceType()) &&
+                std::ranges::all_of(uses,
+                                    [&](Code::Use const &use) { return onlyReadsElements(use, function, numbers); }))
+                return false;
+            if (variable && !isContainer(type) && !type->isReferenceType() && !elementType(type).isNull())
+                return !std::ranges::all_of(
+                    uses, [&](Code::Use const &use) { return onlyReadsElements(use, function, numbers); });
+            return mayChange(Place{.variable = variable}, body, function);
+        });
     changed_[{body, numbers}] = result;
     return result;
 }

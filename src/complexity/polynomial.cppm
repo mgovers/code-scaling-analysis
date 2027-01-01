@@ -136,8 +136,7 @@ export class Symbol {
     // `openOver`: for a part or total, the loop that it still has to be summed over (see repeat)
     Symbol(SizeKind kind, Name name, std::optional<LoopId> openOver = std::nullopt, bool isLog = false)
         : kind_(kind), isLog_(isLog), openOver_(openOver), text_(std::move(name.text)), variable_(name.variable),
-          begin_(name.begin), length_(name.length), place_(name.place), isReach_(name.isReach),
-          isTimed_(name.isTimed) {
+          begin_(name.begin), length_(name.length), place_(name.place), isReach_(name.isReach), isTimed_(name.isTimed) {
         text_.insert(0, prefix(kind, isLog));
         text_.append(suffixLength(), ')');
     }
@@ -177,8 +176,13 @@ export class Symbol {
     std::optional<PlaceId> place() const { return place_; }
     Name name() const {
         std::size_t const start = prefix(kind_, isLog_).size();
-        return {text_.substr(start, text_.size() - start - suffixLength()), variable_, begin_, length_, place_,
-                isReach_, isTimed_};
+        return {text_.substr(start, text_.size() - start - suffixLength()),
+                variable_,
+                begin_,
+                length_,
+                place_,
+                isReach_,
+                isTimed_};
     }
 
     // the same symbol, with something else changed
@@ -198,7 +202,9 @@ export class Symbol {
         return result;
     }
 
-    auto identity() const { return std::tie(kind_, isLog_, openOver_, variable_, begin_, length_, place_, isReach_, isTimed_); }
+    auto identity() const {
+        return std::tie(kind_, isLog_, openOver_, variable_, begin_, length_, place_, isReach_, isTimed_);
+    }
     // by the printed text first, which is the order in which results are printed
     friend std::strong_ordering operator<=>(Symbol const &a, Symbol const &b) {
         if (auto order = a.text_ <=> b.text_; order != 0)

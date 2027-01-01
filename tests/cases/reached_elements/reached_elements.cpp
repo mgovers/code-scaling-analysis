@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// EXPERIMENT, never merged. Where an iterator parameter can get to: the traps for elements_behind_iterators. `cost` goes
-// through one element, and the answers were worked out by hand.
+// EXPERIMENT, never merged. Where an iterator parameter can get to: the traps for elements_behind_iterators. `cost`
+// goes through one element, and the answers were worked out by hand.
 //
 // Each element once: all parts, whatever the iterator started at and however it is passed on.
 //

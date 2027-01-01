@@ -450,8 +450,7 @@ class Origin {
             return method && method->getParent()->isInStdNamespace() && method->getIdentifier() &&
                    llvm::is_contained({"erase", "insert", "emplace", "find", "lower_bound", "upper_bound"},
                                       method->getName()) &&
-                   (isStart(member->getImplicitObjectArgument()) ||
-                    (call->getNumArgs() > 0 && isOf(call->getArg(0))));
+                   (isStart(member->getImplicitObjectArgument()) || (call->getNumArgs() > 0 && isOf(call->getArg(0))));
         }
         // These give a place in the range that the last argument of the same type is in, or else in the one that they
         // are given as a whole. Not `search`: that is the range that it looks for.
@@ -541,7 +540,7 @@ export std::optional<Starts> iteratorStarts(Expr const *e, Changes &changes) {
     Starts result;
     bool const isKnown = Origin{result, changes}.isOf(e);
     return isKnown && !(result.parameters.empty() && result.containers.empty()) ? std::optional(std::move(result))
-                                                                               : std::nullopt;
+                                                                                : std::nullopt;
 }
 export std::optional<Starts> iteratorStarts(VarDecl const *variable, Changes &changes) {
     return iteratorStarts(DeclRefExpr::Create(variable->getASTContext(), {}, {}, const_cast<VarDecl *>(variable), false,

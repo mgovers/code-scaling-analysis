@@ -1700,8 +1700,8 @@ export class CallAnalyzer {
                     add(Poly::symbol(elementOf(symbols_.name(own), true)));
                 for (auto const &start : origin->containers) {
                     Symbol const element = inContainer(start);
-                    auto const part = loops_.sizeOf(Range{SizeKind::count, start.what}, LoopNest::PartRule::element)
-                                          .partitionOf;
+                    auto const part =
+                        loops_.sizeOf(Range{SizeKind::count, start.what}, LoopNest::PartRule::element).partitionOf;
                     add(Poly::symbol(part && kind == SizeKind::total ? element.as(kind, part) : element));
                 }
             }
