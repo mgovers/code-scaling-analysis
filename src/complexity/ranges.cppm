@@ -404,23 +404,6 @@ class Origin {
                (type.isNull() || isWhole(type));
     }
 
-    // what `*it` is for an iterator, pointer or array of this type, or null
-    static QualType elementType(QualType type) {
-        if (type->isArrayType())
-            return type->getAsArrayTypeUnsafe()->getElementType();
-        if (type->isPointerType())
-            return type->getPointeeType();
-        auto const *record = type->getAsCXXRecordDecl();
-        if (!record || !record->hasDefinition())
-            return {};
-        auto const name = record->getASTContext().DeclarationNames.getCXXOperatorName(OO_Star);
-        for (auto const *decl : record->lookup(name))
-            if (auto const *method = dyn_cast<CXXMethodDecl>(decl);
-                method && method->getNumParams() == 0 && !method->getReturnType()->isUndeducedType())
-                return method->getReturnType().getNonReferenceType();
-        return {};
-    }
-
     // whether an iterator of a container of this type cannot get to anything else: unlike a pointer into a view
     static bool isWhole(QualType type) {
         if (type->isArrayType())

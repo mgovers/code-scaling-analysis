@@ -1692,6 +1692,10 @@ export class CallAnalyzer {
         }
         for (auto const &start : starts->containers)
             add(inCallerTerms(Poly::symbol(inContainer(start)), callee, bindings, depth + 1));
+        // the names are about the sizes at the call
+        if (auto const *def = definition(owner(variable));
+            def && loops_.changes().mayChangeElements(def->getBody(), def->getBody()))
+            evaluator_.leaveOut("(changes of elements behind an iterator)");
         return std::ranges::fold_left(values, Poly{}, std::plus{});
     }
 

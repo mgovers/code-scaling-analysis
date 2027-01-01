@@ -292,9 +292,9 @@ export class Changes {
     // `body`, that of its function, does. `leadsBack`: whether a value that is assigned to it is proven to lead there.
     bool mayLeave(VarDecl const *variable, Stmt const *body, llvm::function_ref<bool(Expr const *)> leadsBack);
 
-    // EXPERIMENT: whether `body` may write something that is reached from another variable than `variable`. Then an
-    // element that `variable` is at later can have another size, because both can lead to the same elements.
-    bool mayChangeByOthers(VarDecl const *variable, Stmt const *body, Stmt const *function);
+    // EXPERIMENT: whether `body` may write something behind a pointer, iterator or reference, so that an element of a
+    // container from outside can have another size. Lists what is safe.
+    bool mayChangeElements(Stmt const *body, Stmt const *function);
 
     // whether `variable` is declared in `body`
     bool declares(Stmt const *body, ValueDecl const *variable) { return codeOf(body).declared.contains(variable); }
@@ -305,6 +305,9 @@ export class Changes {
   private:
     std::map<Stmt const *, Code> codes_;
     std::map<std::tuple<Stmt const *, Stmt const *, Stmt const *, Place>, bool> found_;
+    std::map<Stmt const *, bool> changed_; // see mayChangeElements
+
+    bool onlyReadsElements(Code::Use const &use, Stmt const *function);
 
     Code const &codeOf(Stmt const *s) { return codes_.try_emplace(s, s).first->second; }
 };
@@ -896,18 +899,113 @@ bool staysInside(Code::Use const &use, llvm::function_ref<bool(Expr const *)> le
 
 } // namespace
 
-bool Changes::mayChangeByOthers(VarDecl const *variable, Stmt const *body, Stmt const *function) {
-    std::vector<ValueDecl const *> others;
-    for (auto const &[other, uses] : codeOf(body).uses)
-        if (other != variable && !isa_and_nonnull<FunctionDecl, EnumConstantDecl>(other))
-            others.push_back(other);
-    return std::ranges::any_of(others, [&](ValueDecl const *other) {
-        QualType const type = other ? other->getType() : QualType{};
-        if (other && !type->isReferenceType() && type->isScalarType() && !type->isPointerType())
+namespace {
+
+// whether what is written through an object of this type can change how many elements a container has
+bool canReach(QualType type) {
+    while (type->isReferenceType() || type->isPointerType())
+        type = type->getPointeeType();
+    if (type->isScalarType())
+        return false;
+    auto const *record = type->getAsCXXRecordDecl();
+    return !record || !record->isLambda() ||
+           std::ranges::any_of(record->fields(), [](FieldDecl const *field) { return canReach(field->getType()); });
+}
+
+} // namespace
+
+// what `*it` is for an iterator, pointer or array of this type, or null
+export QualType elementType(QualType type) {
+    if (type->isArrayType())
+        return type->getAsArrayTypeUnsafe()->getElementType();
+    if (type->isPointerType())
+        return type->getPointeeType();
+    auto const *record = type->getAsCXXRecordDecl();
+    if (!record || !record->hasDefinition())
+        return {};
+    auto const name = record->getASTContext().DeclarationNames.getCXXOperatorName(OO_Star);
+    for (auto const *decl : record->lookup(name))
+        if (auto const *method = dyn_cast<CXXMethodDecl>(decl);
+            method && method->getNumParams() == 0 && !method->getReturnType()->isUndeducedType())
+            return method->getReturnType().getNonReferenceType();
+    return {};
+}
+
+// Whether the use of an iterator or pointer only moves, copies or compares it, or reads the element that it is at. What
+// it is copied to is a variable too, which is looked at by itself.
+bool Changes::onlyReadsElements(Code::Use const &use, Stmt const *function) {
+    auto const *variable = usedVariable(use.what);
+    Expr const *e = use.what;
+    for (std::size_t i = use.parents.size(); i > 0; --i) {
+        auto const *outer = dyn_cast<Expr>(use.parents[i - 1]);
+        if (!outer)
+            return true;
+        bool isElement = isa<ArraySubscriptExpr>(outer);
+        if (auto const *unary = dyn_cast<UnaryOperator>(outer)) {
+            isElement = unary->getOpcode() == UO_Deref;
+            if (!isElement && !unary->isIncrementDecrementOp())
+                return unary->getOpcode() == UO_LNot;
+        } else if (auto const *member = dyn_cast<MemberExpr>(outer)) {
+            if (!member->isArrow())
+                return false;
+            Place const place{.variable = variable, .isElement = true};
+            return Uses{place, function, codeOf(function).castAway, *this}.isRead(
+                outer, {use.parents.begin(), use.parents.begin() + static_cast<std::ptrdiff_t>(i - 1)});
+        } else if (auto const *op = dyn_cast<CXXOperatorCallExpr>(outer)) {
+            auto const kind = op->getOperator();
+            if (op->isComparisonOp())
+                return true;
+            isElement = op->getArg(0) == e && llvm::is_contained({OO_Star, OO_Arrow, OO_Subscript}, kind);
+            if (!isElement && !llvm::is_contained({OO_PlusPlus, OO_MinusMinus, OO_PlusEqual, OO_MinusEqual, OO_Plus,
+                                                   OO_Minus, OO_Equal},
+                                                  kind))
+                return false;
+        } else if (auto const *call = dyn_cast<CallExpr>(outer)) {
+            auto const *callee = call->getDirectCallee();
+            FunctionDecl const *def = nullptr;
+            if (callee && callee->isInStdNamespace() &&
+                isOneOf(callee, {"next", "prev", "distance", "advance", "move", "begin", "end"})) {
+                e = outer;
+                continue;
+            }
+            auto const *method = dyn_cast_or_null<CXXMethodDecl>(callee);
+            return callee && !callee->isInStdNamespace() && !(method && method->isVirtual()) && callee->hasBody(def) &&
+                   !mayChangeElements(def->getBody(), def->getBody());
+        } else if (auto const *binary = dyn_cast<BinaryOperator>(outer)) {
+            if (binary->isComparisonOp() || binary->isLogicalOp())
+                return true;
+        } else if (!isa<ParenExpr, ImplicitCastExpr, FullExpr, ConditionalOperator, CXXConstructExpr,
+                        MaterializeTemporaryExpr, CXXBindTemporaryExpr>(outer)) {
             return false;
-        bool const isCursor = other && !type->isReferenceType() && !isContainer(type);
-        return mayChange(Place{.variable = other, .isCursor = isCursor}, body, function);
+        }
+        if (isElement) {
+            Place const place{.variable = variable, .isElement = true};
+            return Uses{place, function, codeOf(function).castAway, *this}.isRead(
+                outer, {use.parents.begin(), use.parents.begin() + static_cast<std::ptrdiff_t>(i - 1)});
+        }
+        e = outer;
+    }
+    return true;
+}
+
+bool Changes::mayChangeElements(Stmt const *body, Stmt const *function) {
+    auto const [found, isNew] = changed_.try_emplace(body, false); // of a recursion, the rest decides
+    if (!isNew)
+        return found->second;
+    bool const result = std::ranges::any_of(codeOf(body).uses, [&](auto const &entry) {
+        auto const &[variable, uses] = entry;
+        if (isa_and_nonnull<FunctionDecl, EnumConstantDecl>(variable))
+            return false;
+        QualType const type = variable ? variable->getType() : QualType{};
+        if (variable && (!canReach(type) || (!type->isReferenceType() && isConstantAllTheWay(type))))
+            return false;
+        if (variable && !isContainer(type) && !type->isReferenceType() && !elementType(type).isNull())
+            return !std::ranges::all_of(
+                uses, [&](Code::Use const &use) { return onlyReadsElements(use, function); });
+        return mayChange(Place{.variable = variable}, body, function);
     });
+    changed_[body] = result;
+    return result;
 }
 
 bool Changes::mayLeave(VarDecl const *variable, Stmt const *body, llvm::function_ref<bool(Expr const *)> leadsBack) {

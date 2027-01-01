@@ -360,7 +360,7 @@ export class LoopNest {
                 continue;
             if (courseOf(variable, loop, count, ctx_).isOnce &&
                 std::ranges::none_of(loop.repeated(), [&](Stmt const *part) {
-                    return part && changes_.mayChangeByOthers(variable, part, def->getBody());
+                    return part && changes_.mayChangeElements(part, def->getBody());
                 }))
                 return variable;
         }
