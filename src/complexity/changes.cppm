@@ -287,6 +287,10 @@ export class Changes {
     // What happens in `except`, a part of the body, does not count.
     bool mayChange(Place const &place, Stmt const *body, Stmt const *function, Stmt const *except = nullptr);
 
+    // Whether the local iterator or pointer `variable` may get out of the container that it starts in, with what
+    // `body`, that of its function, does. `leadsBack`: whether a value that is assigned to it is proven to lead there.
+    bool mayLeave(VarDecl const *variable, Stmt const *body, llvm::function_ref<bool(Expr const *)> leadsBack);
+
     // whether `variable` is declared in `body`
     bool declares(Stmt const *body, ValueDecl const *variable) { return codeOf(body).declared.contains(variable); }
 
@@ -809,6 +813,86 @@ bool Changes::mayChange(Place const &place, Stmt const *body, Stmt const *functi
             });
     }
     return found->second;
+}
+
+namespace {
+
+// whether an object of this type that is made from iterators of type `iterator` only has copies of them
+bool holdsCopies(QualType type, QualType iterator) {
+    if (ASTContext::hasSameUnqualifiedType(type, iterator))
+        return true;
+    auto const *record = dyn_cast_or_null<ClassTemplateSpecializationDecl>(type->getAsCXXRecordDecl());
+    return record && record->isInStdNamespace() && isOneOf(record, {"pair", "optional"}) &&
+           std::ranges::all_of(record->getTemplateArgs().asArray(), [&](TemplateArgument const &held) {
+               return held.getAsType()->isArithmeticType() || holdsCopies(held.getAsType(), iterator);
+           });
+}
+
+// whether `call` only copies its arguments, which are iterators of type `iterator`, or moves them in their container
+bool keepsInside(CallExpr const *call, QualType iterator) {
+    auto const *callee = call->getDirectCallee();
+    if (auto const *method = dyn_cast_or_null<CXXMethodDecl>(callee)) {
+        auto const *container = dyn_cast<ClassTemplateSpecializationDecl>(method->getParent());
+        return container && container->isInStdNamespace() && isOneOf(container, {"vector", "deque", "list"}) &&
+               isOneOf(method, {"emplace", "emplace_back", "emplace_front"}) &&
+               holdsCopies(container->getTemplateArgs()[0].getAsType(), iterator);
+    }
+    return callee && callee->isInStdNamespace() && isOneOf(callee, {"advance", "make_pair", "make_tuple"});
+}
+
+// See Changes::mayLeave. This lists what is safe: as long as an expression is the iterator itself, and not a copy or a
+// constant, what is around it can send it anywhere.
+bool staysInside(Code::Use const &use, llvm::function_ref<bool(Expr const *)> leadsBack) {
+    Expr const *e = use.what;
+    QualType const type = e->getType();
+    for (auto const *parent : use.parents | std::views::reverse) {
+        if (!e->isGLValue() || e->getType().isConstQualified())
+            return true;
+        auto const *outer = dyn_cast<Expr>(parent);
+        if (!outer) // the value is not used
+            return isa<CompoundStmt, IfStmt, ForStmt, WhileStmt, DoStmt, SwitchCase, LabelStmt>(parent);
+        if (auto const *op = dyn_cast<CXXOperatorCallExpr>(outer)) {
+            auto const kind = op->getOperator();
+            if (op->isComparisonOp() || llvm::is_contained({OO_Star, OO_Arrow, OO_Subscript}, kind))
+                return true;
+            if (kind == OO_Equal && op->getArg(0) != e) // `g = std::move(it)`, which copies it
+                return ASTContext::hasSameUnqualifiedType(op->getArg(0)->getType(), type);
+            bool const isStep = llvm::is_contained({OO_PlusPlus, OO_MinusMinus, OO_PlusEqual, OO_MinusEqual}, kind);
+            if (op->getArg(0) != e || !(isStep || (kind == OO_Equal && leadsBack(op->getArg(1)))))
+                return false;
+        } else if (auto const *binary = dyn_cast<BinaryOperator>(outer)) {
+            if (binary->getOpcode() == BO_Comma && binary->getLHS() == e)
+                return true;
+            if (binary->isAssignmentOp() && !binary->isCompoundAssignmentOp() && !leadsBack(binary->getRHS()))
+                return false;
+        } else if (auto const *unary = dyn_cast<UnaryOperator>(outer)) {
+            if (!unary->isIncrementDecrementOp())
+                return false;
+        } else if (auto const *call = dyn_cast<CallExpr>(outer)) {
+            if (keepsInside(call, type))
+                return true;
+            if (movedFrom(call) != e)
+                return false;
+        } else if (isa<CXXConstructExpr>(outer)) {
+            return holdsCopies(outer->getType(), type);
+        } else if (!isa<ParenExpr, ImplicitCastExpr, FullExpr, ConditionalOperator>(outer)) {
+            return false;
+        }
+        e = outer;
+    }
+    return true;
+}
+
+} // namespace
+
+bool Changes::mayLeave(VarDecl const *variable, Stmt const *body, llvm::function_ref<bool(Expr const *)> leadsBack) {
+    auto const &code = codeOf(body);
+    QualType const type = variable->getType().getNonReferenceType().getCanonicalType().getUnqualifiedType();
+    if (std::ranges::any_of(code.castAway, [&](QualType other) { return other.isNull() || other == type; }))
+        return true;
+    auto const used = code.uses.find(variable);
+    return used != code.uses.end() &&
+           !std::ranges::all_of(used->second, [&](Code::Use const &use) { return staysInside(use, leadsBack); });
 }
 
 namespace {

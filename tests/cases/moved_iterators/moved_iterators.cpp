@@ -8,50 +8,62 @@
 // iterator instead: count(f) is the number of elements from f. A loop says that its number of iterations is not known.
 //
 // The iterator is assigned to, by itself, in a loop or in a branch:
-// XFAIL: ex::end_assigned O(iter@N) incomplete
-// XFAIL: ex::assigned O(iter@N) incomplete
-// XFAIL: ex::call_assigned O(iter@N) incomplete
-// XFAIL: ex::in_branch O(iter@N) incomplete
-// XFAIL: ex::copied_after_branch O(iter@N) incomplete
-// XFAIL: ex::in_rows O(count(r)*iter@N) incomplete
-// XFAIL: ex::in_named_row O(n*iter@N) incomplete
-// XFAIL: ex::copied_before O(count(g)*log(count(g)))
-// XFAIL: ex::copied_after O(count(g)*log(count(g)))
+// CHECK: ex::end_assigned O(iter@N) incomplete
+// CHECK: ex::assigned O(iter@N) incomplete
+// CHECK: ex::call_assigned O(iter@N) incomplete
+// CHECK: ex::in_branch O(iter@N) incomplete
+// CHECK: ex::copied_after_branch O(iter@N) incomplete
+// CHECK: ex::in_rows O(count(r)*iter@N) incomplete
+// CHECK: ex::in_named_row O(n*iter@N) incomplete
+// CHECK: ex::copied_before O(count(g)*log(count(g)))
+// CHECK: ex::copied_after O(count(g)*log(count(g)))
 // A pointer that is assigned to is still a bound, by its own name.
-// XFAIL: ex::pointer_assigned O(e)
-// XFAIL: ex::call_pointer_assigned O(pointer_assigned::e)
+// CHECK: ex::pointer_assigned O(e)
+// CHECK: ex::call_pointer_assigned O(pointer_assigned::e)
 // What is at the iterator has the name of that already.
 // CHECK: ex::call_row_at O(count(*row_at::f))
 // CHECK: ex::call_row_copied O(count(*row_copied::f))
 //
 // Something else changes it:
-// XFAIL: ex::swapped O(count(f)*log(count(f)))
-// XFAIL: ex::call_swapped O(count(swapped::f)*log(count(swapped::f)))
-// XFAIL: ex::tied O(count(f)*log(count(f)))
-// XFAIL: ex::by_reference O(count(f)*log(count(f)))
-// XFAIL: ex::in_lambda O(count(f)*log(count(f)))
-// XFAIL: ex::in_generic_lambda O(count(f)*log(count(f)))
-// XFAIL: ex::captured_by_reference O(count(f)*log(count(f)))
-// XFAIL: ex::returned_by_lambda O(count(f)*log(count(f)))
-// XFAIL: ex::exchanged O(count(f)*log(count(f)))
-// XFAIL: ex::through_pointer O(count(f)*log(count(f)))
-// XFAIL: ex::through_reference O(count(f)*log(count(f)))
-// XFAIL: ex::through_cast O(count(f)*log(count(f)))
-// XFAIL: ex::through_tuple O(count(f)*log(count(f)))
-// XFAIL: ex::result_assigned O(count(f)*log(count(f)))
-// XFAIL: ex::result_referenced O(count(f)*log(count(f)))
-// XFAIL: ex::in_conditional O(count(f)*log(count(f)))
-// XFAIL: ex::by_name_of_operator O(count(f)*log(count(f)))
+// CHECK: ex::swapped O(count(f)*log(count(f)))
+// CHECK: ex::call_swapped O(count(swapped::f)*log(count(swapped::f)))
+// CHECK: ex::tied O(count(f)*log(count(f)))
+// CHECK: ex::by_reference O(count(f)*log(count(f)))
+// CHECK: ex::in_lambda O(count(f)*log(count(f)))
+// CHECK: ex::in_generic_lambda O(count(lambda@N::f)*log(count(lambda@N::f)))
+// CHECK: ex::captured_by_reference O(count(f)*log(count(f)))
+// CHECK: ex::returned_by_lambda O(count(f)*log(count(f)))
+// CHECK: ex::exchanged O(count(f)*log(count(f)))
+// CHECK: ex::through_pointer O(count(f)*log(count(f)))
+// CHECK: ex::through_reference O(count(f)*log(count(f)))
+// CHECK: ex::through_cast O(count(f)*log(count(f)))
+// CHECK: ex::through_tuple O(count(f)*log(count(f)))
+// CHECK: ex::through_nested_tuple O(count(f)*log(count(f)))
+// CHECK: ex::through_wrapper O(count(f)*log(count(f))) incomplete
+// CHECK: ex::result_assigned O(count(f)*log(count(f)))
+// CHECK: ex::result_referenced O(count(f)*log(count(f)))
+// CHECK: ex::in_conditional O(count(f)*log(count(f)))
+// CHECK: ex::by_name_of_operator O(count(f)*log(count(f)))
 //
 // What is assigned looks like it is in `a`: an algorithm that returns where it stopped writing, the same member
-// function of another container, and a pointer that leads to another vector.
-// XFAIL: ex::end_of_copy O(count(f)*log(count(f)))
-// XFAIL: ex::erased_from_other O(count(f)*log(count(f))) incomplete
-// XFAIL: ex::other_pointee O(count(f)*log(count(f)))
+// function of another container, and a pointer, also in an object, that leads to another vector.
+// CHECK: ex::end_of_copy O(count(f)*log(count(f)))
+// CHECK: ex::erased_from_other O(count(f)*log(count(f))) incomplete
+// CHECK: ex::other_pointee O(count(f)*log(count(f)))
+// CHECK: ex::Cursor::other_pointee O(count(f)*log(count(f)))
+// CHECK: ex::end_of_other_copy O(count(f)*log(count(f)))
+//
+// A pointer that leaves is not the start of a part of anything either: here the loop runs n + off[i + 1] - off[i]
+// times, and not once for each element.
+// CHECK: ex::between_offsets O(n*iter@N) incomplete
+//
+// Gap: what follows a part of a text can be reached from it: this counts in all of `text`.
+// XFAIL: ex::after_token O(count(text))
 //
 // A `static` variable keeps the place from the first call, and any function can change a global one.
-// XFAIL: ex::kept_from_first_call O(count(f)*log(count(f)))
-// XFAIL: ex::global O(count(cursor)*log(count(cursor)))
+// CHECK: ex::kept_from_first_call O(count(f)*log(count(f)))
+// CHECK: ex::constant_from_first_call O(count(f)*log(count(f)))
+// CHECK: ex::global O(count(cursor)*log(count(cursor)))
 //
 // Controls: these stay in `v`, whatever is done with them.
 // CHECK: ex::next O(count(v)*log(count(v))) complete
@@ -64,6 +76,9 @@
 // CHECK: ex::start_again O(count(v)*log(count(v))) complete
 // CHECK: ex::best O(count(v)*log(count(v))) complete
 // CHECK: ex::take_turns O(count(v)*log(count(v))) complete
+// CHECK: ex::written_after O(count(a) + count(v)*log(count(v))) complete
+// CHECK: ex::found_in_range O(count(v)*log(count(v))) incomplete
+// CHECK: ex::moved_from O(count(v)*log(count(v))) complete
 // CHECK: ex::one_of_two O(count(v)*log(count(v))) complete
 // CHECK: ex::lookup O(log(count(m)) + count(m)) complete
 // CHECK: ex::Table::member O(count(items)*log(count(items))) complete
@@ -85,8 +100,11 @@
 // CHECK: ex::in_template O(count(v)*log(count(v)) + unknown(begin) + unknown(end)) incomplete
 
 #include <algorithm>
+#include <functional>
 #include <iterator>
 #include <map>
+#include <optional>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -337,6 +355,19 @@ void through_tuple(Row &a, Row &b) {
     std::sort(f, b.end());
 }
 
+void through_nested_tuple(Row &a, Row &b) {
+    auto f = a.begin();
+    std::tuple<std::tuple<It &>> t(f);
+    std::get<0>(std::get<0>(t)) = b.begin();
+    std::sort(f, b.end());
+}
+void through_wrapper(Row &a, Row &b) {
+    auto f = a.begin();
+    std::pair<std::reference_wrapper<It>, int> p(f, 0);
+    p.first.get() = b.begin();
+    std::sort(f, b.end());
+}
+
 void result_assigned(Row &a, Row &b) {
     auto f = a.begin();
     (++f) = b.begin();
@@ -384,6 +415,50 @@ void other_pointee(Row *a, Row *b) {
     std::sort(f, l);
 }
 
+struct Cursor {
+    Row *row;
+    void other_pointee(Row &b) {
+        auto f = row->begin();
+        auto l = row->end();
+        row = &b;
+        f = row->begin();
+        l = row->end();
+        std::sort(f, l);
+    }
+};
+
+void end_of_other_copy(Row &a, Row &b) {
+    auto f = a.begin();
+    f = std::remove_copy(f, a.end(), b.begin(), 0);
+    std::sort(f, b.end());
+}
+
+int between_offsets(Row const &d, Row const &off, int n) {
+    int s = 0;
+    int const *f = d.data();
+    auto &g = f;
+    for (int i = 0; i < n; ++i) {
+        g = d.data();
+        int const *p = f + off[i];
+        g = d.data() + n;
+        for (; p != f + off[i + 1]; ++p) {
+            ++s;
+        }
+    }
+    return s;
+}
+
+long after_token(std::string_view text, std::string_view token) {
+    char const *p = token.data();
+    p += token.size();
+    return std::count(p, text.data() + text.size(), ',');
+}
+
+void constant_from_first_call(Row &a) {
+    static auto const f = a.begin();
+    static auto const l = a.end();
+    std::sort(f, l);
+}
 void kept_from_first_call(Row &a) {
     static auto f = a.begin();
     static auto l = a.end();
@@ -467,6 +542,27 @@ void take_turns(Row &v) {
     std::sort(g, v.end());
 }
 
+void written_after(Row const &a, Row &v) {
+    auto f = v.begin();
+    f = std::copy(a.begin(), a.end(), f);
+    std::sort(f, v.end());
+}
+
+void found_in_range(Row &v) {
+    auto f = v.begin();
+    f = std::ranges::find(v, 1);
+    f = std::ranges::find(f, v.end(), 2);
+    std::sort(f, v.end());
+}
+
+void moved_from(Row &v) {
+    auto f = v.begin();
+    auto g = v.begin();
+    g = std::move(f);
+    std::optional<It> kept(f);
+    std::sort(g, v.end());
+}
+
 void one_of_two(Row &v, bool c) {
     auto f = v.begin();
     f = c ? f + 1 : v.begin();
@@ -523,7 +619,8 @@ void read_by_lambda(Row &v) {
     auto l = v.end();
     auto copies = [f, l] { return l - f; };
     auto refers = [&] { return *f; };
-    std::sort(f, l + copies() - copies() + refers() - refers());
+    auto names = [&f] { return *f; };
+    std::sort(f, l + copies() - copies() + refers() - names());
 }
 
 Row::const_iterator converted(Row &v) {

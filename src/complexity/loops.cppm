@@ -69,7 +69,7 @@ export class LoopNest {
   public:
     // `partitioned`: see Options::partitioned
     LoopNest(ASTContext const &ctx, Symbols &symbols, std::vector<std::string> const &partitioned)
-        : ctx_(ctx), symbols_(symbols), partitioned_(partitioned), signs_(symbols) {}
+        : ctx_(ctx), symbols_(symbols), partitioned_(partitioned), signs_(symbols, changes_) {}
 
     Signs &signs() { return signs_; }
     Changes &changes() { return changes_; }
@@ -77,7 +77,7 @@ export class LoopNest {
     // Describe a loop inside the current nest. It only becomes part of the nest with enter().
     Loop describe(ForStmt const *f) {
         LoopParts const parts{f->getInit(), f->getCond(), f->getInc(), f->getBody()};
-        auto const count = findCount(parts, symbols_, ctx_);
+        auto const count = findCount(parts, symbols_, ctx_, changes_);
         Loop loop = describe(f, count);
         if (auto const *decls = dyn_cast_or_null<DeclStmt>(f->getInit())) {
             if (decls->isSingleDecl())
@@ -111,7 +111,7 @@ export class LoopNest {
         // an object is itself, also if it looks like an iterator because its type is not known yet
         auto const *ref = dyn_cast<DeclRefExpr>(looped);
         bool const isObject = ref && !ref->getDecl()->getType()->isReferenceType();
-        Range range = isObject ? Range{SizeKind::count, looped} : describeRange(looped);
+        Range range = isObject ? Range{SizeKind::count, looped} : describeRange(looped, changes_);
         range.fixedCount = fixedCount(f->getRangeInit(), ctx_);
         if (!range.fixedCount)
             range.fixedCount = mostNumbers(looped);
@@ -136,10 +136,10 @@ export class LoopNest {
     }
 
     Loop describe(WhileStmt const *w) {
-        return describe(w, findCount({.cond = w->getCond(), .body = w->getBody()}, symbols_, ctx_));
+        return describe(w, findCount({.cond = w->getCond(), .body = w->getBody()}, symbols_, ctx_, changes_));
     }
     Loop describe(DoStmt const *w) {
-        return describe(w, findCount({.cond = w->getCond(), .body = w->getBody()}, symbols_, ctx_));
+        return describe(w, findCount({.cond = w->getCond(), .body = w->getBody()}, symbols_, ctx_, changes_));
     }
 
     // An algorithm that calls something `callsPerElement` times for every element of `range`. `element` is the
@@ -238,7 +238,7 @@ export class LoopNest {
             Combined all;
             Poly value;
             for (auto const *string : *strings)
-                value += all.add(sizeOf(describeRange(string), rule));
+                value += all.add(sizeOf(describeRange(string, changes_), rule));
             return {strings->empty() ? Poly::constant(1) : std::move(value), all.partitionOf()};
         }
         ValueDecl const *via = nullptr;

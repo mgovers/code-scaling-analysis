@@ -648,7 +648,8 @@ export bool addsTo(Expr const *container, Stmt const *body, Symbols const &symbo
 
 // What `loop` counts up to, if every iteration brings it closer to that. A bound that grows in the loop, or that is not
 // the same thing in every iteration, is not one.
-export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symbols, ASTContext const &ctx) {
+export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symbols, ASTContext const &ctx,
+                                      Changes &changes) {
     std::optional<Changed> changed;
     std::vector<Comparison> inCondition;
     addComparisons(loop.cond, false, inCondition);
@@ -686,7 +687,7 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
                 });
             QualType const type = counter->getType().getNonReferenceType();
             // an iterator can only get to another one of the same container
-            if (auto const *container = type->isIntegerType() ? nullptr : iteratedContainer(rhs)) {
+            if (auto const *container = type->isIntegerType() ? nullptr : iteratedContainer(rhs, changes)) {
                 bool const isKept = variableOf(rhs->IgnoreImplicit()) != nullptr; // from before the loop
                 if (changed->grows(container) ||
                     (isKept && !losesEnd(container) && MayGrow{container, symbols}.in(loop.repeated())))
@@ -696,7 +697,8 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
             if (type->isPointerType()) {
                 if (rhs->isValueDependent() ||
                     !rhs->isNullPointerConstant(const_cast<ASTContext &>(ctx), Expr::NPC_ValueDependentIsNotNull)) {
-                    auto const starts = startsOf(counter, loop, all, ctx);
+                    // what starts at the same pointer as the bound can be anywhere if that changes in between
+                    auto const starts = mayHaveLeft(rhs, changes) ? std::nullopt : startsOf(counter, loop, all, ctx);
                     return Count{.counter = counter,
                                  .bound = rhs,
                                  .firstPlace = starts && starts->size() == 1 ? starts->front() : nullptr,

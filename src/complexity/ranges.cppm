@@ -122,7 +122,9 @@ InitListExpr const *listOf(StandardCall const &call) {
 // What is known about the sign of variables, and of what is in them.
 export class Signs {
   public:
-    explicit Signs(Symbols const &symbols) : symbols_(symbols) {}
+    Signs(Symbols const &symbols, Changes &changes) : symbols_(symbols), places_(changes) {}
+
+    Changes &changes() const { return places_; }
 
     // how a function changes something after its initialization
     enum class Change { none, countsUp, other };
@@ -180,6 +182,7 @@ export class Signs {
 
   private:
     Symbols const &symbols_;
+    Changes &places_;
     FunctionDecl const *function_ = nullptr;
     std::map<std::tuple<ValueDecl const *, FunctionDecl const *, std::string>, Change> changes_;
     std::set<ValueDecl const *> negated_;
@@ -305,29 +308,179 @@ bool isInteger(Expr const *e) {
 
 } // namespace
 
-// The container that `e` is an iterator of, or null: look through local iterator variables, offsets and
-// begin()/end()/data() (`first = v.begin() + 2`, `v.end()`, `std::begin(v)`).
-export Expr const *iteratedContainer(Expr const *e, int depth = 0) {
+// `v` in `v.begin()`, `v.end()`, `std::begin(v)` or `v.data()`, or null
+Expr const *containerOfPlace(Expr const *e) {
+    auto const *container =
+        subjectOf(e, {"begin", "end", "cbegin", "cend", "data", "rbegin", "rend", "crbegin", "crend"});
+    return container ? withoutCopies(container) : nullptr;
+}
+
+// `it` in `it + n` and `it - n`, or null. Inside a template the type of an offset may not be known: what is left has to
+// turn out to be an iterator.
+Expr const *iteratorIn(Expr const *e) {
+    return offsetFrom(e, [](Expr const *n) { return n->isTypeDependent() || isInteger(n); });
+}
+
+// The container that `e` is an iterator of if no local variable has changed since it was initialized, or null: look
+// through local iterator variables, offsets and begin()/end()/data() (`first = v.begin() + 2`).
+Expr const *firstContainer(Expr const *e, int depth = 0) {
     if (depth > 8)
         return nullptr;
     e = withoutCopies(e);
-    // inside a template the type of an offset may not be known: what is left has to turn out to be an iterator
-    if (auto const *base = offsetFrom(e, [](Expr const *n) { return n->isTypeDependent() || isInteger(n); }))
-        return iteratedContainer(base, depth + 1);
-    if (auto const *container =
-            subjectOf(e, {"begin", "end", "cbegin", "cend", "data", "rbegin", "rend", "crbegin", "crend"}))
-        return withoutCopies(container);
-    if (auto const *ref = dyn_cast<DeclRefExpr>(e))
-        if (auto const *var = dyn_cast<VarDecl>(ref->getDecl());
-            var && !isa<ParmVarDecl>(var) && !isContainer(var->getType()))
-            if (auto const *init = initialValue(var))
-                return iteratedContainer(init, depth + 1);
-    return nullptr;
+    if (auto const *base = iteratorIn(e))
+        return firstContainer(base, depth + 1);
+    if (auto const *container = containerOfPlace(e))
+        return container;
+    auto const *ref = dyn_cast<DeclRefExpr>(e);
+    auto const *var = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+    auto const *init = var && !isa<ParmVarDecl>(var) && !isContainer(var->getType()) ? initialValue(var) : nullptr;
+    return init ? firstContainer(init, depth + 1) : nullptr;
 }
 
+// Whether an iterator or pointer is proven to lead to `container`, which is where the initializers lead (see
+// firstContainer). That is so if all variables that it can come from start there, and never get anything else.
+class Origin {
+  public:
+    Origin(Expr const *container, Changes &changes) : container_(container), changes_(changes) {}
+
+    bool isOf(Expr const *e) {
+        e = withoutCopies(e);
+        if (auto const *base = iteratorIn(e))
+            return isOf(base);
+        if (auto const *container = containerOfPlace(e))
+            return isSame(container, container_);
+        if (auto const *conditional = dyn_cast<ConditionalOperator>(e))
+            return isOf(conditional->getTrueExpr()) && isOf(conditional->getFalseExpr());
+        if (auto const *call = dyn_cast<CallExpr>(e))
+            return isResultOf(call);
+        auto const *ref = dyn_cast<DeclRefExpr>(e);
+        auto const *variable = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+        if (!variable || isa<ParmVarDecl>(variable) || isContainer(variable->getType()))
+            return false;
+        // one that was seen before only gets what the others have, which is looked at already
+        return !seen_.insert(variable).second || staysInside(variable);
+    }
+
+  private:
+    Expr const *container_;
+    Changes &changes_;
+    std::set<VarDecl const *> seen_;
+
+    bool staysInside(VarDecl const *variable) {
+        auto const *function = owner(variable);
+        if (function && function->isDependentContext()) // most uses are not known yet; the result is incomplete
+            return true;
+        auto const *init = initialValue(variable);
+        if (!init || !isOf(init))
+            return false;
+        if (!variable->hasLocalStorage()) // a `static` one in a function can be from an earlier call
+            return !function && variable->getType().getNonReferenceType().isConstQualified();
+        FunctionDecl const *def = nullptr;
+        return function && function->hasBody(def) &&
+               !changes_.mayLeave(variable, def->getBody(), [this](Expr const *value) { return isOf(value); });
+    }
+
+    // whether `call` is to a function of the standard library that gives a place in the container
+    bool isResultOf(CallExpr const *call) {
+        if (auto const *same = movedFrom(call))
+            return isOf(same);
+        if (auto const *member = dyn_cast<CXXMemberCallExpr>(call)) {
+            auto const *method = member->getMethodDecl();
+            return method && method->getParent()->isInStdNamespace() && method->getIdentifier() &&
+                   llvm::is_contained({"erase", "insert", "emplace", "find", "lower_bound", "upper_bound"},
+                                      method->getName()) &&
+                   (isSame(member->getImplicitObjectArgument(), container_) ||
+                    (call->getNumArgs() > 0 && isOf(call->getArg(0))));
+        }
+        // These give a place in the range that the last argument of the same type is in, or else in the one that they
+        // are given as a whole. Not `search`: that is the range that it looks for.
+        static std::set<std::string> const algorithms{"next",
+                                                      "prev",
+                                                      "find",
+                                                      "find_if",
+                                                      "find_if_not",
+                                                      "adjacent_find",
+                                                      "lower_bound",
+                                                      "upper_bound",
+                                                      "partition_point",
+                                                      "min_element",
+                                                      "max_element",
+                                                      "is_sorted_until",
+                                                      "unique",
+                                                      "remove",
+                                                      "remove_if",
+                                                      "rotate",
+                                                      "partition",
+                                                      "stable_partition",
+                                                      "fill_n",
+                                                      "generate_n",
+                                                      "copy",
+                                                      "copy_if",
+                                                      "copy_n",
+                                                      "move",
+                                                      "transform",
+                                                      "merge",
+                                                      "remove_copy",
+                                                      "remove_copy_if",
+                                                      "replace_copy",
+                                                      "replace_copy_if",
+                                                      "unique_copy",
+                                                      "reverse_copy",
+                                                      "rotate_copy",
+                                                      "set_union",
+                                                      "set_intersection",
+                                                      "set_difference"};
+        auto const standard = standardCall(call);
+        if (!standard || !algorithms.contains(standard->name) || standard->arguments.empty())
+            return false;
+        for (auto const *argument : standard->arguments | std::views::reverse)
+            if (ASTContext::hasSameUnqualifiedType(argument->getType(), call->getType()))
+                return isOf(argument);
+        return isSame(standard->arguments.front(), container_);
+    }
+
+    // Whether `a` and `b` are the same object, and not only the same code: another element or another pointee can have
+    // the same name.
+    bool isSame(Expr const *a, Expr const *b) const {
+        a = a->IgnoreParenImpCasts();
+        b = b->IgnoreParenImpCasts();
+        if (a == b)
+            return true;
+        if (isa<CXXThisExpr>(a))
+            return isa<CXXThisExpr>(b);
+        if (auto const *member = dyn_cast<MemberExpr>(a)) {
+            auto const *other = dyn_cast<MemberExpr>(b);
+            return other && member->getMemberDecl() == other->getMemberDecl() && !a->getType()->isPointerType() &&
+                   isSame(member->getBase(), other->getBase());
+        }
+        auto const *ref = dyn_cast<DeclRefExpr>(a);
+        auto const *other = dyn_cast<DeclRefExpr>(b);
+        return ref && other && ref->getDecl() == other->getDecl() &&
+               (!a->getType()->isPointerType() || isFixed(ref->getDecl()));
+    }
+
+    // whether a local pointer always leads to the same object
+    bool isFixed(ValueDecl const *pointer) const {
+        auto const *function = owner(pointer);
+        FunctionDecl const *def = nullptr;
+        return function && function->hasBody(def) &&
+               !changes_.mayChange(Place{.variable = pointer}, def->getBody(), def->getBody());
+    }
+};
+
+// The container that `e` is proven to be an iterator of, or null.
+export Expr const *iteratedContainer(Expr const *e, Changes &changes) {
+    auto const *container = firstContainer(e);
+    return container && Origin{container, changes}.isOf(e) ? container : nullptr;
+}
+
+// Whether `e` was an iterator of a container at first, but can be one of another now: nothing is known about where it
+// is.
+export bool mayHaveLeft(Expr const *e, Changes &changes) { return firstContainer(e) && !iteratedContainer(e, changes); }
+
 // What a range, or an iterator into one, ranges over. A local container is itself, not what it was initialized with.
-export Range describeRange(Expr const *e) {
-    if (auto const *container = iteratedContainer(e))
+export Range describeRange(Expr const *e, Changes &changes) {
+    if (auto const *container = iteratedContainer(e, changes))
         return {SizeKind::count, container};
     e = withoutCopies(e);
     while (auto const *base = offsetFrom(e, isInteger)) // a pointer that is not known to point into a container
@@ -674,7 +827,7 @@ template <class SizeOf> class ValueSize {
         QualType const type = e->getType();
         if (!type->isDependentType() && (!type->isArithmeticType() || type->isUnsignedIntegerType()))
             return std::nullopt;
-        if (isNeverNegative(e) || iteratedContainer(e))
+        if (isNeverNegative(e) || firstContainer(e))
             return std::nullopt;
         auto kept = [&] {
             if (depth_ > 0 && !isSelection(e)) { // the variable that it is the value of has a better name
@@ -715,9 +868,9 @@ template <class SizeOf> class ValueSize {
     }
 
     // `v` for `*it`, if `it` is an iterator of `v`, or null
-    static Expr const *iteratedBy(Expr const *e) {
+    Expr const *iteratedBy(Expr const *e) const {
         auto const *iterator = isa<UnaryOperator, CXXOperatorCallExpr>(e) ? selectedFrom(e) : nullptr;
-        return iterator ? iteratedContainer(iterator) : nullptr;
+        return iterator ? iteratedContainer(iterator, signs_.changes()) : nullptr;
     }
 
     // The size of `-e` as far as the code shows that it can be positive, up to a constant: at most `hi` for the
@@ -823,7 +976,7 @@ export bool isOfLibrary(CXXRecordDecl const *record) {
 
 // whether the pointer `e` is into a view: a text that starts there can go on after the end of it
 bool isIntoView(Expr const *e) {
-    auto const *container = e->getType()->isPointerType() ? iteratedContainer(e) : nullptr;
+    auto const *container = e->getType()->isPointerType() ? firstContainer(e) : nullptr;
     return container && isNamed(container->getType()->getAsCXXRecordDecl(), {"basic_string_view", "span"});
 }
 
