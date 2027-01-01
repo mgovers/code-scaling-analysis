@@ -361,11 +361,11 @@ bool hasStandardPolicies(CXXRecordDecl const *record) {
     });
 }
 
-// Adds the types of the numbers, enums and pointers that an operator on a `type` can be applied to, for a value or a
-// written list of values. An iterator has none, unless it counts up by itself.
+// Adds `type` to `operands`, for a value or a written list of values, and the types of its parts: the library can apply
+// an operator to each of those. An iterator has no parts, unless it counts up by itself.
 void collectOperands(QualType type, std::vector<QualType> &operands) {
     type = withoutReference(type);
-    if (type->isScalarType())
+    if (isPlain(type) && !std::ranges::contains(operands, type))
         operands.push_back(type);
     auto const *record = standardClass(type);
     if (auto const *view = record ? dyn_cast<CXXRecordDecl>(record->getDeclContext()) : nullptr) // of its iterator
@@ -380,25 +380,28 @@ void collectOperands(QualType type, std::vector<QualType> &operands) {
 // Whether a parameter of type `parameter` can get one of `operands`, as it is or converted.
 bool canTake(QualType parameter, std::vector<QualType> const &operands) {
     QualType const type = withoutReference(parameter);
-    if (type->isScalarType())
-        return !type->isEnumeralType() || std::ranges::contains(operands, type);
+    if (std::ranges::contains(operands, type))
+        return true;
+    if (type->isScalarType()) // an enum is only made from itself, and one with a scope is not converted to a number
+        return !type->isEnumeralType() && std::ranges::any_of(operands, [](QualType operand) {
+            return operand->isScalarType() && !operand->isScopedEnumeralType();
+        });
     auto const *record = type->getAsCXXRecordDecl();
     if (!record || !record->hasDefinition() ||
         (parameter->isLValueReferenceType() && !parameter.getNonReferenceType().isConstQualified()))
         return false;
-    DeclarationName const constructors = record->getASTContext().DeclarationNames.getCXXConstructorName(
-        record->getASTContext().getCanonicalTagType(record));
+    auto const isValue = [](QualType value) { return isOneOf(standardClass(value), values); };
+    if (isValue(type) && std::ranges::any_of(operands, isValue)) // such as one ordering from another
+        return true;
+    auto &names = record->getASTContext().DeclarationNames;
+    auto const constructors = names.getCXXConstructorName(record->getASTContext().getCanonicalTagType(record));
     return std::ranges::any_of(record->lookup(constructors), [&](NamedDecl const *member) {
         auto const *constructor = dyn_cast_or_null<CXXConstructorDecl>(member->getUnderlyingDecl()->getAsFunction());
         if (!constructor || constructor->isExplicit() || constructor->getNumParams() == 0 ||
             constructor->getMinRequiredArguments() > 1)
             return false;
         QualType const from = withoutReference(constructor->getParamDecl(0)->getType());
-        return from->isDependentType() || std::ranges::any_of(operands, [&](QualType operand) {
-                   return from == operand || (from->isArithmeticType() && operand->isArithmeticType()) ||
-                          (from->isArithmeticType() && operand->isUnscopedEnumerationType()) ||
-                          (from->isPointerType() && operand->isPointerType());
-               });
+        return from->isDependentType() || (isPlain(from) && canTake(from, operands));
     });
 }
 
@@ -442,7 +445,7 @@ export struct AssociativeCall {
 
 export class Library {
   public:
-    // `isConstantOperator`: whether an operator of the user is known to be constant
+    // `isConstantOperator`: whether an operator or conversion of the user is known to be constant
     Library(ASTContext const &ctx, std::function<bool(FunctionDecl const *)> isConstantOperator)
         : ctx_(ctx), isConstantOperator_(std::move(isConstantOperator)) {}
 
@@ -632,26 +635,17 @@ export class Library {
         std::vector<QualType> operands;
         for (QualType const type : types)
             collectOperands(type, operands);
-        std::vector<FunctionDecl const *> candidates;
-        for (QualType const operand : operands)
-            if (auto const *decl = operand->getAsEnumDecl())
-                addOperators(decl, operands, candidates);
-        // `a <=> b` for a pair uses the `<` of its parts if one of the other comparisons cannot be used
-        if (op == OO_Spaceship && !areComparable(candidates))
+        if (op != OO_None && !areComparable(operatorsFor(operands)))
             op = OO_None;
-        return std::ranges::all_of(candidates, [&](FunctionDecl const *fd) {
-            if ((op != OO_None && fd->getOverloadedOperator() != op) || fd->isDeleted())
-                return true;
-            QualType const result = withoutReference(fd->getReturnType());
-            // the library can apply the operators of an enum that this one returns as well
-            bool const isNew = result->isEnumeralType() && !std::ranges::contains(operands, result);
-            return (result->isVoidType() || isPlain(result)) && allParameters(fd, isPlain) && isConstantOperator_(fd) &&
-                   (!isNew || hasConstantOperators([&] {
-                       auto more = operands;
-                       more.push_back(result);
-                       return more;
-                   }()));
-        });
+        for (std::size_t known = 0; known != operands.size();) { // what an operator returns can be an operand too
+            known = operands.size();
+            for (auto const *fd : operatorsFor(operands))
+                // The library is instantiated here, so all that it calls is marked as used.
+                if (fd->isUsed() && (op == OO_None || fd->getOverloadedOperator() == op) &&
+                    !(allParameters(fd, isPlain) && isConstantOperator_(fd) && addResult(fd, operands)))
+                    return false;
+        }
+        return true;
     }
 
     // whether going through this range, or on with this iterator, takes one step per element
@@ -772,46 +766,82 @@ export class Library {
     ASTContext const &ctx_;
     std::function<bool(FunctionDecl const *)> isConstantOperator_;
 
-    // Adds the operators of the user that fit `operands`, one of which is the enum `decl`. A template only counts if it
-    // has an instance: the code of the library is instantiated, so there is one for each that runs.
-    void addOperators(EnumDecl const *decl, std::vector<QualType> const &operands,
-                      std::vector<FunctionDecl const *> &candidates) const {
-        QualType const type = ctx_.getCanonicalTagType(decl);
-        auto const add = [&](FunctionDecl const *fd) {
-            auto const parameters = parameterTypes(fd);
-            if (!(isInStd(fd) && isSystem(fd)) && !std::ranges::contains(candidates, fd) &&
-                std::ranges::contains(parameters, type, withoutReference) &&
-                std::ranges::all_of(parameters, [&](QualType parameter) { return canTake(parameter, operands); }))
-                candidates.push_back(fd);
-        };
-        DeclContext const *space = decl->getDeclContext()->getEnclosingNamespaceContext();
-        while (space->isInlineNamespace())
-            space = space->getParent()->getEnclosingNamespaceContext();
-        for (DeclContext const *context : {space, static_cast<DeclContext const *>(ctx_.getTranslationUnitDecl())})
-            for (int op = OO_Array_Delete + 1; op < NUM_OVERLOADED_OPERATORS; ++op) // all but `new` and `delete`
-                for (auto const *found : context->lookup(ctx_.DeclarationNames.getCXXOperatorName(
-                         static_cast<OverloadedOperatorKind>(op)))) { // also finds hidden friends
-                    auto const *function = found->getUnderlyingDecl();
-                    if (auto const *pattern = dyn_cast<FunctionTemplateDecl>(function)) {
-                        for (auto const *instance : pattern->specializations())
-                            if (instance->isDefined() || !pattern->getTemplatedDecl()->isDefined())
-                                add(instance);
-                    } else if (auto const *fd = dyn_cast<FunctionDecl>(function)) {
-                        add(fd->getCanonicalDecl());
-                    }
-                }
+    static bool isComparison(FunctionDecl const *fd) {
+        auto const op = fd->getOverloadedOperator();
+        return op == OO_EqualEqual || op == OO_ExclaimEqual || op == OO_Less || op == OO_Greater ||
+               op == OO_LessEqual || op == OO_GreaterEqual || op == OO_Spaceship;
     }
 
-    // whether the comparisons in `candidates` let the library use `<=>`: each can be called, and gives a condition
-    static bool areComparable(std::vector<FunctionDecl const *> const &candidates) {
+    // the operators of the user that fit `operands` and have a parameter of an enum in there
+    std::vector<FunctionDecl const *> operatorsFor(std::vector<QualType> const &operands) const {
+        std::set<DeclContext const *> spaces;
+        for (QualType const operand : operands)
+            if (auto const *decl = operand->getAsEnumDecl()) {
+                DeclContext const *space = decl->getDeclContext()->getEnclosingNamespaceContext();
+                while (space->isInlineNamespace())
+                    space = space->getParent()->getEnclosingNamespaceContext();
+                spaces.insert({space->getPrimaryContext(), ctx_.getTranslationUnitDecl()});
+            }
+        std::vector<FunctionDecl const *> operators;
+        auto const add = [&](FunctionDecl const *fd) {
+            auto const isOperand = [&](QualType type) {
+                return withoutReference(type)->isEnumeralType() &&
+                       std::ranges::contains(operands, withoutReference(type));
+            };
+            if (!(isInStd(fd) && isSystem(fd)) && std::ranges::any_of(parameterTypes(fd), isOperand) &&
+                allParameters(fd, [&](QualType type) { return canTake(type, operands); }) &&
+                !std::ranges::contains(operators, fd->getCanonicalDecl()))
+                operators.push_back(fd->getCanonicalDecl());
+        };
+        for (auto const *space : spaces)
+            for (int op = OO_Array_Delete + 1; op < NUM_OVERLOADED_OPERATORS; ++op) // all but `new` and `delete`
+                for (auto const *found : space->lookup(ctx_.DeclarationNames.getCXXOperatorName(
+                         static_cast<OverloadedOperatorKind>(op)))) { // also finds hidden friends
+                    auto const *function = found->getUnderlyingDecl();
+                    if (auto const *pattern = dyn_cast<FunctionTemplateDecl>(function))
+                        std::ranges::for_each(pattern->specializations(), add);
+                    else if (auto const *fd = dyn_cast<FunctionDecl>(function))
+                        add(fd);
+                }
+        return operators;
+    }
+
+    // Whether the library can compare with these operators in the usual way: each can be called, and gives a condition
+    // or an ordering. Otherwise `<=>` of a pair uses the `<` of its parts, and `==` can apply `&&` to what it gets.
+    static bool areComparable(std::vector<FunctionDecl const *> const &operators) {
         std::set<OverloadedOperatorKind> seen;
-        return std::ranges::all_of(candidates, [&](FunctionDecl const *fd) {
-            auto const op = fd->getOverloadedOperator();
-            bool const isComparison = op == OO_EqualEqual || op == OO_ExclaimEqual || op == OO_Less ||
-                                      op == OO_Greater || op == OO_LessEqual || op == OO_GreaterEqual;
-            return !isComparison ||
-                   (!fd->isDeleted() && fd->getReturnType()->isBooleanType() && seen.insert(op).second);
+        return std::ranges::all_of(operators, [&](FunctionDecl const *fd) {
+            QualType const type = withoutReference(fd->getReturnType());
+            bool const isUsual =
+                fd->getOverloadedOperator() == OO_Spaceship
+                    ? isOneOf(standardClass(type), {"strong_ordering", "weak_ordering", "partial_ordering"})
+                    : type->isBooleanType();
+            bool const isByValue = allParameters(fd, [](QualType parameter) { return !parameter->isReferenceType(); });
+            return !isComparison(fd) ||
+                   (!fd->isDeleted() && isUsual && isByValue && // or else what is built in fits as well
+                    seen.insert(fd->getOverloadedOperator()).second);
         });
+    }
+
+    // Whether the library can only do something constant with what the operator `fd` returns, besides applying
+    // operators: an enum is added to `operands` for those. A class can be converted, unless it is a condition, for
+    // which it can have operators of its own.
+    bool addResult(FunctionDecl const *fd, std::vector<QualType> &operands) const {
+        QualType const type = withoutReference(fd->getReturnType());
+        auto const add = [&](QualType result) {
+            if (result->isEnumeralType())
+                collectOperands(result, operands);
+            return result->isVoidType() || isPlain(result);
+        };
+        auto const *record = type->getAsCXXRecordDecl();
+        if (add(type) || !record || !record->hasDefinition() || isComparison(fd))
+            return isPlain(type) || type->isVoidType();
+        auto const conversions = record->getDefinition()->getVisibleConversionFunctions();
+        return type.isTriviallyCopyableType(ctx_) && std::ranges::all_of(conversions, [&](NamedDecl const *member) {
+                   auto const *conversion = dyn_cast<CXXConversionDecl>(member->getUnderlyingDecl());
+                   return conversion && add(withoutReference(conversion->getConversionType())) &&
+                          (!conversion->isUsed() || isConstantOperator_(conversion));
+               });
     }
 
     // Whether the iterators and views that `fd` is a member of or gets go on in constant steps: those of a `iota_view`
@@ -980,18 +1010,17 @@ export class Library {
                                  }) &&
                    (name != "make_optional" || isMadeOfCopies(standardClass(fd->getReturnType()), fd));
         bool const compares = name == "min" || name == "max" || name == "minmax" || name == "clamp";
-        if (arithmetic.contains(name) || fd->getLiteralIdentifier())
-            return fd->getNumParams() > 0 &&
-                   allParameters(fd,
+        if (arithmetic.contains(name) || fd->getLiteralIdentifier()) {
+            if (fd->getNumParams() == 0 || (name != "exchange" && !hasConstantOperators(parameterTypes(fd))))
+                return false;
+            return allParameters(fd,
                                  [&](QualType type) {
                                      return isPlain(type) || (compares && isOperatorObject(standardClass(type)));
                                  }) &&
-                   !(compares && std::ranges::any_of(fd->parameters(),
-                                                     [](ParmVarDecl const *parameter) {
-                                                         return isFunctionPointer(
-                                                             parameter->getType()); // which is called to compare
-                                                     })) &&
-                   (name == "exchange" || hasConstantOperators(parameterTypes(fd)));
+                   !(compares && std::ranges::any_of(fd->parameters(), [](ParmVarDecl const *parameter) {
+                         return isFunctionPointer(parameter->getType()); // which is called to compare
+                     }));
+        }
         // `p != nullptr` only compares pointers, and the type of a bitset says how large it is
         if (fd->isOverloadedOperator())
             return allParameters(fd,

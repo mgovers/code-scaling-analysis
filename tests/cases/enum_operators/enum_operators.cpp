@@ -29,7 +29,8 @@
 //
 // Which operator it is: a template, where nothing is built in (but between a template and what is built in, the latter
 // is chosen); `<=>` instead of `<`; `==` instead of `!=`; one for an enum and a number; one for an enum and a class
-// that the number is converted to; and one that is only declared here.
+// that the number or pointer is converted to; one for an enum and a class of the library; one that is only declared
+// here; and a template of which the instance is in another file.
 //
 // CHECK: ex::plus_template O(1) incomplete
 // CHECK: ex::larger_template O(1) complete
@@ -37,7 +38,10 @@
 // CHECK: ex::not_equal_object O(1) incomplete
 // CHECK: ex::finds_in_numbers O(count(v)) incomplete
 // CHECK: ex::plus_converted O(1) incomplete
+// CHECK: ex::minus_converted_pointer O(1) incomplete
+// CHECK: ex::finds_ordering O(count(v)) incomplete
 // CHECK: ex::finds_declared O(count(v)) incomplete
+// CHECK: ex::plus_extern O(1) incomplete
 //
 // inside another value, and an enum without a scope
 //
@@ -49,9 +53,16 @@
 // CHECK: ex::sums_unscoped O(count(v)) incomplete
 //
 // The library compares pairs with `<=>`, which is built in for this enum. But that needs all other comparisons too: if
-// one is deleted, it uses `<` instead, which is slow.
+// one is deleted, it uses `<` instead, which is slow. So it does if `>` takes references, because then the built-in one
+// fits as well and neither is chosen, and if the `<=>` of the user does not return an ordering.
 //
 // CHECK: ex::less_pairs_without_greater O(1) incomplete
+// CHECK: ex::less_pairs_by_reference O(1) incomplete
+// CHECK: ex::less_pairs_by_number O(1) incomplete
+//
+// The `==` of this enum is constant, but the library applies `&&` to what it returns, which is slow.
+//
+// CHECK: ex::equal_pairs_of_three O(1) incomplete
 //
 // The algorithm gets a function, but also applies `+` to what that returns. And a string compares its characters.
 //
@@ -63,14 +74,21 @@
 // CHECK: ex::steps O(1) incomplete
 // CHECK: ex::numbers O(count(v)) incomplete
 //
-// Right without a mark in libstdc++, but not in every library: some compare the elements when they copy a tree, and
-// some apply `!` to what a predicate returns, which has a slow one here. A copy that can do more than copying is not
-// counted.
+// Right without a mark in libstdc++, but not in every library: some compare the elements when they copy a tree. A copy
+// that can do more than copying is not counted.
 //
 // XFAIL: ex::copies_set O(count(s)) complete
-// XFAIL: ex::finds_answer O(count(v)) complete
 // CHECK: ex::copies_set O(1) incomplete
-// CHECK: ex::finds_answer O(count(v)) incomplete
+//
+// A predicate returns an enum with a slow `!`. Some libraries apply that in this algorithm, but libstdc++ does not.
+//
+// CHECK: ex::finds_answer O(count(v)) complete
+//
+// Right without a mark too: `|` uses `std::max`, which does not use `|`. But the analysis does not know that, and an
+// operator that calls itself through the library need not be constant.
+//
+// XFAIL: ex::larger_level O(1) complete
+// CHECK: ex::larger_level O(1) incomplete
 //
 // Controls: an enum without operators, one with constant ones (also if that returns another enum), and one that is
 // converted to a class with a slow `==`: without an operand of a class, only operators that name the enum itself fit.
@@ -84,6 +102,13 @@
 // CHECK: ex::larger_bit O(1) complete
 // CHECK: ex::finds_neighbour O(count(v)) complete
 // CHECK: ex::larger_byte O(1) complete
+//
+// Controls: a constant operator that returns a class, a slow one that is never used, and slow ones that do not fit: an
+// enum with a scope is not converted to a number or a string.
+//
+// CHECK: ex::finds_flag O(count(v)) complete
+// CHECK: ex::finds_unused O(count(v)) complete
+// CHECK: ex::finds_scaled O(count(v)) complete
 //
 // Controls: the slow enum where no operator runs on it, because it is only copied, the function that is given does all,
 // or there is nothing to compare with.
@@ -120,6 +145,7 @@ early::Early operator%(early::Early a, early::Early) {
 }
 
 #include <algorithm>
+#include <compare>
 #include <cstddef>
 #include <functional>
 #include <numeric>
@@ -170,6 +196,40 @@ bool operator>(NoGreater a, NoGreater b) = delete;
 enum Answer { no, yes };
 bool operator!(Answer a) { return slow() + static_cast<int>(a) == 0; }
 
+enum class ByReference { a, b };
+bool operator<(ByReference a, ByReference b) { return static_cast<int>(a) + slow() < static_cast<int>(b); }
+bool operator>(ByReference const &a, ByReference const &b) { return static_cast<int>(a) > static_cast<int>(b); }
+enum class ByNumber { a, b };
+bool operator<(ByNumber a, ByNumber b) { return static_cast<int>(a) + slow() < static_cast<int>(b); }
+int operator<=>(ByNumber a, ByNumber b) { return static_cast<int>(a) - static_cast<int>(b); }
+enum Three { no_one, one, both };
+Three operator==(Three a, Three b) { return static_cast<int>(a) == static_cast<int>(b) ? both : no_one; }
+Three operator&&(Three a, Three b) { return slow() == 0 ? a : b; }
+enum class Ordering { less, other };
+bool operator==(std::strong_ordering a, Ordering) { return a < 0 && slow() == 0; }
+
+enum class Level { low, high };
+Level operator|(Level a, Level b) { return std::max(a, b); }
+struct Flags {
+    int bits;
+};
+enum class Flag { a = 1, b = 2 };
+Flags operator|(Flag a, Flag b) { return {static_cast<int>(a) | static_cast<int>(b)}; }
+template <class T> struct InTemplate {
+    enum class Kind { a, b };
+    friend Kind operator|(Kind a, Kind b) { return slow() == 0 ? a : b; }
+};
+enum class Scaled { a, b };
+Scaled operator*(Scaled a, int n) {
+    for (int i = 0; i < n; ++i) {
+        a = a == Scaled::a ? Scaled::b : Scaled::a;
+    }
+    return a;
+}
+std::string operator+(std::string const &text, Scaled) { return text; }
+Scaled times(Scaled a) { return a * 3; }
+std::string with(std::string const &text) { return text + Scaled::a; }
+
 enum class Plain { a, b };
 enum class Fast { a, b };
 bool operator==(Fast a, Fast b) { return static_cast<int>(a) % 2 == static_cast<int>(b) % 2; }
@@ -205,6 +265,14 @@ Any operator+(Unit, Any a) {
     a.k += ex::slow();
     return a;
 }
+struct Condition {
+    bool holds;
+    Condition(bool x) : holds{x} {}
+};
+int operator-(Unit, Condition x) { return x.holds ? ex::slow() : 0; }
+enum class Outside { a, b };
+template <class T> T operator-(T a, T b) { return ex::slow() == 0 ? a : b; }
+extern template Outside operator-(Outside, Outside);
 } // namespace converted
 
 namespace ex {
@@ -223,6 +291,11 @@ ThreeWay larger_three_way(ThreeWay a, ThreeWay b) { return std::max(a, b); }
 bool not_equal_object(E a, E b) { return std::not_equal_to<>{}(a, b); }
 auto finds_in_numbers(std::vector<int> const &v) { return std::find(v.begin(), v.end(), Mixed::a); }
 int plus_converted(converted::Unit a, int b) { return std::plus<>{}(a, b).k; }
+int minus_converted_pointer(converted::Unit a, int *b) { return std::minus<>{}(a, b); }
+auto finds_ordering(std::vector<std::strong_ordering> const &v) {
+    return std::find(v.begin(), v.end(), Ordering::less);
+}
+converted::Outside plus_extern(converted::Outside a, converted::Outside b) { return std::minus<>{}(a, b); }
 auto finds_declared(std::vector<Declared> const &v) { return std::find(v.begin(), v.end(), Declared::a); }
 
 bool equal_pairs(std::pair<int, E> const &a, std::pair<int, E> const &b) { return a == b; }
@@ -238,6 +311,12 @@ Unscoped sums_unscoped(std::vector<Unscoped> const &v) { return std::accumulate(
 bool less_pairs_without_greater(std::pair<NoGreater, int> const &a, std::pair<NoGreater, int> const &b) {
     return a < b;
 }
+
+bool less_pairs_by_reference(std::pair<ByReference, int> const &a, std::pair<ByReference, int> const &b) {
+    return a < b;
+}
+bool less_pairs_by_number(std::pair<ByNumber, int> const &a, std::pair<ByNumber, int> const &b) { return a < b; }
+bool equal_pairs_of_three(std::pair<Three, Three> const &a, std::pair<Three, Three> const &b) { return a == b; }
 
 E sums_results(std::vector<int> const &v) {
     return std::transform_reduce(v.begin(), v.end(), E::a, std::plus<>{}, [](int x) { return x == 0 ? E::a : E::b; });
@@ -269,6 +348,14 @@ bool equal_pairs_fast(std::pair<int, Fast> const &a, std::pair<int, Fast> const 
 Fast plus_fast(Fast a, Fast b) { return std::plus<>{}(a, b); }
 Bit larger_bit(Bit a, Bit b) { return std::max(a, b); }
 auto finds_neighbour(std::vector<Neighbour> const &v) { return std::find(v.begin(), v.end(), Neighbour::a); }
+
+Level larger_level(Level a, Level b) { return std::max(a | b, b); }
+int joins_flags() { return (Flag::a | Flag::b).bits; }
+auto finds_flag(std::vector<Flag> const &v) { return std::find(v.begin(), v.end(), Flag::a); }
+auto finds_unused(std::vector<InTemplate<int>::Kind> const &v) {
+    return std::find(v.begin(), v.end(), InTemplate<int>::Kind::a);
+}
+auto finds_scaled(std::vector<Scaled> const &v) { return std::find(v.begin(), v.end(), Scaled::a); }
 
 std::byte larger_byte(std::byte a, std::byte b) { return std::max(a, b); }
 
