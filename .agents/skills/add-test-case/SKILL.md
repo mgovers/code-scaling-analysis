@@ -32,6 +32,10 @@ description: Add a test case for the complexity analysis, either for behavior th
    expects that nothing is missing from the result, and `incomplete` that it is marked. Add one of them if the case is
    about something that could be left out without a sign. The full format is described at the top of
    `tests/test_cases.cpp`.
+
+   Use `ACCIDENTAL` instead of `CHECK` if the answer is only right because two errors of the analysis cancel out. Say
+   which two in a comment above the line, with an empty comment line between. When it fails later, *Tests* in
+   `CONTRIBUTING.md` says whether it becomes an `XFAIL` or the change is wrong.
 5. **Run the tool on the file** and compare with your answer:
 
    ```bash
@@ -43,8 +47,8 @@ description: Add a test case for the complexity analysis, either for behavior th
    else.
 6. **Run the tests and the hooks.** `git add` the new file first: the hooks skip files that git does not track. Then run
    `uv run pre-commit run --all-files`, and check that every expectation is still on its own line.
-7. **Check that the test can fail.** For a `CHECK`, change the answer for a moment. For an `XFAIL`, put in what the tool
-   gives now: the test must then ask to turn it into a `CHECK`. An `XFAIL` with a misspelled size never fails, also not
-   once the gap is closed.
+7. **Check that the test can fail.** For a `CHECK` or `ACCIDENTAL`, change the answer for a moment. For an `XFAIL`, put
+   in what the tool gives now: the test must then ask to turn it into a `CHECK`. An `XFAIL` with a misspelled size never
+   fails, also not once the gap is closed.
 
 Report the pattern, your answer with the reasoning, and what the tool gives.
