@@ -1,0 +1,6 @@
+110 {'foreign name': 5, 'only iter@N': 63, 'recursion + builtin': 28, 'builtin': 4, 'builtin + other unknown': 1, 'recursion + builtin + foreign name': 2, 'builtin + foreign name': 3, 'other unknown + foreign name': 1, 'left out': 3}
+lower degree: 4
+   constant_calls 281 ex::collects_converted O(count(v)) O(1) ['std::ranges::to']
+   single_file 35 (anonymous namespace)::add_1_using_trans O(count(values | views::transform(...))) O(1) ['std::ranges::to']
+   viewed_functions 166 ex::makes_pairs O(count(rows | views::transform(...))) O(1) ['(lambda in std::ranges::views::transform)', 'std::ranges::to']
+   viewed_functions 253 ex::collects_with_itself O(count(numbers | views::transform(...))) O(1) ['(ex::Itself in std::ranges::views::transform)', 'std::ranges::to']

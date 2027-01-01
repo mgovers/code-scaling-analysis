@@ -605,7 +605,24 @@ export class CallAnalyzer {
     }
 
     // whether `call` is a standard algorithm or range adaptor with a cost of its own
-    static bool isAlgorithm(Expr const *call) {
+    bool isAlgorithm(Expr const *call) const {
+        if (auto const *fd = resolveCallee(call); fd && entersLibrary(fd, arguments(call)))
+            return false; // EXPERIMENT: its body is analyzed instead
+        return isListedAlgorithm(call);
+    }
+    // EXPERIMENT, never merged: whether the body of the library function `fd` is analyzed like that of a user: a free
+    // function with the name of a listed algorithm, and everything that is called from the library itself and is not in
+    // the lists of what is constant.
+    bool entersLibrary(FunctionDecl const *fd, std::vector<Expr const *> const &args) const {
+        if (!library_.isSystem(fd) || !isInStd(fd) || !definition(fd) || library_.isConstant(fd, args))
+            return false;
+        if (library_.isSystem(evaluator_.currentFunction()))
+            return true;
+        std::string const name = fd->getNameAsString();
+        return !isa<CXXMethodDecl>(fd) && (linearCalls.contains(name) || linearFreeCalls.contains(name) ||
+                                           nlognCalls.contains(name) || name == "move" || name == "lower_bound");
+    }
+    static bool isListedAlgorithm(Expr const *call) {
         std::string const name = calleeName(call);
         bool const isLinear = linearCalls.contains(name) || (linearFreeCalls.contains(name) && !objectOf(call)) ||
                               (linearRangeCalls.contains(name) && !objectOf(call) && takesRange(call)) ||
@@ -902,7 +919,7 @@ export class CallAnalyzer {
     // The cost of a function that is called without a call in the code that says what the sizes in its cost are, such
     // as a constructor, or a function that an algorithm calls. If it depends on those, it is not known.
     Poly hiddenCallCost(FunctionDecl const *fd, std::vector<Expr const *> const &args = {}) {
-        if (!definition(fd) || library_.isSystem(fd))
+        if (!definition(fd) || (library_.isSystem(fd) && !entersLibrary(fd, args)))
             return opaqueCallCost(fd, args);
         Poly result = evaluator_.summary(fd).cost.withoutConstant();
         bool const isSelfContained = std::ranges::all_of(result.terms, [](auto const &term) {
@@ -1536,7 +1553,7 @@ export class CallAnalyzer {
     // name of the function in front.
     Poly costFor(FunctionDecl const *callee, CallExpr const *call) {
         FunctionDecl const *def = definition(callee);
-        if (!def || library_.isSystem(callee)) {
+        if (!def || (library_.isSystem(callee) && !entersLibrary(callee, arguments(call)))) {
             // `callback(x)` for a `std::function` is named after the object
             auto const *method = dyn_cast<CXXMethodDecl>(callee);
             if (isa<CXXOperatorCallExpr>(call) && method && method->getOverloadedOperator() == OO_Call &&

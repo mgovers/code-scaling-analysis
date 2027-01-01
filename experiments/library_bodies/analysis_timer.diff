@@ -1,0 +1,23 @@
+diff --git a/src/complexity/analysis.cppm b/src/complexity/analysis.cppm
+index 7e5b500..e0dc550 100644
+--- a/src/complexity/analysis.cppm
++++ b/src/complexity/analysis.cppm
+@@ -32,6 +32,7 @@ module;
+ 
+ #include <algorithm>
+ #include <cstddef>
++#include <ctime>
+ #include <map>
+ #include <memory>
+ #include <set>
+@@ -275,6 +276,10 @@ class Consumer : public ASTConsumer {
+         : opts_(opts), results_(results), analyzed_(analyzed) {}
+     void HandleTranslationUnit(ASTContext &ctx) override {
+         ++analyzed_;
++        struct Timer {
++            std::clock_t start = std::clock();
++            ~Timer() { llvm::errs() << "ANALYSIS_MS " << 1000.0 * static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC << "\n"; }
++        } const timer;
+         WithoutDirectories const callbacks;
+         PrintingPolicy policy = ctx.getPrintingPolicy();
+         policy.Callbacks = &callbacks;

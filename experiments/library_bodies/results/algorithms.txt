@@ -1,0 +1,240 @@
+find_int
+    right   O(count(v))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(iter@2095) incomplete
+    algorithms-nolists.json O(iter@2095) incomplete
+find_text
+    right   O(count(v) + total(v[...].c))
+    main.json  O(count(v)) incomplete not counted: std::find
+    patch.json O(count(__find_if::__first->c)*iter@2095) incomplete
+    algorithms-nolists.json O(count(__find_if::__first->c)*iter@2095) incomplete
+find_enum
+    right   O(count(v)*count(g))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(count(g)*iter@2095) incomplete
+    algorithms-nolists.json O(count(g)*iter@2095) incomplete
+find_if_int
+    right   O(count(v))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(iter@2095) incomplete
+    algorithms-nolists.json O(iter@2095) incomplete not counted: (operations on template parameters)
+find_if_text
+    right   O(count(v) + total(v[...].c))
+    main.json  O(count(v) + total(x.c)) COMPLETE
+    patch.json O(count(__find_if::__first->c)*iter@2095) incomplete
+    algorithms-nolists.json O(count(__find_if::__first->c)*iter@2095) incomplete not counted: (operations on template parameters)
+find_if_bool
+    right   O(count(v)*count(w))
+    main.json  O(count(v)) incomplete not counted: std::find_if
+    patch.json O(count(w)*iter@2095) incomplete
+    algorithms-nolists.json O(count(w)*iter@2095) incomplete not counted: (operations on template parameters)
+count_if_int
+    right   O(count(v))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(iter@2106) incomplete
+    algorithms-nolists.json O(iter@2106) incomplete not counted: (operations on template parameters)
+count_if_text
+    right   O(count(v) + total(v[...].c))
+    main.json  O(count(v) + total(x.c)) COMPLETE
+    patch.json O(count(__count_if::__first->c)*iter@2106) incomplete
+    algorithms-nolists.json O(count(__count_if::__first->c)*iter@2106) incomplete not counted: (operations on template parameters)
+count_if_default
+    right   O(count(v)*count(g))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(count(g)*iter@2106) incomplete
+    algorithms-nolists.json O(count(g)*iter@2106) incomplete not counted: (operations on template parameters)
+all_of_int
+    right   O(count(v))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(iter@2095) incomplete
+    algorithms-nolists.json O(iter@2095) incomplete not counted: (operations on template parameters)
+all_of_text
+    right   O(count(v) + total(v[...].c))
+    main.json  O(count(v) + total(x.c)) COMPLETE
+    patch.json O(count(__find_if::__first->c)*iter@2095) incomplete
+    algorithms-nolists.json O(count(__find_if::__first->c)*iter@2095) incomplete not counted: (operations on template parameters)
+all_of_bool
+    right   O(count(v)*count(w))
+    main.json  O(count(v)) incomplete not counted: std::all_of
+    patch.json O(count(w)*iter@2095) incomplete
+    algorithms-nolists.json O(count(w)*iter@2095) incomplete not counted: (operations on template parameters)
+for_each_int
+    right   O(count(v))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(iter@3797) incomplete
+    algorithms-nolists.json O(iter@3797) incomplete
+for_each_text
+    right   O(count(v) + total(v[...].c))
+    main.json  O(count(v) + total(x.c)) COMPLETE
+    patch.json O(count(for_each::__first->c)*iter@3797) incomplete
+    algorithms-nolists.json O(count(for_each::__first->c)*iter@3797) incomplete
+for_each_default
+    right   O(count(v)*count(g))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(count(g)*iter@3797) incomplete
+    algorithms-nolists.json O(count(g)*iter@3797) incomplete
+copy_int
+    right   O(count(v))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(iter@461 + unknown(__builtin_memmove)) incomplete
+    algorithms-nolists.json O(iter@461 + unknown(__builtin_memmove)) incomplete
+copy_text
+    right   O(count(v) + total(v[...].c))
+    main.json  O(count(v)) incomplete not counted: std::copy
+    patch.json O(iter@461) incomplete not counted: std::basic_string::operator=
+    algorithms-nolists.json O(iter@461) incomplete not counted: std::basic_string::operator=
+copy_block
+    right   O(count(v) + total(v[...].a))
+    main.json  O(count(v)) incomplete not counted: std::copy
+    patch.json O(count(__copy_move_a2::__first->a)*iter@461) incomplete
+    algorithms-nolists.json O(count(__copy_move_a2::__first->a)*iter@461) incomplete
+move_int
+    right   O(count(v))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(iter@461 + unknown(__builtin_memmove)) incomplete
+    algorithms-nolists.json O(iter@461 + unknown(__builtin_memmove)) incomplete not counted: (operations on template parameters)
+move_text
+    right   O(count(v))
+    main.json  O(count(v)) incomplete not counted: std::move
+    patch.json O(iter@461) incomplete
+    algorithms-nolists.json O(iter@461) incomplete not counted: (operations on template parameters)
+move_block
+    right   O(count(v) + total(v[...].a))
+    main.json  O(count(v)) incomplete not counted: std::move
+    patch.json O(count(move(...).a)*iter@461) incomplete
+    algorithms-nolists.json O(count(move(...).a)*iter@461) incomplete not counted: (operations on template parameters)
+transform_int
+    right   O(count(v))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(iter@4264) incomplete
+    algorithms-nolists.json O(iter@4264) incomplete
+transform_text
+    right   O(count(v) + total(v[...].c))
+    main.json  O(count(v) + total(x.c)) incomplete not counted: std::transform
+    patch.json O(count(transform::__first->c)*iter@4264) incomplete
+    algorithms-nolists.json O(count(transform::__first->c)*iter@4264) incomplete
+transform_result
+    right   O(count(v)*count(w))
+    main.json  O(count(v)) incomplete not counted: std::transform
+    patch.json O(count(w)*iter@4264) incomplete
+    algorithms-nolists.json O(count(w)*iter@4264) incomplete
+fill_int
+    right   O(count(v))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(__fill_a1::__last.base(...)) COMPLETE
+    algorithms-nolists.json O(__fill_a1::__last.base(...)) COMPLETE
+fill_text
+    right   O(count(v)*count(x.c) + count(v))
+    main.json  O(count(v)) incomplete not counted: std::fill
+    patch.json O(__fill_a1::__last.base(...)) incomplete not counted: std::basic_string::operator=
+    algorithms-nolists.json O(__fill_a1::__last.base(...)) incomplete not counted: std::basic_string::operator=
+fill_block
+    right   O(count(v)*count(x.a) + count(v))
+    main.json  O(count(v)) incomplete not counted: std::fill
+    patch.json O(__fill_a1::__last.base(...)*count(x.a)) COMPLETE
+    algorithms-nolists.json O(__fill_a1::__last.base(...)*count(x.a)) COMPLETE
+equal_int
+    right   O(count(v))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(iter@102 + unknown(__builtin_memcmp)) incomplete
+    algorithms-nolists.json O(iter@102 + unknown(__builtin_memcmp)) incomplete
+equal_text
+    right   O(count(v) + total(v[...].c))
+    main.json  O(count(v)) incomplete not counted: std::equal
+    patch.json O(__niter_base(...)*count(__equal::equal::__first1->c)) COMPLETE
+    algorithms-nolists.json O(__niter_base(...)*count(__equal::equal::__first1->c)) COMPLETE
+equal_enum
+    right   O(count(v)*count(g))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(__niter_base(...)*count(g)) COMPLETE
+    algorithms-nolists.json O(__niter_base(...)*count(g)) COMPLETE
+accumulate_int
+    right   O(count(v))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(iter@168) incomplete
+    algorithms-nolists.json O(iter@168) incomplete not counted: (operations on template parameters)
+accumulate_text
+    right   O(count(v) + total(v[...].c))
+    main.json  O(count(v)*count(x.c)) incomplete not counted: std::accumulate
+    patch.json O(count(accumulate::__first->c)*iter@168) incomplete
+    algorithms-nolists.json O(count(accumulate::__first->c)*iter@168) incomplete not counted: (operations on template parameters)
+accumulate_default
+    right   O(count(v)*count(g))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(count(g)*iter@168) incomplete
+    algorithms-nolists.json O(count(g)*iter@168) incomplete not counted: (operations on template parameters)
+max_element_int
+    right   O(count(v))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(iter@5703) incomplete
+    algorithms-nolists.json O(iter@5703) incomplete
+max_element_text
+    right   O(count(v)*max(v[...].c) + count(v))
+    main.json  O(count(v)) incomplete not counted: std::max_element
+    patch.json O(count(__max_element::__result->c)*iter@5703) incomplete
+    algorithms-nolists.json O(count(__max_element::__result->c)*iter@5703) incomplete
+max_element_given
+    right   O(count(v)*max(v[...].c) + count(v))
+    main.json  O(count(a.c)*count(v)) incomplete not counted: std::max_element
+    patch.json O(count(__max_element::__result->c)*iter@5703) incomplete
+    algorithms-nolists.json O(count(__max_element::__result->c)*iter@5703) incomplete not counted: (operations on template parameters)
+remove_if_int
+    right   O(count(v))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(iter@2095 + iter@2123) incomplete
+    algorithms-nolists.json O(iter@2095 + iter@2123) incomplete not counted: (operations on template parameters)
+remove_if_text
+    right   O(count(v) + total(v[...].c))
+    main.json  O(count(v) + total(x.c)) incomplete not counted: std::remove_if
+    patch.json O(count(__find_if::__first->c)*iter@2095 + count(__remove_if::__first->c)*iter@2123) incomplete
+    algorithms-nolists.json O(count(__find_if::__first->c)*iter@2095 + count(__remove_if::__first->c)*iter@2123) incomplete not counted: (operations on template parameters)
+remove_if_block
+    right   O(count(v) + total(v[...].a))
+    main.json  O(count(v)) incomplete not counted: std::remove_if
+    patch.json O(count(move(...).a)*iter@2123 + iter@2095) incomplete
+    algorithms-nolists.json O(count(move(...).a)*iter@2123 + iter@2095) incomplete not counted: (operations on template parameters)
+unique_int
+    right   O(count(v))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(iter@829 + iter@852) incomplete
+    algorithms-nolists.json O(iter@829 + iter@852) incomplete not counted: (operations on template parameters)
+unique_text
+    right   O(count(v)*max(v[...].c) + count(v))
+    main.json  O(count(v)) incomplete not counted: std::unique
+    patch.json O(count(__adjacent_find::__first->c)*iter@829 + count(__unique::__dest->c)*iter@852) incomplete
+    algorithms-nolists.json O(count(__adjacent_find::__first->c)*iter@829 + count(__unique::__dest->c)*iter@852) incomplete not counted: (operations on template parameters)
+unique_enum
+    right   O(count(v)*count(g))
+    main.json  O(count(v)) COMPLETE
+    patch.json O(count(g)*iter@829 + count(g)*iter@852) incomplete
+    algorithms-nolists.json O(count(g)*iter@829 + count(g)*iter@852) incomplete not counted: (operations on template parameters)
+lower_bound_int
+    right   O(log(count(v)))
+    main.json  O(1) incomplete not counted: std::lower_bound
+    patch.json O(iter@1504) incomplete
+    algorithms-nolists.json O(iter@1504) incomplete
+lower_bound_text
+    right   O(log(count(v))*max(v[...].c) + log(count(v)))
+    main.json  O(1) incomplete not counted: std::lower_bound
+    patch.json O(count(__lower_bound::__middle->c)*iter@1504) incomplete
+    algorithms-nolists.json O(count(__lower_bound::__middle->c)*iter@1504) incomplete
+lower_bound_enum
+    right   O(log(count(v))*count(g))
+    main.json  O(1) incomplete not counted: std::lower_bound
+    patch.json O(count(g)*iter@1504) incomplete
+    algorithms-nolists.json O(count(g)*iter@1504) incomplete
+sort_int
+    right   O(count(v)*log(count(v)))
+    main.json  O(count(v)*log(count(v))) COMPLETE
+    patch.json O(iter@140*iter@1595*iter@1881 + iter@140*iter@1881*iter@353 + iter@140*iter@1881*iter@422 + iter@1595*iter@1881*iter@229 + iter@1834*iter@1836*iter@1881 + iter@1834*iter@1839*iter@1881 + iter@1881*iter@229*iter@353 + iter@1881*iter@229*iter@422 + depth(__introsort_loop)*iter@1881 + iter@1758*iter@1776 + iter@1758*iter@1798 + iter@1776*iter@735 + iter@1776*unknown(__builtin_memmove)) RECURSIVE incomplete
+    algorithms-nolists.json O(iter@140*iter@1595*iter@1881 + iter@140*iter@1881*iter@353 + iter@140*iter@1881*iter@422 + iter@1595*iter@1881*iter@229 + iter@1834*iter@1836*iter@1881 + iter@1834*iter@1839*iter@1881 + iter@1881*iter@229*iter@353 + iter@1881*iter@229*iter@422 + depth(__introsort_loop)*iter@1881 + iter@1758*iter@1776 + iter@1758*iter@1798 + iter@1776*iter@735 + iter@1776*unknown(__builtin_memmove)) RECURSIVE incomplete not counted: (operations on template parameters)
+sort_text
+    right   O(count(v)*log(count(v))*max(v[...].c) + count(v)*log(count(v)))
+    main.json  O(count(v)*log(count(v))) incomplete not counted: std::sort
+    patch.json O(count(__unguarded_partition::__first->c)*iter@1834*iter@1836*iter@1881 + count(v->c)*iter@140*iter@1595*iter@1881 + count(v->c)*iter@140*iter@1881*iter@353 + count(v->c)*iter@140*iter@1881*iter@422 + count(v->c)*iter@1595*iter@1881*iter@229 + count(v->c)*iter@1834*iter@1839*iter@1881 + count(v->c)*iter@1881*iter@229*iter@353 + count(v->c)*iter@1881*iter@229*iter@422 + count(__heap_select::__i->c)*iter@1595*iter@1881 + count(__unguarded_linear_insert::__val.c)*iter@1758*iter@1776 + count(__unguarded_linear_insert::__val.c)*iter@1758*iter@1798 + count(__insertion_sort::__i->c)*iter@1776 + count(__unguarded_partition_pivot::__mid->c)*iter@1881 + depth(__introsort_loop)*iter@1881 + iter@1776*iter@735) RECURSIVE incomplete
+    algorithms-nolists.json O(count(__unguarded_partition::__first->c)*iter@1834*iter@1836*iter@1881 + count(v->c)*iter@140*iter@1595*iter@1881 + count(v->c)*iter@140*iter@1881*iter@353 + count(v->c)*iter@140*iter@1881*iter@422 + count(v->c)*iter@1595*iter@1881*iter@229 + count(v->c)*iter@1834*iter@1839*iter@1881 + count(v->c)*iter@1881*iter@229*iter@353 + count(v->c)*iter@1881*iter@229*iter@422 + count(__heap_select::__i->c)*iter@1595*iter@1881 + count(__unguarded_linear_insert::__val.c)*iter@1758*iter@1776 + count(__unguarded_linear_insert::__val.c)*iter@1758*iter@1798 + count(__insertion_sort::__i->c)*iter@1776 + count(__unguarded_partition_pivot::__mid->c)*iter@1881 + depth(__introsort_loop)*iter@1881 + iter@1776*iter@735) RECURSIVE incomplete not counted: (operations on template parameters)
+sort_enum
+    right   O(count(v)*log(count(v))*count(g))
+    main.json  O(count(v)*log(count(v))) COMPLETE
+    patch.json O(count(g)*iter@140*iter@1595*iter@1881 + count(g)*iter@140*iter@1881*iter@353 + count(g)*iter@140*iter@1881*iter@422 + count(g)*iter@1595*iter@1881*iter@229 + count(g)*iter@1834*iter@1836*iter@1881 + count(g)*iter@1834*iter@1839*iter@1881 + count(g)*iter@1881*iter@229*iter@353 + count(g)*iter@1881*iter@229*iter@422 + count(g)*iter@1758*iter@1776 + count(g)*iter@1758*iter@1798 + depth(__introsort_loop)*iter@1881 + iter@1776*iter@735 + iter@1776*unknown(__builtin_memmove)) RECURSIVE incomplete
+    algorithms-nolists.json O(count(g)*iter@140*iter@1595*iter@1881 + count(g)*iter@140*iter@1881*iter@353 + count(g)*iter@140*iter@1881*iter@422 + count(g)*iter@1595*iter@1881*iter@229 + count(g)*iter@1834*iter@1836*iter@1881 + count(g)*iter@1834*iter@1839*iter@1881 + count(g)*iter@1881*iter@229*iter@353 + count(g)*iter@1881*iter@229*iter@422 + count(g)*iter@1758*iter@1776 + count(g)*iter@1758*iter@1798 + depth(__introsort_loop)*iter@1881 + iter@1776*iter@735 + iter@1776*unknown(__builtin_memmove)) RECURSIVE incomplete not counted: (operations on template parameters)

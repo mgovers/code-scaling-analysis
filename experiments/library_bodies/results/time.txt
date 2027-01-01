@@ -1,0 +1,10 @@
+103 cases: 1946 ms -> 2040 ms, +4.8%
+  library_calls: 39.6 -> 50.9 ms
+  callable_parameters: 32.8 -> 43.3 ms
+  hinted_sorts: 14.8 -> 22.5 ms
+  constant_calls: 86.2 -> 93.4 ms
+  viewed_functions: 54.5 -> 59.8 ms
+  container_copies: 56.5 -> 61.3 ms
+  fixed_sizes: 17.5 -> 22.1 ms
+  unknown_callables: 18.2 -> 22.2 ms
+Whole tool, 103 cases, lowest of 3: 47.22 s -> 47.77 s CPU (+1.2%); largest memory 306 MiB for both (timing.py).

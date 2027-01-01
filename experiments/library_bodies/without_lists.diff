@@ -1,0 +1,26 @@
+--- a/src/complexity/calls.cppm
++++ b/src/complexity/calls.cppm
+@@ -614,10 +614,12 @@
+     // function with the name of a listed algorithm, and everything that is called from the library itself and is not in
+     // the lists of what is constant.
+     bool entersLibrary(FunctionDecl const *fd, std::vector<Expr const *> const &args) const {
+-        if (!library_.isSystem(fd) || !isInStd(fd) || !definition(fd) || library_.isConstant(fd, args))
++        if (!library_.isSystem(fd) || !isInStd(fd) || !definition(fd) || fd->isTrivial() || fd->isConsteval())
+             return false;
+         if (library_.isSystem(evaluator_.currentFunction()))
+             return true;
++        if (library_.isConstant(fd, args))
++            return false;
+         std::string const name = fd->getNameAsString();
+         return !isa<CXXMethodDecl>(fd) && (linearCalls.contains(name) || linearFreeCalls.contains(name) ||
+                                            nlognCalls.contains(name) || name == "move" || name == "lower_bound");
+@@ -1254,7 +1256,8 @@
+         Poly const functions = args.size() == 1 ? collectingCost(call, args.front(), call->getType()) : Poly{};
+         Poly const cost = found.withoutConstant() + functions + costOf(args);
+         bool const hasList = linearRangeCalls.contains(calleeName(call)) && takesRange(call); // of any length
+-        if (auto const *fd = resolveCallee(call); fd && !hasList && library_.isSystem(fd) && library_.isConstant(fd))
++        if (auto const *fd = resolveCallee(call); fd && !hasList && library_.isSystem(fd) && library_.isConstant(fd) &&
++                                                  !entersLibrary(fd, args))
+             return cost + Poly::constant(1); // also `count()` of a duration, which is not an algorithm
+         if (auto const ofString = stringCost(call))
+             return cost + Poly::constant(1) + *ofString;
