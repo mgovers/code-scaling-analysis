@@ -678,10 +678,11 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
                 return Count{.counter = counter, .bound = rhs, .container = container};
             }
             if (type->isPointerType()) {
+                if (mayHaveLeft(rhs, changes)) // whether the loop makes what it leads to larger does not show
+                    continue;
                 if (rhs->isValueDependent() ||
                     !rhs->isNullPointerConstant(const_cast<ASTContext &>(ctx), Expr::NPC_ValueDependentIsNotNull)) {
-                    // what starts at the same pointer as the bound can be anywhere if that changes in between
-                    auto const starts = mayHaveLeft(rhs, changes) ? std::nullopt : startsOf(counter, loop, all, ctx);
+                    auto const starts = startsOf(counter, loop, all, ctx);
                     return Count{.counter = counter,
                                  .bound = rhs,
                                  .firstPlace = starts && starts->size() == 1 ? starts->front() : nullptr,

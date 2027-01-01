@@ -349,33 +349,83 @@ Expr const *firstContainer(Expr const *e, int depth = 0) {
     return init ? firstContainer(init, depth + 1) : nullptr;
 }
 
-// Whether an iterator or pointer is proven to lead to `container`, which is where the initializers lead (see
-// firstContainer). That is so if all variables that it can come from start there, and never get anything else.
+// Proves that an iterator or pointer leads to `container`, which is where the initializers lead (see firstContainer).
+// That is so if all variables that it can come from start there, and never get anything else.
 class Origin {
   public:
     Origin(Expr const *container, Changes &changes) : container_(container), changes_(changes) {}
 
+    bool isOf(VarDecl const *variable) {
+        bool result = isOfVariable(variable);
+        while (result && !open_.empty()) {
+            current_ = open_.back();
+            open_.pop_back();
+            result = staysInside(current_);
+        }
+        if (result) {
+            for (auto const *seen : from_ | std::views::keys)
+                changes_.areInside().insert_or_assign(seen, true);
+        } else { // what gets its value from one that can leave can leave as well
+            for (auto const *seen = current_; seen; seen = from_.at(seen))
+                if (startsInside(seen))
+                    changes_.areInside().insert_or_assign(seen, false);
+        }
+        return result;
+    }
+
+  private:
+    Expr const *container_;
+    Changes &changes_;
+    std::map<VarDecl const *, VarDecl const *> from_; // the variables that were seen, with the one that led to each
+    std::vector<VarDecl const *> open_;               // those to look at, instead of a recursion: there can be many
+    VarDecl const *current_ = nullptr;
+
+    bool startsInside(VarDecl const *variable) const {
+        auto const *init = initialValue(variable);
+        auto const *first = init ? firstContainer(init) : nullptr;
+        return first && isSame(first, container_);
+    }
+
+    // one that was seen before only gets what the others have, which is looked at already
+    bool isOfVariable(VarDecl const *variable) {
+        if (from_.contains(variable))
+            return true;
+        auto const &known = changes_.areInside();
+        if (auto const found = known.find(variable); found != known.end() && startsInside(variable))
+            return found->second;
+        from_.emplace(variable, current_);
+        open_.push_back(variable);
+        return true;
+    }
+
+    // whether `e` leads to the container if the variables in `open_` do
     bool isOf(Expr const *e) {
         e = withoutOffsets(e);
         if (auto const *container = containerOfPlace(e))
             return isSame(container, container_);
         if (auto const *conditional = dyn_cast<ConditionalOperator>(e))
             return isOf(conditional->getTrueExpr()) && isOf(conditional->getFalseExpr());
+        if (isa<CXXNullPtrLiteralExpr>(e)) // nothing can be done with it
+            return true;
+        if (auto const op = operation(e)) {
+            if (op->kind == OO_Amp && !op->rhs)
+                return isPlaceOf(op->lhs->IgnoreParenImpCasts());
+            if (op->kind == OO_Equal)
+                return isOf(op->rhs);
+            return llvm::is_contained({OO_PlusPlus, OO_MinusMinus, OO_PlusEqual, OO_MinusEqual}, op->kind) &&
+                   isOf(op->lhs);
+        }
         if (auto const *call = dyn_cast<CallExpr>(e))
             return isResultOf(call);
-        // one that was seen before only gets what the others have, which is looked at already
         auto const *variable = iteratorVariable(e);
-        return variable && (!seen_.insert(variable).second || staysInside(variable));
+        return variable && isOfVariable(variable);
     }
-
-  private:
-    Expr const *container_;
-    Changes &changes_;
-    std::set<VarDecl const *> seen_;
 
     bool staysInside(VarDecl const *variable) {
         auto const *function = owner(variable);
-        if (function && function->isDependentContext()) // most uses are not known yet; the result is incomplete
+        // Most uses are not known yet. The result says so, except for what a generic lambda does with variables around
+        // it.
+        if (function && function->isDependentContext())
             return true;
         auto const *init = initialValue(variable);
         if (!init || !isOf(init))
@@ -384,6 +434,18 @@ class Origin {
             return !function && variable->getType().getNonReferenceType().isConstQualified();
         auto const *body = bodyAround(variable);
         return body && !changes_.mayLeave(variable, body, [this](Expr const *value) { return isOf(value); });
+    }
+
+    // whether `element` is one of the container: `v[i]`, `*it` or `it[i]`
+    bool isPlaceOf(Expr const *element) {
+        auto const *from = isa<MemberExpr>(element) ? nullptr : selectedFrom(element);
+        if (!from)
+            return false;
+        from = from->IgnoreParenImpCasts();
+        auto const *record = from->getType()->getAsCXXRecordDecl();
+        if (from->getType()->isArrayType() || (record && record->isInStdNamespace() && isContainer(from->getType())))
+            return isSame(from, container_);
+        return isOf(from);
     }
 
     // whether `call` is to a function of the standard library that gives a place in the container
@@ -413,7 +475,8 @@ class Origin {
                                                     "min_element", "max_element", "is_sorted_until",
                                                     "unique",      "remove",      "remove_if",
                                                     "rotate",      "partition",   "stable_partition",
-                                                    "fill_n",      "generate_n"};
+                                                    "fill_n",      "generate_n",  "find_first_of",
+                                                    "find_end",    "search",      "search_n"};
         if (searches.contains(standard->name)) {
             auto const *front = arguments.front();
             if (front->getType()->isArrayType() || isContainer(front->getType()))
@@ -445,6 +508,10 @@ class Origin {
             return other && member->getMemberDecl() == other->getMemberDecl() && !a->getType()->isPointerType() &&
                    isSame(member->getBase(), other->getBase());
         }
+        if (auto const *pointee = dyn_cast<UnaryOperator>(a)) { // `*p`: no other one gives a container
+            auto const *other = dyn_cast<UnaryOperator>(b);
+            return other && !a->getType()->isPointerType() && isSame(pointee->getSubExpr(), other->getSubExpr());
+        }
         auto const *ref = dyn_cast<DeclRefExpr>(a);
         auto const *other = dyn_cast<DeclRefExpr>(b);
         if (!ref || !other || ref->getDecl() != other->getDecl())
@@ -462,7 +529,10 @@ export Expr const *iteratedContainer(Expr const *e, Changes &changes) {
     auto const *variable = iteratorVariable(e);
     if (!container || !variable)
         return container;
-    return changes.isInside(variable, [&] { return Origin{container, changes}.isOf(e); }) ? container : nullptr;
+    auto const known = changes.areInside().find(variable);
+    bool const isInside =
+        known != changes.areInside().end() ? known->second : Origin{container, changes}.isOf(variable);
+    return isInside ? container : nullptr;
 }
 
 // Whether `e` was an iterator of a container at first, but can be one of another now: nothing is known about where it

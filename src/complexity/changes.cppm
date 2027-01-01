@@ -213,6 +213,7 @@ bool isConstantAllTheWay(QualType type, int depth = 0) {
 namespace {
 
 // The types of which `s` casts a `const` away, as in `const_cast<int &>(r)`: a constant of such a type may be written.
+// An unknown one is null. For `void` the type that it is cast to follows.
 void findCastAway(Stmt const *s, std::vector<QualType> &types) {
     if (!s)
         return;
@@ -226,8 +227,13 @@ void findCastAway(Stmt const *s, std::vector<QualType> &types) {
         }
         bool const isUnknown = isa<CXXConstCastExpr>(cast) &&
                                (to.isNull() || old.isNull() || to->isDependentType() || old->isDependentType());
-        if (isUnknown || (!to.isNull() && !old.isNull() && old.isConstQualified() && !to.isConstQualified()))
-            types.push_back(isUnknown || old->isVoidType() ? QualType{} : old.getCanonicalType().getUnqualifiedType());
+        if (isUnknown) {
+            types.emplace_back();
+        } else if (!to.isNull() && !old.isNull() && old.isConstQualified() && !to.isConstQualified()) {
+            types.push_back(old.getCanonicalType().getUnqualifiedType());
+            if (old->isVoidType())
+                types.push_back(to->isVoidType() ? QualType{} : to.getCanonicalType().getUnqualifiedType());
+        }
     }
     for (auto const *child : s->children())
         findCastAway(child, types);
@@ -319,13 +325,8 @@ export class Changes {
     // `body`, that of its function, does. `leadsBack`: whether a value that is assigned to it is proven to lead there.
     bool mayLeave(VarDecl const *variable, Stmt const *body, llvm::function_ref<bool(Expr const *)> leadsBack);
 
-    // Whether `variable` is proven to stay in the container that it starts in. `prove` finds that out the first time.
-    bool isInside(VarDecl const *variable, llvm::function_ref<bool()> prove) {
-        auto const [known, isNew] = inside_.try_emplace(variable, false);
-        if (isNew)
-            known->second = prove();
-        return known->second;
-    }
+    // for local iterators that csa.ranges has looked at: whether they are proven to stay in the container they start in
+    std::map<VarDecl const *, bool> &areInside() { return inside_; }
 
     // whether `variable` is declared in `body`
     bool declares(Stmt const *body, ValueDecl const *variable) { return codeOf(body).declared.contains(variable); }
@@ -486,8 +487,9 @@ class Uses {
         if (!castAway_)
             findCastAway(function_, castAway_.emplace());
         type = type.getCanonicalType().getUnqualifiedType();
-        return std::ranges::any_of(
-            *castAway_, [&](QualType other) { return other.isNull() || other == type || !type->isArithmeticType(); });
+        return std::ranges::any_of(*castAway_, [&](QualType other) {
+            return other.isNull() || other->isVoidType() || other == type || !type->isArithmeticType();
+        });
     }
 
     // whether nothing can be done with a value of this type, or with a constant reference to one, that changes the size
@@ -889,7 +891,7 @@ bool staysInside(Code::Use const &use, llvm::function_ref<bool(Expr const *)> le
             return loop->getRangeInit() != e;
         auto const *outer = dyn_cast<Expr>(parent);
         if (!outer) // the value is not used
-            return isa<CompoundStmt, IfStmt, ForStmt, WhileStmt, DoStmt, SwitchCase, LabelStmt>(parent);
+            return isa<CompoundStmt, IfStmt, ForStmt, WhileStmt, DoStmt, SwitchCase, LabelStmt, AttributedStmt>(parent);
         if (auto const *cast = dyn_cast<CastExpr>(outer); cast && cast->getCastKind() == CK_ToVoid)
             return true;
         auto const *binary = dyn_cast<BinaryOperator>(outer);

@@ -18,8 +18,10 @@
 // CHECK: ex::copied_before O(count(g)*log(count(g)))
 // CHECK: ex::copied_after O(count(g)*log(count(g)))
 // A pointer that is assigned to is still a bound, by its own name.
-// CHECK: ex::pointer_assigned O(e)
-// CHECK: ex::call_pointer_assigned O(pointer_assigned::e)
+// CHECK: ex::pointer_assigned O(iter@N) incomplete
+// CHECK: ex::call_pointer_assigned O(iter@N) incomplete
+// This adds to what it loops over, and moves the end along: what the end is at the start says nothing.
+// CHECK: ex::grows_behind_pointer O(iter@N) incomplete
 // What is at the iterator has the name of that already.
 // CHECK: ex::call_row_at O(count(*row_at::f))
 // CHECK: ex::call_row_copied O(count(*row_copied::f))
@@ -45,6 +47,19 @@
 // CHECK: ex::in_conditional O(count(f)*log(count(f)))
 // CHECK: ex::either O(count(f)*log(count(f)))
 // CHECK: ex::as_range O(count(f))
+// CHECK: ex::after_comma O(count(f)*log(count(f)))
+// CHECK: ex::given_to_keeper O(count(f)*log(count(f)))
+// CHECK: ex::other_member O(count(f)*log(count(f)))
+// CHECK: ex::address_in_other O(count(p)*log(count(p)))
+// CHECK: ex::address_through_other O(count(p)*log(count(p)))
+// CHECK: ex::both_to_other O(count(f)*log(count(f)))
+// CHECK: ex::step_of_other O(count(f)*log(count(f)))
+// CHECK: ex::through_void O(count(f)*log(count(f)))
+// CHECK: ex::pointee_of_other O(count(f)*log(count(f)))
+//
+// What is known about `g`, which stays in `b`, is of no use for `a`, and the other way around.
+// CHECK: ex::known_before O(count(b)*log(count(b)) + count(f)*log(count(f)))
+// CHECK: ex::known_after O(count(b)*log(count(b)) + count(f)*log(count(f)))
 // CHECK: ex::by_name_of_operator O(count(f)*log(count(f)))
 //
 // What is assigned looks like it is in `a`: an algorithm that returns where it stopped writing, the same member
@@ -64,6 +79,9 @@
 //
 // Gap: an iterator that a generic lambda makes in its captures is not followed. The result is O(count(a)).
 // XFAIL: ex::in_capture_of_generic_lambda O(iter@N) incomplete
+//
+// Gap: what a generic lambda assigns to a variable around it is not followed. The result is O(count(a)*log(count(a))).
+// XFAIL: ex::local_of_generic_lambda O(count(f)*log(count(f)))
 //
 // Gap: what follows a part of a text can be reached from it: this counts in all of `text`.
 // XFAIL: ex::after_token O(count(text))
@@ -87,11 +105,20 @@
 // CHECK: ex::written_after O(count(a) + count(v)*log(count(v))) complete
 // CHECK: ex::found_in_range O(count(v)*log(count(v))) incomplete
 // CHECK: ex::not_used O(count(v)*log(count(v))) complete
+// CHECK: ex::result_of_step O(count(v)) complete
+// CHECK: ex::both_assigned O(count(v)) complete
+// CHECK: ex::address_of_element O(count(v)) complete
+// CHECK: ex::set_to_null O(count(v)*log(count(v))) complete
+// CHECK: ex::with_attribute O(count(v)) complete
+// CHECK: ex::same_pointee O(count(*v)*log(count(*v))) complete
+// CHECK: ex::other_cast O(count(v)) complete
 // CHECK: ex::stepped_for_each O(count(v)*log(count(v))) complete
 // CHECK: ex::read_in_generic_lambda O(count(v))
 // CHECK: ex::advanced O(count(v)*log(count(v))) complete
 // The analysis does not look at all assignments again for each use: that takes minutes here.
 // CHECK: ex::many_steps O(count(v)) complete
+// Each of these gets its value from the next one.
+// CHECK: ex::long_chain O(count(v)) complete
 // CHECK: ex::moved_from O(count(v)*log(count(v))) complete
 // CHECK: ex::one_of_two O(count(v)*log(count(v))) complete
 // CHECK: ex::lookup O(log(count(m)) + count(m)) complete
@@ -239,6 +266,21 @@ int pointer_assigned(Row const &a, Row const &b) {
 }
 int call_pointer_assigned(Row const &y, Row const &z) { return pointer_assigned(y, z); }
 
+void step(int *&place) { ++place; }
+
+int grows_behind_pointer(Row &v) { // with enough capacity
+    int n = 0;
+    int *e = v.data() + v.size();
+    for (int *p = v.data(); p != e; ++p) {
+        ++n;
+        if (*p > 0) {
+            v.push_back(*p - 1);
+            step(e);
+        }
+    }
+    return n;
+}
+
 int row_at(Rows const &a, Rows const &b) {
     auto f = a.begin();
     f = b.begin();
@@ -318,6 +360,16 @@ auto read_in_generic_lambda(Row &v) {
     auto at = [&](auto n) { return *(f + n); };
     auto const first = at(1);
     return first + std::count(f, v.end(), 1);
+}
+
+void local_of_generic_lambda(Row &a, Row &b) {
+    auto f = a.begin();
+    auto go = [&](auto &x) {
+        auto g = x.begin();
+        f = g;
+    };
+    go(b);
+    std::sort(f, b.end());
 }
 
 int in_capture_of_generic_lambda(Row &a, Row &b) {
@@ -442,6 +494,96 @@ int as_range(std::vector<Item> &v) {
         s += item.value;
     }
     return s + std::count_if(f, spare + 9, [](Item const &item) { return item.value > 0; });
+}
+
+void after_comma(Row &a, Row &b, int i) {
+    auto f = a.begin();
+    (++i, f) = b.begin();
+    std::sort(f, b.end());
+}
+
+struct Keeper {
+    It *kept = nullptr;
+    Keeper &operator=(It &place) {
+        kept = &place;
+        return *this;
+    }
+};
+
+void given_to_keeper(Row &a, Row &b) {
+    auto f = a.begin();
+    Keeper keeper;
+    keeper = f;
+    *keeper.kept = b.begin();
+    std::sort(f, b.end());
+}
+
+struct Two {
+    Row x;
+    Row y;
+};
+
+void other_member(Two &t) {
+    auto f = t.x.begin();
+    f = t.y.begin();
+    std::sort(f, t.y.end());
+}
+
+void address_in_other(Row &a, Row &b, int k) {
+    int *p = a.data();
+    p = &b[k];
+    std::sort(p, b.data() + b.size());
+}
+
+void address_through_other(Row &a, Row &b) {
+    int *p = a.data();
+    auto g = b.begin();
+    p = &*g;
+    std::sort(p, b.data() + b.size());
+}
+
+void both_to_other(Row &a, Row &b) {
+    auto f = a.begin();
+    auto g = b.begin();
+    f = g = b.begin();
+    std::sort(f, b.end());
+}
+
+void step_of_other(Row &a, Row &b) {
+    auto f = a.begin();
+    auto g = b.begin();
+    f = ++g;
+    std::sort(f, b.end());
+}
+
+void through_void(Row &a, Row &b) {
+    auto f = a.begin();
+    auto const &g = f;
+    void const *place = &g;
+    *(It *)place = b.begin();
+    std::sort(f, b.end());
+}
+
+void pointee_of_other(Row *a, Row *b) {
+    auto f = (*a).begin();
+    f = (*b).begin();
+    std::sort(f, (*b).end());
+}
+
+void known_before(Row &a, Row &b) {
+    auto f = a.begin();
+    auto g = b.begin();
+    std::sort(g, b.end());
+    f = g;
+    std::sort(f, b.end());
+}
+
+void known_after(Row &a, Row &b) {
+    auto f = a.begin();
+    auto g = b.begin();
+    f = g;
+    std::sort(f, b.end());
+    std::sort(g, b.end());
 }
 
 void by_name_of_operator(Row &a, Row &b) {
@@ -634,6 +776,69 @@ void not_used(Row &v) {
     (void)f;
     std::sort(f, v.end());
 }
+int result_of_step(Row &v) {
+    auto last = v.end();
+    auto e = v.end();
+    last = --e;
+    int s = 0;
+    for (auto i = v.begin(); i != last; ++i) {
+        s += *i;
+    }
+    return s;
+}
+
+int both_assigned(Row &v) {
+    auto f = v.begin();
+    auto g = v.begin();
+    f = g = v.end();
+    int s = 0;
+    for (auto i = v.begin(); i != f; ++i) {
+        s += *i;
+    }
+    return s;
+}
+
+int address_of_element(Row &v, int k) {
+    int *e = v.data() + v.size();
+    e = &v[k];
+    int s = 0;
+    for (int *p = v.data(); p != e; ++p) {
+        s += *p;
+    }
+    return s;
+}
+
+void set_to_null(Row &v) {
+    int *p = v.data();
+    std::sort(p, p + v.size());
+    p = nullptr;
+}
+
+int with_attribute(Row &v, bool c) {
+    auto e = v.end();
+    if (c) [[unlikely]]
+        --e;
+    int s = 0;
+    for (auto i = v.begin(); i != e; ++i) {
+        s += *i;
+    }
+    return s;
+}
+
+void same_pointee(Row *v) {
+    auto f = (*v).begin();
+    f = (*v).begin();
+    std::sort(f, (*v).end());
+}
+
+int other_cast(Row const &v, void const *key) {
+    int s = *(char *)key;
+    for (auto i = v.begin(), e = v.end(); i != e; ++i) {
+        s += *i;
+    }
+    return s;
+}
+
 void stepped_for_each(Row &v) {
     auto f = v.begin();
     // clang-format off
@@ -655,6 +860,35 @@ int many_steps(Row &v) {
     return static_cast<int>(f - v.begin());
 }
 #undef TEN
+
+#define START(x)                                                                                                       \
+    auto x##0 = v.begin(), x##1 = x##0, x##2 = x##0, x##3 = x##0, x##4 = x##0, x##5 = x##0, x##6 = x##0, x##7 = x##0,  \
+         x##8 = x##0, x##9 = x##0;
+#define CHAIN(x)                                                                                                       \
+    x##0 = x##1;                                                                                                       \
+    x##1 = x##2;                                                                                                       \
+    x##2 = x##3;                                                                                                       \
+    x##3 = x##4;                                                                                                       \
+    x##4 = x##5;                                                                                                       \
+    x##5 = x##6;                                                                                                       \
+    x##6 = x##7;                                                                                                       \
+    x##7 = x##8;                                                                                                       \
+    x##8 = x##9;
+#define EACH(code) code(x0) code(x1) code(x2) code(x3) code(x4) code(x5) code(x6)
+auto long_chain(Row &v) {
+    EACH(START)
+    EACH(CHAIN)
+    x09 = x10;
+    x19 = x20;
+    x29 = x30;
+    x39 = x40;
+    x49 = x50;
+    x59 = x60;
+    return std::count(x00, v.end(), 1);
+}
+#undef EACH
+#undef CHAIN
+#undef START
 
 void moved_from(Row &v) {
     auto f = v.begin();
