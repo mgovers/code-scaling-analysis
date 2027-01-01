@@ -23,6 +23,7 @@
 // CHECK: ex::call_grown_member O(count(grown_member::x.inner))
 // CHECK: ex::call_grown_base O(count(grown_base::x))
 // CHECK: ex::call_grown_element O(count(grown_element::x[...]))
+// CHECK: ex::call_grown_array O(count(grown_array::x.parts[...]))
 // CHECK: ex::call_grown_elements O(count(z) + total(grown_elements::x))
 // CHECK: ex::call_deep O(count(deep::x))
 // CHECK: ex::grown_in_loop O(count(r)*count(same(...)))
@@ -32,6 +33,12 @@
 // CHECK: ex::call_rewind O(count(rewind::x))
 // CHECK: ex::call_padded O(padded::x.inner.n)
 // XFAIL: ex::call_own_copy O(z.n)
+// So can a move constructor of its own: this one starts at the first element again.
+// CHECK: ex::call_moved O(count(moved::x))
+//
+// Gap: the constructor template of `Piece` wins for an object that is moved and not constant, and makes n * n elements.
+// The result is O(count(z.in)), as if it was copied.
+// XFAIL: ex::call_taken O(count(taken::x.in))
 //
 // A copy of an object of a derived class is not one: z can be a `Single`, of which count(z) is 1, but x has n elements.
 // CHECK: ex::call_shape O(count(shape::x))
@@ -55,8 +62,11 @@
 // `Two` converts itself to its other row.
 // CHECK: ex::call_other_row O(count(other_row::x))
 //
-// Gap: `grow` casts away the `const` of what it gets, so m is a + b.
+// Gap: `grow` casts away the `const` of what it gets, so m is a + b, and 1 + big for a pointer. The results are O(a)
+// and O(1).
+//
 // XFAIL: ex::call_cast_away O(cast_away::m)
+// XFAIL: ex::call_cast_away_pointer O(cast_away_pointer::m)
 //
 // Gap: names leave out casts, so this seems to be about the elements of `All`.
 // XFAIL: ex::call_cast O(count(cast::x))
@@ -89,6 +99,7 @@
 #include <memory>
 #include <memory_resource>
 #include <ranges>
+#include <type_traits>
 #include <vector>
 
 namespace ex {
@@ -177,6 +188,20 @@ int grown_element(std::vector<Growing> const &d, int n) {
 }
 int call_grown_element(std::vector<Growing> const &z, int b) { return grown_element(z, b); }
 
+struct Parts {
+    Growing parts[2];
+};
+int grown_array(Parts const &d, int n) {
+    Parts const x = d;
+    x.parts[0].n += n;
+    int s = 0;
+    for (int v : x.parts[0]) {
+        s += v;
+    }
+    return s;
+}
+int call_grown_array(Parts const &z, int b) { return grown_array(z, b); }
+
 // only the number of rows is that of z
 int grown_elements(std::vector<Growing> const &d, int n) {
     std::vector<Growing> const x = d;
@@ -256,6 +281,48 @@ int padded(Box const &d) {
     return s;
 }
 int call_padded(Box const &z) { return padded(z); }
+
+struct Mover {
+    int const *first;
+    int const *at;
+    int const *last;
+    Mover(Mover const &) = default;
+    Mover(Mover &&other) : first(other.first), at(other.first), last(other.last) {}
+    int const *begin() const { return at; }
+    int const *end() const { return last; }
+};
+int moved(Mover &d) {
+    Mover const x = static_cast<Mover &&>(d);
+    int s = 0;
+    for (int v : x) {
+        s += v;
+    }
+    return s;
+}
+int call_moved(Mover &z) { return moved(z); }
+
+struct Piece {
+    int const *p;
+    int n;
+    Piece(Piece const &) = default;
+    template <class T>
+        requires(!std::is_const_v<T> && !std::is_reference_v<T>)
+    Piece(T &&other) : p(other.p), n(other.n * other.n) {}
+    int const *begin() const { return p; }
+    int const *end() const { return p + n; }
+};
+struct Whole {
+    Piece in;
+};
+int taken(Whole &d) {
+    Whole const x = static_cast<Whole &&>(d);
+    int s = 0;
+    for (int v : x.in) {
+        s += v;
+    }
+    return s;
+}
+int call_taken(Whole &z) { return taken(z); }
 
 struct Shape {
     int const *p;
@@ -419,6 +486,18 @@ int cast_away(int n, int by) {
     return s;
 }
 int call_cast_away(int a, int b) { return cast_away(a, b); }
+
+void grow(int const *m, int by) { *const_cast<int *>(m) += by; }
+int cast_away_pointer(int n, int by) {
+    int m = n;
+    grow(&m, by);
+    int s = 0;
+    for (int i = 0; i < m; ++i) {
+        ++s;
+    }
+    return s;
+}
+int call_cast_away_pointer(int big) { return cast_away_pointer(1, big); }
 
 int cast(All const &d) {
     auto const &x = static_cast<Own const &>(d);
