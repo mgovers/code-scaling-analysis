@@ -23,6 +23,7 @@
 // CHECK: ex::call_grown_member O(count(grown_member::x.inner))
 // CHECK: ex::call_grown_base O(count(grown_base::x))
 // CHECK: ex::call_grown_element O(count(grown_element::x[...]))
+// CHECK: ex::call_grown_mapped O(count(z) + total(grown_mapped::x[...].second))
 // CHECK: ex::call_grown_array O(count(grown_array::x.parts[...]))
 // CHECK: ex::call_grown_elements O(count(z) + total(grown_elements::x))
 // CHECK: ex::call_deep O(count(deep::x))
@@ -42,6 +43,9 @@
 //
 // A copy of an object of a derived class is not one: z can be a `Single`, of which count(z) is 1, but x has n elements.
 // CHECK: ex::call_shape O(count(shape::x))
+//
+// Gap: an element of a vector is exactly a `Shape`, and so is its copy, but that is not looked at. It is a product.
+// XFAIL: ex::shapes_in_loop O(n + total(same(...)))
 //
 // A `static` variable keeps the value of the first call, which is `big`, or the first row.
 // CHECK: ex::call_first O(big + first::m*small)
@@ -82,6 +86,9 @@
 // CHECK: ex::call_functions O(count(z))
 // CHECK: ex::call_view O(count(z)) complete
 // CHECK: ex::call_nested_copy O(count(z) + total(z))
+// CHECK: ex::call_nested_sets O(count(z) + total(z))
+// CHECK: ex::sets_in_loop O(count(r[...])*n + total(same(...)))
+// CHECK: ex::call_table O(count(z.values))
 // CHECK: ex::call_pointer O(count(*z))
 // CHECK: ex::call_same_object O(count(z)) complete
 // CHECK: ex::call_shared O(count(shared)) complete
@@ -96,10 +103,13 @@
 #include <complex>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <memory>
 #include <memory_resource>
 #include <ranges>
+#include <set>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 namespace ex {
@@ -187,6 +197,19 @@ int grown_element(std::vector<Growing> const &d, int n) {
     return s;
 }
 int call_grown_element(std::vector<Growing> const &z, int b) { return grown_element(z, b); }
+
+int grown_mapped(std::map<int, Growing> const &d, int n) {
+    std::map<int, Growing> const x = d;
+    x.begin()->second.n += n;
+    int s = 0;
+    for (auto const &row : x) {
+        for (int v : row.second) {
+            s += v;
+        }
+    }
+    return s;
+}
+int call_grown_mapped(std::map<int, Growing> const &z, int b) { return grown_mapped(z, b); }
 
 struct Parts {
     Growing parts[2];
@@ -347,6 +370,16 @@ int shape(Shape const &d) {
     return s;
 }
 int call_shape(Shape const &z) { return shape(z); }
+int shapes_in_loop(std::vector<Shape> const &r, int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i) {
+        Shape const x = r[i];
+        for (int v : same(x, i)) {
+            s += v;
+        }
+    }
+    return s;
+}
 
 struct Part {
     int const *p;
@@ -666,6 +699,45 @@ int nested_copy(Rows const &v) {
     return s;
 }
 int call_nested_copy(Rows const &z) { return nested_copy(z); }
+
+int nested_sets(std::vector<std::set<int>> const &v) {
+    std::vector<std::set<int>> const x = v;
+    int s = 0;
+    for (auto const &a : x) {
+        for (int b : a) {
+            s += b;
+        }
+    }
+    return s;
+}
+int call_nested_sets(std::vector<std::set<int>> const &z) { return nested_sets(z); }
+
+int sets_in_loop(std::vector<std::set<int>> const &r, int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i) {
+        std::set<int> const x = r[i];
+        for (int v : same(x, i)) {
+            s += v;
+        }
+    }
+    return s;
+}
+
+// containers next to what is counted, which the library builds from parts of its own
+struct Table {
+    Row values;
+    std::map<int, int> sorted;
+    std::unordered_map<int, int> index;
+};
+int table(Table const &d) {
+    Table const x = d;
+    int s = 0;
+    for (int v : x.values) {
+        s += v;
+    }
+    return s;
+}
+int call_table(Table const &z) { return table(z); }
 
 // a copy of a pointer leads to the same object, whatever is mutable in that
 int pointer(std::shared_ptr<Growing const> const &d) {

@@ -950,17 +950,20 @@ class Copies {
             return true; // a type that is not known yet makes the result incomplete
         if (!record->hasDefinition())
             return type->isDependentType();
+        bool const isLibrary = isOfLibrary(record);
+        auto const *special = dyn_cast<ClassTemplateSpecializationDecl>(record);
+        auto const isFixedElement = [&](QualType element) { return areFixed(element); };
+        if (isLibrary && special && ownsElements(record)) // whatever it is made of
+            return areElements(special, isFixedElement);
         if (record->isPolymorphic()) // what is copied can be of a derived class, for which another `size()` runs
             return false;
-        bool const isLibrary = isOfLibrary(record);
         bool const hasOwnCopy = std::ranges::any_of(record->ctors(), [&](CXXConstructorDecl const *constructor) {
             return constructor->isUserProvided() &&
                    (constructor->isCopyConstructor() || (!isLibrary && constructor->isMoveConstructor()));
         });
         if (hasOwnCopy && !isLibrary) // it can do anything
             return false;
-        auto const *special = dyn_cast<ClassTemplateSpecializationDecl>(record);
-        if (hasOwnCopy && special && !areElements(special, [&](QualType element) { return areFixed(element); }))
+        if (hasOwnCopy && special && !areElements(special, isFixedElement))
             return false; // it can copy what it keeps behind a pointer
         auto const isFixedBase = [&](CXXBaseSpecifier const &base) { return areFixed(base.getType()); };
         auto const isFixedField = [&](FieldDecl const *field) {
