@@ -91,7 +91,7 @@ add_test(
     COMMAND ${CSA_COMPARE_TOOLS} --without ${CSA_SLOW_CLASSES}
 )
 
-# whether two versions of the tool have to be compared
+# which checks a pull request needs
 add_test(
     NAME csa_needs_comparison
     COMMAND
