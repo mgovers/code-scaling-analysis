@@ -295,7 +295,8 @@ bool isIterator(QualType type, bool randomAccess = false) {
     return isOneOf(record, iteratorAdapters) && !arguments.empty() && isIterator(arguments.front(), randomAccess);
 }
 
-// whether every operator on such a value takes one step: a number, a pointer, or a fixed number of those
+// Whether such a value is a number, an enum, a pointer, or a fixed number of those: copying it takes one step, and so
+// does every operator on it, unless the user wrote that for an enum, see LibraryCode::operatorsOf.
 bool isPlain(QualType type) {
     type = withoutReference(type);
     if (type->isDependentType())
@@ -1064,7 +1065,8 @@ export class LibraryCode {
         // such as through a pointer: the names of those types in the container.
         std::set<std::string_view> unknownOnce;
         std::set<std::string_view> unknownPerStep;
-        bool isKnown = true; // whether all else is constant, besides those loops
+        bool isKnown = true;                      // whether all else is constant, besides those loops
+        std::vector<FunctionDecl const *> unread; // instances of templates with the code in another file
     };
 
     LibraryCode(ASTContext const &ctx, Library const &library) : ctx_(ctx), library_(library) {}
@@ -1081,7 +1083,52 @@ export class LibraryCode {
         return it->second;
     }
 
+    // The operators of the user that the code of the library runs for a call of its function `fd`, besides functions
+    // that it is given to call, and copies. Nothing if that is not known: the code of an instance can be in another
+    // file, and then it can run an operator of an enum.
+    std::optional<std::vector<FunctionDecl const *>> const &operatorsOf(FunctionDecl const *fd) {
+        auto const [it, isNew] = operators_.try_emplace(fd->getCanonicalDecl());
+        if (!isNew)
+            return it->second;
+        Walk walk{*this, nullptr, nullptr};
+        walk.call(fd, {});
+        if (std::ranges::any_of(walk.calls.unread, [&](FunctionDecl const *function) { return usesOwnEnum(function); }))
+            return it->second;
+        it->second.emplace();
+        for (auto const *functions : {&walk.calls.once, &walk.calls.perStep})
+            for (auto const *function : *functions)
+                if (isOperator(function) && !std::ranges::contains(*it->second, function))
+                    it->second->push_back(function);
+        return it->second;
+    }
+
   private:
+    // whether `fd` is written as an operator and does not call, assign or allocate
+    static bool isOperator(FunctionDecl const *fd) {
+        auto const op = fd->getOverloadedOperator();
+        return op != OO_None && op != OO_Call && op != OO_Equal && op != OO_New && op != OO_Delete &&
+               op != OO_Array_New && op != OO_Array_Delete;
+    }
+
+    // whether an enum of the user is in the types that the template `fd` is used for
+    bool usesOwnEnum(FunctionDecl const *fd) const {
+        auto const *method = dyn_cast<CXXMethodDecl>(fd);
+        auto const *arguments = fd->getTemplateSpecializationArgs();
+        return (method && hasOwnEnum(ctx_.getCanonicalTagType(method->getParent()))) ||
+               (arguments && std::ranges::any_of(arguments->asArray(), [&](TemplateArgument const &argument) {
+                    return argument.getKind() == TemplateArgument::Type && hasOwnEnum(argument.getAsType());
+                }));
+    }
+
+    bool hasOwnEnum(QualType type) const {
+        if (type->isPointerType()) // an iterator
+            type = type->getPointeeType();
+        if (auto const *decl = type->getAsEnumDecl())
+            return !library_.isSystem(decl);
+        return std::ranges::any_of(typeArguments(type->getAsCXXRecordDecl()),
+                                   [&](QualType argument) { return hasOwnEnum(argument); });
+    }
+
     // Where code runs. The loops of the container are trusted only as long as all functions around them are its own:
     // an element can be a container too, even one of the same class.
     struct Place {
@@ -1217,6 +1264,8 @@ export class LibraryCode {
             FunctionDecl const *defined = nullptr;
             if (!fd->hasBody(defined) || defined->isDependentContext()) {
                 calls.isKnown = false;
+                if (fd->getTemplateSpecializationKind() == TSK_ExplicitInstantiationDeclaration)
+                    calls.unread.push_back(fd);
                 return;
             }
             if (auto const *constructor = dyn_cast<CXXConstructorDecl>(defined))
@@ -1426,6 +1475,8 @@ export class LibraryCode {
 
         // Whether `record` is the type of the elements. Those are destroyed with an explicit call, unlike a temporary.
         bool isElement(CXXRecordDecl const *record) const {
+            if (!container)
+                return false;
             QualType const value = code.library_.memberType(container, "value_type");
             auto const *element = value.isNull() ? nullptr : value->getAsCXXRecordDecl();
             return element && element->getCanonicalDecl() == record->getCanonicalDecl();
@@ -1464,6 +1515,7 @@ export class LibraryCode {
     ASTContext const &ctx_;
     Library const &library_;
     std::map<CXXMethodDecl const *, Calls> calls_;
+    std::map<FunctionDecl const *, std::optional<std::vector<FunctionDecl const *>>> operators_;
 };
 
 } // namespace csa
