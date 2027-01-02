@@ -8,16 +8,19 @@
 // OPTION: std=c++17
 //
 // The instance is in another file, and its template arguments do not name the enum: only what the function object
-// returns is one. The `+` for that goes through a table. Since C++20 the code of this algorithm is always there.
+// returns is one. The `+` for that goes through a table. The first line is the right answer. The second one is what the
+// analysis gives if it has the code, as for every C++20 instance of this algorithm.
 //
 // XFAIL: ex::sums_hidden O(count(table)*count(v))
+// XFAIL: ex::sums_hidden O(count(v)) incomplete
 //
-// The user wrote this function of the library for the enum, in another file. It can do anything.
+// The user wrote an own version of this function of the library for the enum, in another file. That can do anything, so
+// the cost of the usual one is not enough without a mark.
 //
 // XFAIL: ex::sorts_specialized O(count(v)*log(count(v))) incomplete
 
+#include <algorithm>
 #include <functional>
-#include <list>
 #include <numeric>
 #include <vector>
 
@@ -41,11 +44,11 @@ using Iterator = std::vector<int>::const_iterator;
 } // namespace ex
 
 extern template int std::transform_reduce(ex::Iterator, ex::Iterator, int, std::plus<>, ex::Keeps);
-template <> void std::list<ex::Kept>::sort();
+template <> void std::sort(ex::Kept *, ex::Kept *);
 
 namespace ex {
 int sums_hidden(std::vector<int> const &v) {
     return std::transform_reduce(v.cbegin(), v.cend(), 0, std::plus<>{}, Keeps{});
 }
-void sorts_specialized(std::list<Kept> &v) { v.sort(); }
+void sorts_specialized(std::vector<Kept> &v) { std::sort(v.data(), v.data() + v.size()); }
 } // namespace ex
