@@ -19,6 +19,14 @@
 // XFAIL: ex::sorts O(count(table)*count(v)*log(count(v)))
 // XFAIL: ex::finds O(count(table)*count(v))
 //
+// The operator is not counted, but these are marked. See the case enum_operators for more of them.
+//
+// CHECK: ex::larger O(1) incomplete
+// CHECK: ex::less_object O(1) incomplete
+// CHECK: ex::equal_optionals O(1) incomplete
+// CHECK: ex::sorts O(count(v)*log(count(v))) incomplete
+// CHECK: ex::finds O(count(v)) incomplete
+//
 // controls: an enum without own operators, and one with a constant `<`. A pair of the slow enum is constant as well:
 // the library compares its parts with `<=>`, which is the built-in one here.
 //

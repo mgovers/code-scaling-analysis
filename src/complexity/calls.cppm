@@ -703,10 +703,24 @@ export class CallAnalyzer {
                (definition(fd) && evaluator_.isConstant([&] { return evaluator_.summary(fd).cost; }));
     }
 
+    // Whether the operators of the user that the library runs for a call of its function `fd` are constant. What is
+    // known about that function counts on the ones that are built in.
+    bool hasConstantOperators(FunctionDecl const *fd) {
+        auto const &operators = libraryCode_.operatorsOf(fd);
+        return operators && std::ranges::all_of(*operators, [&](FunctionDecl const *function) {
+                   return definition(function) &&
+                          evaluator_.isConstant([&] { return evaluator_.summary(function).cost; });
+               });
+    }
+
+    bool isConstantInLibrary(FunctionDecl const *fd, std::vector<Expr const *> const &args = {}) {
+        return library_.isConstant(fd, args) && hasConstantOperators(fd);
+    }
+
     // The cost of the function `fd`, which has no body here that can be analyzed.
     // `name`: what to call it, if not by its own name
     Poly opaqueCallCost(FunctionDecl const *fd, std::vector<Expr const *> const &args, Name name = {}) {
-        if (library_.isConstant(fd, args) || isThinConstant(fd, args)) {
+        if (isConstantInLibrary(fd, args) || isThinConstant(fd, args)) {
             listKept(fd, args, name);
             return {};
         }
@@ -848,7 +862,8 @@ export class CallAnalyzer {
             return std::nullopt;
         QualType const type = ctx_.getCanonicalTagType(method->getParent());
         int const levels = library_.copiedLevels(type);
-        if (levels == 0 || levels > 2) // more than two have sizes for which there is no name
+        if (levels == 0 || levels > 2 ||
+            !hasConstantOperators(fd)) // more than two have sizes for which there is no name
             return std::nullopt;
         if (auto const *constructor = dyn_cast<CXXConstructorDecl>(method))
             return constructor->isCopyConstructor() ? copiedSize(args.front(), type, levels) : std::nullopt;
@@ -1010,7 +1025,7 @@ export class CallAnalyzer {
             if (auto const *record = recordOf(dependent->getBaseType()); record && record->hasDefinition())
                 add(record->lookup(dependent->getMember()));
         if (!candidates.empty() &&
-            std::ranges::all_of(candidates, [&](FunctionDecl const *fd) { return library_.isConstant(fd); }))
+            std::ranges::all_of(candidates, [&](FunctionDecl const *fd) { return isConstantInLibrary(fd); }))
             return {};
         if (candidates.size() == 1)
             return opaqueCallCost(candidates.front(), arguments(call));
@@ -1237,7 +1252,7 @@ export class CallAnalyzer {
         Poly const functions = args.size() == 1 ? collectingCost(call, args.front(), call->getType()) : Poly{};
         Poly const cost = found.withoutConstant() + functions + costOf(args);
         bool const hasList = linearRangeCalls.contains(calleeName(call)) && takesRange(call); // of any length
-        if (auto const *fd = resolveCallee(call); fd && !hasList && library_.isSystem(fd) && library_.isConstant(fd))
+        if (auto const *fd = resolveCallee(call); fd && !hasList && library_.isSystem(fd) && isConstantInLibrary(fd))
             return cost + Poly::constant(1); // also `count()` of a duration, which is not an algorithm
         if (auto const ofString = stringCost(call))
             return cost + Poly::constant(1) + *ofString;
@@ -1332,7 +1347,7 @@ export class CallAnalyzer {
     // compares all of that at every place.
     std::optional<Poly> stringCost(Expr const *call) {
         auto const *method = dyn_cast_or_null<CXXMethodDecl>(resolveCallee(call));
-        if (!method || !Library::isPlainString(method->getParent()))
+        if (!method || !Library::isPlainString(method->getParent()) || !hasConstantOperators(method))
             return std::nullopt;
         std::string const name = method->getDeclName().getAsString();
         bool const isSearch = stringSearches.contains(name);
@@ -1481,7 +1496,7 @@ export class CallAnalyzer {
             if (!element && op->getNumParams() == 1)
                 element = op->getParamDecl(0);
         }
-        if (!isCovered(call, piped, callsCode, called)) {
+        if (!isCovered(call, piped, callsCode, called) || !hasConstantOperators(resolveCallee(call))) {
             auto const *fd = resolveCallee(call);
             evaluator_.leaveOut(fd ? qualifiedName(fd, ctx_) : calleeName(call));
         }
@@ -1527,7 +1542,7 @@ export class CallAnalyzer {
         auto const overriders = overridersOf(method);
         for (auto const *overrider : overriders)
             c += costFor(overrider, cast<CallExpr>(call));
-        if (overriders.empty() && !library_.isConstant(fd))
+        if (overriders.empty() && !isConstantInLibrary(fd))
             c += unknownCall(fd);
         return c;
     }
