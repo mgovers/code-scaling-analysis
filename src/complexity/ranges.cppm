@@ -122,9 +122,7 @@ InitListExpr const *listOf(StandardCall const &call) {
 // What is known about the sign of variables, and of what is in them.
 export class Signs {
   public:
-    Signs(Symbols const &symbols, Changes &changes) : symbols_(symbols), places_(changes) {}
-
-    Changes &changes() const { return places_; }
+    explicit Signs(Symbols const &symbols) : symbols_(symbols) {}
 
     // how a function changes something after its initialization
     enum class Change { none, countsUp, other };
@@ -182,7 +180,6 @@ export class Signs {
 
   private:
     Symbols const &symbols_;
-    Changes &places_;
     FunctionDecl const *function_ = nullptr;
     std::map<std::tuple<ValueDecl const *, FunctionDecl const *, std::string>, Change> changes_;
     std::set<ValueDecl const *> negated_;
@@ -308,334 +305,29 @@ bool isInteger(Expr const *e) {
 
 } // namespace
 
-// The body of the function that `variable` is local to, or null
-Stmt const *bodyAround(ValueDecl const *variable) {
-    auto const *function = owner(variable);
-    FunctionDecl const *def = nullptr;
-    return function && function->hasBody(def) ? def->getBody() : nullptr;
-}
-
-// `v` in `v.begin()`, `v.end()`, `std::begin(v)` or `v.data()`, or null
-Expr const *containerOfPlace(Expr const *e) {
-    auto const *container =
-        subjectOf(e, {"begin", "end", "cbegin", "cend", "data", "rbegin", "rend", "crbegin", "crend"});
-    return container ? withoutCopies(container) : nullptr;
-}
-
-// What `e` is some elements away from: `it` for `it + n`, or for itself. Inside a template the type of an offset may
-// not be known: what is left has to turn out to be an iterator.
-Expr const *withoutOffsets(Expr const *e) {
+// The container that `e` is an iterator of, or null: look through local iterator variables, offsets and
+// begin()/end()/data() (`first = v.begin() + 2`, `v.end()`, `std::begin(v)`).
+export Expr const *iteratedContainer(Expr const *e, int depth = 0) {
+    if (depth > 8)
+        return nullptr;
     e = withoutCopies(e);
-    while (auto const *base = offsetFrom(e, [](Expr const *n) { return n->isTypeDependent() || isInteger(n); }))
-        e = withoutCopies(base);
-    return e;
+    // inside a template the type of an offset may not be known: what is left has to turn out to be an iterator
+    if (auto const *base = offsetFrom(e, [](Expr const *n) { return n->isTypeDependent() || isInteger(n); }))
+        return iteratedContainer(base, depth + 1);
+    if (auto const *container =
+            subjectOf(e, {"begin", "end", "cbegin", "cend", "data", "rbegin", "rend", "crbegin", "crend"}))
+        return withoutCopies(container);
+    if (auto const *ref = dyn_cast<DeclRefExpr>(e))
+        if (auto const *var = dyn_cast<VarDecl>(ref->getDecl());
+            var && !isa<ParmVarDecl>(var) && !isContainer(var->getType()))
+            if (auto const *init = initialValue(var))
+                return iteratedContainer(init, depth + 1);
+    return nullptr;
 }
-
-// the variable that `e` is, if that can be an iterator or pointer and is not a parameter, or null
-VarDecl const *iteratorVariable(Expr const *e) {
-    auto const *ref = dyn_cast<DeclRefExpr>(e);
-    auto const *variable = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
-    return variable && !isa<ParmVarDecl>(variable) && !isContainer(variable->getType()) ? variable : nullptr;
-}
-
-// The container that `e` is an iterator of if no variable has changed since it was initialized, or null: look through
-// iterator variables, offsets and begin()/end()/data() (`first = v.begin() + 2`).
-Expr const *firstContainer(Expr const *e, int depth = 0) {
-    e = withoutOffsets(e);
-    if (auto const *container = containerOfPlace(e))
-        return container;
-    auto const *variable = iteratorVariable(e);
-    auto const *init = variable && depth < 8 ? initialValue(variable) : nullptr;
-    return init ? firstContainer(init, depth + 1) : nullptr;
-}
-
-// Proves that an iterator or pointer leads to `container`, which is where the initializers lead (see firstContainer).
-// That is so if all variables that it can come from start there, and never get anything else.
-class Origin {
-  public:
-    Origin(Expr const *container, Changes &changes) : container_(container), changes_(changes) {}
-
-    bool isOf(VarDecl const *variable) {
-        bool result = isOfVariable(variable);
-        while (result && !open_.empty()) {
-            current_ = open_.back();
-            open_.pop_back();
-            result = staysInside(current_);
-        }
-        if (result) {
-            for (auto const *seen : from_ | std::views::keys)
-                changes_.areInside().insert_or_assign(seen, true);
-        } else { // what gets its value from one that can leave can leave as well
-            for (auto const *seen = current_; seen; seen = from_.at(seen))
-                if (startsInside(seen))
-                    changes_.areInside().insert_or_assign(seen, false);
-        }
-        return result;
-    }
-
-  private:
-    Expr const *container_;
-    Changes &changes_;
-    std::map<VarDecl const *, VarDecl const *> from_; // the variables that were seen, with the one that led to each
-    std::vector<VarDecl const *> open_;               // those to look at, instead of a recursion: there can be many
-    VarDecl const *current_ = nullptr;
-
-    bool startsInside(VarDecl const *variable) const {
-        auto const *init = initialValue(variable);
-        auto const *first = init ? firstContainer(init) : nullptr;
-        return first && isSame(first, container_);
-    }
-
-    // one that was seen before only gets what the others have, which is looked at already
-    bool isOfVariable(VarDecl const *variable) {
-        if (from_.contains(variable))
-            return true;
-        auto const &known = changes_.areInside();
-        if (auto const found = known.find(variable); found != known.end() && startsInside(variable))
-            return found->second;
-        from_.emplace(variable, current_);
-        open_.push_back(variable);
-        return true;
-    }
-
-    // whether `e` leads to the container if the variables in `open_` do
-    bool isOf(Expr const *e) {
-        if (auto const *cast = dyn_cast<CastExpr>(e->IgnoreParens()); cast && cast->getCastKind() == CK_NullToPointer)
-            return true; // nothing can be done with it
-        e = withoutOffsets(e);
-        if (auto const *container = containerOfPlace(e))
-            return isSame(container, container_);
-        if (auto const *conditional = dyn_cast<ConditionalOperator>(e))
-            return isOf(conditional->getTrueExpr()) && isOf(conditional->getFalseExpr());
-        if (e->getType()->isArrayType())
-            return isSame(e, container_);
-        if (isEmpty(e))
-            return true;
-        if (auto const *list = dyn_cast<InitListExpr>(e))
-            return list->getNumInits() == 1 && isOf(list->getInit(0));
-        if (auto const *cast = dyn_cast<ExplicitCastExpr>(e))
-            return (cast->getCastKind() == CK_NoOp || cast->getCastKind() == CK_ConstructorConversion) &&
-                   isOf(cast->getSubExpr());
-        if (auto const op = operation(e)) {
-            if (op->kind == OO_Amp && !op->rhs)
-                return isPlaceOf(op->lhs->IgnoreParenImpCasts());
-            if (op->kind == OO_Equal)
-                return isOf(op->rhs);
-            return llvm::is_contained({OO_PlusPlus, OO_MinusMinus, OO_PlusEqual, OO_MinusEqual}, op->kind) &&
-                   isOf(op->lhs);
-        }
-        if (auto const *call = dyn_cast<CallExpr>(e))
-            return isResultOf(call, e->getType());
-        // `.first` and `.second` of a pair that a call gives
-        auto const *member = dyn_cast<MemberExpr>(e);
-        auto const *pair = member ? member->getBase()->getType()->getAsCXXRecordDecl() : nullptr;
-        if (pair && pair->isInStdNamespace() && pair->getName() == "pair")
-            if (auto const *call = dyn_cast<CallExpr>(withoutCopies(member->getBase())))
-                return isResultOf(call, e->getType());
-        auto const *variable = iteratorVariable(e);
-        return variable && isOfVariable(variable);
-    }
-
-    // whether `e` is a pointer, or an iterator of the standard library, that leads nowhere: `{}` or `It()`
-    static bool isEmpty(Expr const *e) {
-        if (auto const *list = dyn_cast<InitListExpr>(e))
-            return list->getNumInits() == 0;
-        if (auto const *made = dyn_cast<CXXConstructExpr>(e)) {
-            auto const &sources = made->getConstructor()->getASTContext().getSourceManager();
-            return made->getNumArgs() == 0 && sources.isInSystemHeader(made->getConstructor()->getLocation());
-        }
-        return isa<CXXScalarValueInitExpr, ImplicitValueInitExpr>(e);
-    }
-
-    bool staysInside(VarDecl const *variable) {
-        auto const *function = owner(variable);
-        // Most uses are not known yet. The result says so, except for what a generic lambda does with variables around
-        // it.
-        if (function && function->isDependentContext())
-            return true;
-        auto const *init = initialValue(variable);
-        if (!init || !isOf(init))
-            return false;
-        if (!variable->hasLocalStorage()) // a `static` one in a function can be from an earlier call
-            return !function && variable->getType().getNonReferenceType().isConstQualified();
-        auto const *body = bodyAround(variable);
-        return body && !changes_.mayLeave(variable, body, [this](Expr const *value) { return isOf(value); });
-    }
-
-    // whether `element` is one of the container: `v[i]`, `*it` or `it[i]`
-    bool isPlaceOf(Expr const *element) {
-        auto const *from = isa<MemberExpr>(element) ? nullptr : selectedFrom(element);
-        if (!from)
-            return false;
-        from = from->IgnoreParenImpCasts();
-        auto const *record = from->getType()->getAsCXXRecordDecl();
-        if (from->getType()->isArrayType() || (record && record->isInStdNamespace() && isContainer(from->getType())))
-            return isSame(from, container_);
-        return isOf(from);
-    }
-
-    // Whether `call`, or the part of type `type` of the pair that it gives, is a place in the container because of what
-    // a function of the standard library does.
-    bool isResultOf(CallExpr const *call, QualType type) {
-        if (auto const *same = movedFrom(call))
-            return isOf(same);
-        if (auto const *member = dyn_cast<CXXMemberCallExpr>(call)) {
-            auto const *method = member->getMethodDecl();
-            auto const *object = member->getImplicitObjectArgument();
-            if (!method || !method->getParent()->isInStdNamespace() || !method->getIdentifier())
-                return false;
-            static std::set<std::string> const places{"erase",        "insert",          "emplace",     "try_emplace",
-                                                      "find",         "lower_bound",     "upper_bound", "equal_range",
-                                                      "emplace_hint", "insert_or_assign"};
-            return method->getName() == "base" // of a reverse iterator
-                       ? isOf(object)
-                       : places.contains(method->getName().str()) &&
-                             (isSame(object, container_) || (call->getNumArgs() > 0 && isOf(call->getArg(0))));
-        }
-        auto const standard = standardCall(call);
-        if (!standard || standard->arguments.empty())
-            return false;
-        auto const &[name, arguments] = *standard;
-        auto const *front = arguments.front();
-        if (name == "addressof")
-            return isPlaceOf(front->IgnoreParenImpCasts());
-        if (name == "to_address")
-            return isOf(front);
-        auto const isPlace = [&](Expr const *argument) {
-            return ASTContext::hasSameUnqualifiedType(argument->getType(), type);
-        };
-        if (name == "min" || name == "max")
-            return arguments.size() > 1 && isPlace(front) && isOf(front) && isOf(arguments[1]);
-        // These give a place in the range that is given as a whole, or that the first place is in. What they look for
-        // can be an iterator as well.
-        static std::set<std::string> const searches{"begin",
-                                                    "end",
-                                                    "cbegin",
-                                                    "cend",
-                                                    "data",
-                                                    "rbegin",
-                                                    "rend",
-                                                    "next",
-                                                    "prev",
-                                                    "find",
-                                                    "find_if",
-                                                    "find_if_not",
-                                                    "find_first_of",
-                                                    "find_end",
-                                                    "adjacent_find",
-                                                    "search",
-                                                    "search_n",
-                                                    "lower_bound",
-                                                    "upper_bound",
-                                                    "equal_range",
-                                                    "partition_point",
-                                                    "min_element",
-                                                    "max_element",
-                                                    "minmax_element",
-                                                    "is_sorted_until",
-                                                    "is_heap_until",
-                                                    "unique",
-                                                    "remove",
-                                                    "remove_if",
-                                                    "rotate",
-                                                    "shift_left",
-                                                    "shift_right",
-                                                    "partition",
-                                                    "stable_partition",
-                                                    "fill_n",
-                                                    "generate_n"};
-        if (searches.contains(name)) {
-            if (front->getType()->isArrayType() || isContainer(front->getType()))
-                return isSame(front, container_);
-            auto const first = std::ranges::find_if(arguments, isPlace);
-            return first != arguments.end() && isOf(*first);
-        }
-        // these give a place in what they wrote, which starts or ends at the last place
-        static std::set<std::string> const writers{"copy",
-                                                   "copy_if",
-                                                   "copy_n",
-                                                   "copy_backward",
-                                                   "move",
-                                                   "move_backward",
-                                                   "swap_ranges",
-                                                   "transform",
-                                                   "merge",
-                                                   "remove_copy",
-                                                   "remove_copy_if",
-                                                   "replace_copy",
-                                                   "replace_copy_if",
-                                                   "unique_copy",
-                                                   "reverse_copy",
-                                                   "rotate_copy",
-                                                   "partial_sum",
-                                                   "adjacent_difference",
-                                                   "inclusive_scan",
-                                                   "exclusive_scan",
-                                                   "partial_sort_copy",
-                                                   "set_union",
-                                                   "set_intersection",
-                                                   "set_difference",
-                                                   "set_symmetric_difference"};
-        auto const last = std::ranges::find_if(arguments | std::views::reverse, isPlace);
-        return writers.contains(name) && last != arguments.rend() && isOf(*last);
-    }
-
-    // `this` for `*this`, so that `(*this).v` is the same as `v`
-    static Expr const *withoutThis(Expr const *e) {
-        auto const *pointee = dyn_cast<UnaryOperator>(e);
-        return pointee && isa<CXXThisExpr>(pointee->getSubExpr()->IgnoreParenImpCasts())
-                   ? pointee->getSubExpr()->IgnoreParenImpCasts()
-                   : e;
-    }
-
-    // Whether `a` and `b` are the same object, and not only the same code: another element or another pointee can have
-    // the same name.
-    bool isSame(Expr const *a, Expr const *b) const {
-        a = withoutThis(a->IgnoreParenImpCasts());
-        b = withoutThis(b->IgnoreParenImpCasts());
-        if (a == b)
-            return true;
-        if (isa<CXXThisExpr>(a))
-            return isa<CXXThisExpr>(b);
-        if (auto const *member = dyn_cast<MemberExpr>(a)) {
-            auto const *other = dyn_cast<MemberExpr>(b);
-            return other && member->getMemberDecl() == other->getMemberDecl() && !a->getType()->isPointerType() &&
-                   isSame(member->getBase(), other->getBase());
-        }
-        if (auto const *pointee = dyn_cast<UnaryOperator>(a)) { // `*p`: no other one gives a container
-            auto const *other = dyn_cast<UnaryOperator>(b);
-            return other && !a->getType()->isPointerType() && isSame(pointee->getSubExpr(), other->getSubExpr());
-        }
-        auto const *ref = dyn_cast<DeclRefExpr>(a);
-        auto const *other = dyn_cast<DeclRefExpr>(b);
-        if (!ref || !other || ref->getDecl() != other->getDecl())
-            return false;
-        auto const *body = bodyAround(ref->getDecl());
-        return !a->getType()->isPointerType() ||
-               (body && !changes_.mayChange(Place{.variable = ref->getDecl()}, body, body));
-    }
-};
-
-// The container that `e` is proven to be an iterator of, or null.
-export Expr const *iteratedContainer(Expr const *e, Changes &changes) {
-    auto const *container = firstContainer(e);
-    e = withoutOffsets(e);
-    auto const *variable = iteratorVariable(e);
-    if (!container || !variable)
-        return container;
-    auto const known = changes.areInside().find(variable);
-    bool const isInside =
-        known != changes.areInside().end() ? known->second : Origin{container, changes}.isOf(variable);
-    return isInside ? container : nullptr;
-}
-
-// Whether `e` was an iterator of a container at first, but can be one of another now: nothing is known about where it
-// is.
-export bool mayHaveLeft(Expr const *e, Changes &changes) { return firstContainer(e) && !iteratedContainer(e, changes); }
 
 // What a range, or an iterator into one, ranges over. A local container is itself, not what it was initialized with.
-export Range describeRange(Expr const *e, Changes &changes) {
-    if (auto const *container = iteratedContainer(e, changes))
+export Range describeRange(Expr const *e) {
+    if (auto const *container = iteratedContainer(e))
         return {SizeKind::count, container};
     e = withoutCopies(e);
     while (auto const *base = offsetFrom(e, isInteger)) // a pointer that is not known to point into a container
@@ -982,7 +674,7 @@ template <class SizeOf> class ValueSize {
         QualType const type = e->getType();
         if (!type->isDependentType() && (!type->isArithmeticType() || type->isUnsignedIntegerType()))
             return std::nullopt;
-        if (isNeverNegative(e) || firstContainer(e))
+        if (isNeverNegative(e) || iteratedContainer(e))
             return std::nullopt;
         auto kept = [&] {
             if (depth_ > 0 && !isSelection(e)) { // the variable that it is the value of has a better name
@@ -998,10 +690,7 @@ template <class SizeOf> class ValueSize {
         if (ref && isa<BindingDecl>(ref->getDecl())) // what it is does not show
             return kept();
         // an iterator moves, but what matters is whether the elements change
-        auto const *iterator = isa<UnaryOperator, CXXOperatorCallExpr>(e) ? selectedFrom(e) : nullptr;
-        if (iterator && mayHaveLeft(iterator, signs_.changes())) // those of any container
-            return kept();
-        auto const *container = iterator ? iteratedContainer(iterator, signs_.changes()) : nullptr;
+        auto const *container = iteratedBy(e);
         auto const change = container ? signs_.changeOf(container, true) : signs_.changeOf(e);
         if (change == Signs::Change::other)
             return kept();
@@ -1023,6 +712,12 @@ template <class SizeOf> class ValueSize {
             result = kept();
         initial_.insert_or_assign(variable, result);
         return result;
+    }
+
+    // `v` for `*it`, if `it` is an iterator of `v`, or null
+    static Expr const *iteratedBy(Expr const *e) {
+        auto const *iterator = isa<UnaryOperator, CXXOperatorCallExpr>(e) ? selectedFrom(e) : nullptr;
+        return iterator ? iteratedContainer(iterator) : nullptr;
     }
 
     // The size of `-e` as far as the code shows that it can be positive, up to a constant: at most `hi` for the
@@ -1128,7 +823,7 @@ export bool isOfLibrary(CXXRecordDecl const *record) {
 
 // whether the pointer `e` is into a view: a text that starts there can go on after the end of it
 bool isIntoView(Expr const *e) {
-    auto const *container = e->getType()->isPointerType() ? firstContainer(e) : nullptr;
+    auto const *container = e->getType()->isPointerType() ? iteratedContainer(e) : nullptr;
     return container && isNamed(container->getType()->getAsCXXRecordDecl(), {"basic_string_view", "span"});
 }
 
@@ -1294,10 +989,12 @@ bool keepsTemporary(VarDecl const *variable, Stmt const *init) {
 // more names, but must not replace others. For iterators, see iteratedContainer.
 // If `isOnlyCount`, only the number of elements of the variable itself has to be the same, not sizes in its elements.
 export Expr const *fixedValue(VarDecl const *variable, Changes &changes, bool isOnlyCount = false) {
+    auto const *function = owner(variable);
     auto const *init = initialValue(variable);
-    auto const *body = bodyAround(variable);
-    if (isa<ParmVarDecl>(variable) || variable->isCXXForRangeDecl() || !init || !body)
+    FunctionDecl const *def = nullptr;
+    if (isa<ParmVarDecl>(variable) || variable->isCXXForRangeDecl() || !init || !function || !function->hasBody(def))
         return nullptr;
+    Stmt const *body = def->getBody();
     QualType const type = variable->getType().getNonReferenceType();
     auto const staysAsMade = [&] {
         if (type.isConstQualified()) {

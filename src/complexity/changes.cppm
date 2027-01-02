@@ -60,24 +60,6 @@ export bool isContainer(QualType type) {
     return hasBegin(record) || !record->forallBases([&](CXXRecordDecl const *base) { return !hasBegin(base); });
 }
 
-// an operator, whether it is built in or not
-export struct Operation {
-    OverloadedOperatorKind kind;
-    Expr const *lhs;
-    Expr const *rhs; // or null
-};
-export std::optional<Operation> operation(Stmt const *s) {
-    if (auto const *unary = dyn_cast<UnaryOperator>(s))
-        return Operation{UnaryOperator::getOverloadedOperator(unary->getOpcode()), unary->getSubExpr(), nullptr};
-    if (auto const *binary = dyn_cast<BinaryOperator>(s))
-        return Operation{BinaryOperator::getOverloadedOperator(binary->getOpcode()), binary->getLHS(),
-                         binary->getRHS()};
-    if (auto const *call = dyn_cast<CXXOperatorCallExpr>(s);
-        call && call->getNumArgs() > 0 && call->getOperator() != OO_Call)
-        return Operation{call->getOperator(), call->getArg(0), call->getNumArgs() > 1 ? call->getArg(1) : nullptr};
-    return std::nullopt;
-}
-
 // `x` in `std::move(x)`, `std::forward<T>(x)` and `std::as_const(x)`, which are `x` itself, or null
 export Expr const *movedFrom(Expr const *e) {
     auto const *call = dyn_cast<CallExpr>(e);
@@ -203,7 +185,6 @@ bool isConstantAllTheWay(QualType type, int depth = 0) {
 namespace {
 
 // The types of which `s` casts a `const` away, as in `const_cast<int &>(r)`: a constant of such a type may be written.
-// An unknown one is null. For `void` the type that it is cast to follows.
 void findCastAway(Stmt const *s, std::vector<QualType> &types) {
     if (!s)
         return;
@@ -217,13 +198,8 @@ void findCastAway(Stmt const *s, std::vector<QualType> &types) {
         }
         bool const isUnknown = isa<CXXConstCastExpr>(cast) &&
                                (to.isNull() || old.isNull() || to->isDependentType() || old->isDependentType());
-        if (isUnknown) {
-            types.emplace_back();
-        } else if (!to.isNull() && !old.isNull() && old.isConstQualified() && !to.isConstQualified()) {
-            types.push_back(old.getCanonicalType().getUnqualifiedType());
-            if (old->isVoidType())
-                types.push_back(to->isVoidType() ? QualType{} : to.getCanonicalType().getUnqualifiedType());
-        }
+        if (isUnknown || (!to.isNull() && !old.isNull() && old.isConstQualified() && !to.isConstQualified()))
+            types.push_back(isUnknown || old->isVoidType() ? QualType{} : old.getCanonicalType().getUnqualifiedType());
     }
     for (auto const *child : s->children())
         findCastAway(child, types);
@@ -311,13 +287,6 @@ export class Changes {
     // What happens in `except`, a part of the body, does not count.
     bool mayChange(Place const &place, Stmt const *body, Stmt const *function, Stmt const *except = nullptr);
 
-    // Whether the local iterator or pointer `variable` may get out of the container that it starts in, with what
-    // `body`, that of its function, does. `leadsBack`: whether a value that is assigned to it is proven to lead there.
-    bool mayLeave(VarDecl const *variable, Stmt const *body, llvm::function_ref<bool(Expr const *)> leadsBack);
-
-    // for local iterators that csa.ranges has looked at: whether they are proven to stay in the container they start in
-    std::map<VarDecl const *, bool> &areInside() { return inside_; }
-
     // whether `variable` is declared in `body`
     bool declares(Stmt const *body, ValueDecl const *variable) { return codeOf(body).declared.contains(variable); }
 
@@ -326,7 +295,6 @@ export class Changes {
 
   private:
     std::map<Stmt const *, Code> codes_;
-    std::map<VarDecl const *, bool> inside_;
     std::map<std::tuple<Stmt const *, Stmt const *, Stmt const *, Place>, bool> found_;
 
     Code const &codeOf(Stmt const *s) { return codes_.try_emplace(s, s).first->second; }
@@ -477,9 +445,8 @@ class Uses {
         if (!castAway_)
             findCastAway(function_, castAway_.emplace());
         type = type.getCanonicalType().getUnqualifiedType();
-        return std::ranges::any_of(*castAway_, [&](QualType other) {
-            return other.isNull() || other->isVoidType() || other == type || !type->isArithmeticType();
-        });
+        return std::ranges::any_of(
+            *castAway_, [&](QualType other) { return other.isNull() || other == type || !type->isArithmeticType(); });
     }
 
     // whether nothing can be done with a value of this type, or with a constant reference to one, that changes the size
@@ -842,105 +809,6 @@ bool Changes::mayChange(Place const &place, Stmt const *body, Stmt const *functi
             });
     }
     return found->second;
-}
-
-namespace {
-
-// Whether an object of this type that is made from iterators of type `iterator`, and from other things, only has copies
-// of them
-bool holdsCopies(QualType type, QualType iterator) {
-    if (type->isScalarType() || ASTContext::hasSameUnqualifiedType(type, iterator))
-        return true;
-    auto const *record = dyn_cast_or_null<ClassTemplateSpecializationDecl>(type->getAsCXXRecordDecl());
-    if (!record || !record->isInStdNamespace())
-        return false;
-    auto const areCopies = [&](this auto const &self, llvm::ArrayRef<TemplateArgument> held) -> bool {
-        return std::ranges::all_of(held, [&](TemplateArgument const &one) {
-            return one.getKind() == TemplateArgument::Pack ? self(one.pack_elements())
-                                                           : holdsCopies(one.getAsType(), iterator);
-        });
-    };
-    return isOneOf(record, {"basic_string"}) ||
-           (isOneOf(record, {"pair", "tuple", "optional"}) && areCopies(record->getTemplateArgs().asArray()));
-}
-
-// whether `call` only copies its arguments, which are iterators of type `iterator`, or moves them in their container
-bool keepsInside(CallExpr const *call, QualType iterator) {
-    if (auto const *op = dyn_cast<CXXOperatorCallExpr>(call)) { // `std::ranges::advance` is an object
-        auto const *ref = dyn_cast<DeclRefExpr>(op->getArg(0)->IgnoreParenImpCasts());
-        auto const *space = ref ? dyn_cast<NamespaceDecl>(ref->getDecl()->getDeclContext()) : nullptr;
-        return op->getOperator() == OO_Call && space && space->isInStdNamespace() && isOneOf(space, {"ranges"}) &&
-               isOneOf(ref->getDecl(), {"advance"});
-    }
-    auto const *callee = call->getDirectCallee();
-    if (auto const *method = dyn_cast_or_null<CXXMethodDecl>(callee)) {
-        auto const *container = dyn_cast<ClassTemplateSpecializationDecl>(method->getParent());
-        if (!container || !container->isInStdNamespace() ||
-            !isOneOf(method, {"emplace", "emplace_back", "emplace_front", "try_emplace", "insert_or_assign"}))
-            return false;
-        bool const isMap = isOneOf(container, {"map", "multimap", "unordered_map", "unordered_multimap"});
-        auto const arguments = container->getTemplateArgs().asArray();
-        return (isMap || isOneOf(container, {"vector", "deque", "list"})) &&
-               holdsCopies(arguments[0].getAsType(), iterator) &&
-               (!isMap || holdsCopies(arguments[1].getAsType(), iterator));
-    }
-    return callee && callee->isInStdNamespace() &&
-           isOneOf(callee, {"advance", "make_pair", "make_tuple", "make_optional"});
-}
-
-// See Changes::mayLeave. This lists what is safe: as long as an expression is the iterator itself, and not a copy or a
-// constant, what is around it can send it anywhere.
-bool staysInside(Code::Use const &use, llvm::function_ref<bool(Expr const *)> leadsBack) {
-    Expr const *e = use.what;
-    QualType const type = e->getType();
-    for (auto const *parent : use.parents | std::views::reverse) {
-        if (!e->isGLValue() || e->getType().isConstQualified())
-            return true;
-        if (auto const *loop = dyn_cast<CXXForRangeStmt>(parent))
-            return loop->getRangeInit() != e;
-        auto const *outer = dyn_cast<Expr>(parent);
-        if (!outer) // the value is not used
-            return isa<CompoundStmt, IfStmt, ForStmt, WhileStmt, DoStmt, SwitchCase, LabelStmt, AttributedStmt>(parent);
-        if (auto const *cast = dyn_cast<CastExpr>(outer); cast && cast->getCastKind() == CK_ToVoid)
-            return true;
-        auto const *binary = dyn_cast<BinaryOperator>(outer);
-        if (binary && binary->isCommaOp()) {
-            if (binary->getLHS() == e)
-                return true;
-        } else if (binary && (!binary->isAssignmentOp() || binary->getRHS() == e)) {
-            return true; // taken to only read `e`, also where a template does not show that yet
-        } else if (auto const op = operation(outer)) {
-            if (CXXOperatorCallExpr::isComparisonOp(op->kind) ||
-                llvm::is_contained({OO_Star, OO_Arrow, OO_Subscript}, op->kind))
-                return true;
-            if (op->kind == OO_Equal && op->lhs != e) // `g = std::move(it)`, which copies it
-                return ASTContext::hasSameUnqualifiedType(op->lhs->getType(), type);
-            bool const isStep = llvm::is_contained({OO_PlusPlus, OO_MinusMinus, OO_PlusEqual, OO_MinusEqual}, op->kind);
-            if (op->lhs != e || !(isStep || (op->kind == OO_Equal && leadsBack(op->rhs))))
-                return false;
-        } else if (auto const *call = dyn_cast<CallExpr>(outer)) {
-            if (movedFrom(call) != e)
-                return keepsInside(call, type);
-        } else if (isa<CXXConstructExpr>(outer)) {
-            return holdsCopies(outer->getType(), type);
-        } else if (!isa<ParenExpr, ImplicitCastExpr, FullExpr, ConditionalOperator>(outer)) {
-            return false;
-        }
-        e = outer;
-    }
-    return true;
-}
-
-} // namespace
-
-bool Changes::mayLeave(VarDecl const *variable, Stmt const *body, llvm::function_ref<bool(Expr const *)> leadsBack) {
-    auto const &code = codeOf(body);
-    QualType const type = variable->getType().getNonReferenceType().getCanonicalType().getUnqualifiedType();
-    if (std::ranges::any_of(code.castAway, [&](QualType other) { return other.isNull() || other == type; }))
-        return true;
-    auto const used = code.uses.find(variable);
-    return used != code.uses.end() &&
-           !std::ranges::all_of(used->second, [&](Code::Use const &use) { return staysInside(use, leadsBack); });
 }
 
 namespace {

@@ -5,8 +5,8 @@
 // Input for the command line test: a name that an expectation in tests/cases cannot have.
 #include <vector>
 
-// The number at `f` is -n, so this runs n + 10 times: what is written through `v` counts, also if `f`, which is from
-// the first call, is not proven to lead there.
+// The number at `f` is -n, so this runs n + 10 times: what is written through `v` counts, although `f` is from the
+// first call and can lead somewhere else.
 int from_kept_place(std::vector<int> &v, int n) {
     static int *const f = v.data();
     v[0] = -n;

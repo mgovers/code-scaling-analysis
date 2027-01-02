@@ -528,7 +528,7 @@ export class CallAnalyzer {
             if (!evaluator_.isConstant([&] { return defaultsCost(called); }))
                 continue;
             counted_.emplace(evaluator_.currentFunction(), function);
-            Range range = describeRange(on, loops_.changes());
+            Range range = describeRange(on);
             range.fixedCount = fixedCount(on, ctx_);
             Loop const loop = loops_.describeAlgorithm(adaptor, range, Poly::constant(1),
                                                        op && op->getNumParams() > 0 ? op->getParamDecl(0) : nullptr);
@@ -1305,7 +1305,7 @@ export class CallAnalyzer {
             if (isEnd || type->isIntegerType() || isa<CXXDefaultArgExpr>(args[i]) ||
                 isa<StringLiteral>(withoutConversions(args[i])))
                 continue;
-            Range const range = describeRange(withoutConversions(args[i]), loops_.changes());
+            Range const range = describeRange(withoutConversions(args[i]));
             result += loops_.sizeOf(range, LoopNest::PartRule::element).value;
         }
         return result;
@@ -1353,7 +1353,7 @@ export class CallAnalyzer {
         if (stringAdditions.contains(name))
             return given;
         Poly const each = isSearch && !given.terms.empty() ? given : Poly::constant(1);
-        Loop const loop = loops_.describeAlgorithm(call, describeRange(object, loops_.changes()), each, nullptr);
+        Loop const loop = loops_.describeAlgorithm(call, describeRange(object), each, nullptr);
         return evaluator_.repeated(loop, {}) + (isSearch ? Poly{} : given);
     }
 
@@ -1490,7 +1490,7 @@ export class CallAnalyzer {
         };
         if (!walked) // no argument tells which range it is
             return repeated(loops_.describeAlgorithm(call));
-        Range range = describeRange(walked, loops_.changes());
+        Range range = describeRange(walked);
         if (resolveCallee(call)) // or else it may do something else with the range
             range.fixedCount = fixedCount(piped ? piped : wholeRange(call, walked), ctx_);
         if (!nlognCalls.contains(calleeName(call)))
@@ -1863,15 +1863,15 @@ export class CallAnalyzer {
         if (isParameter && size.kind() == SizeKind::count &&
             (isa<StringLiteral>(withoutConversions(arg)) || writtenCount(arg, ctx_)))
             return Poly::constant(1); // written in the code
-        Range const range = describeRange(arg, loops_.changes());
+        Range const range = describeRange(arg);
         Name const argument = symbols_.name(range.what);
         if (argument.text.empty())
             return std::nullopt;
         auto const *object = pointee(size, arg);
         if (isParameter && size.kind() == SizeKind::count)
-            return sizeOf(object ? describeRange(object, loops_.changes()) : range).value;
+            return sizeOf(object ? describeRange(object) : range).value;
         Name name = size.name().withRoot(argument);
-        auto const part = sizeOf(object ? describeRange(object, loops_.changes()) : range).partitionOf;
+        auto const part = sizeOf(object ? describeRange(object) : range).partitionOf;
         if (part && (size.kind() == SizeKind::plain || size.kind() == SizeKind::count)) // of something in the element
             return Poly::symbol(Symbol{SizeKind::part, std::move(name), part});
         if (part && size.kind() == SizeKind::total && !size.openOver()) // all of this part: summed over the parts

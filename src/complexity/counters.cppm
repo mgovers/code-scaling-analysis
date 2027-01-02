@@ -88,6 +88,23 @@ bool mentions(Stmt const *s, ValueDecl const *variable) {
     return s && std::ranges::any_of(s->children(), [&](Stmt const *child) { return mentions(child, variable); });
 }
 
+// an operator, whether it is built in or not
+struct Operation {
+    OverloadedOperatorKind kind;
+    Expr const *lhs;
+    Expr const *rhs; // or null
+};
+std::optional<Operation> operation(Stmt const *s) {
+    if (auto const *unary = dyn_cast<UnaryOperator>(s))
+        return Operation{UnaryOperator::getOverloadedOperator(unary->getOpcode()), unary->getSubExpr(), nullptr};
+    if (auto const *binary = dyn_cast<BinaryOperator>(s))
+        return Operation{BinaryOperator::getOverloadedOperator(binary->getOpcode()), binary->getLHS(),
+                         binary->getRHS()};
+    if (auto const *call = dyn_cast<CXXOperatorCallExpr>(s);
+        call && call->getNumArgs() > 0 && call->getOperator() != OO_Call)
+        return Operation{call->getOperator(), call->getArg(0), call->getNumArgs() > 1 ? call->getArg(1) : nullptr};
+    return std::nullopt;
+}
 bool isIncrement(Operation const &op) { return op.kind == OO_PlusPlus; }
 bool isAssignment(Operation const &op) {
     return op.rhs && (op.kind == OO_Equal || CXXOperatorCallExpr::isAssignmentOp(op.kind));
@@ -631,8 +648,7 @@ export bool addsTo(Expr const *container, Stmt const *body, Symbols const &symbo
 
 // What `loop` counts up to, if every iteration brings it closer to that. A bound that grows in the loop, or that is not
 // the same thing in every iteration, is not one.
-export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symbols, ASTContext const &ctx,
-                                      Changes &changes) {
+export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symbols, ASTContext const &ctx) {
     std::optional<Changed> changed;
     std::vector<Comparison> inCondition;
     addComparisons(loop.cond, false, inCondition);
@@ -670,7 +686,7 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
                 });
             QualType const type = counter->getType().getNonReferenceType();
             // an iterator can only get to another one of the same container
-            if (auto const *container = type->isIntegerType() ? nullptr : iteratedContainer(rhs, changes)) {
+            if (auto const *container = type->isIntegerType() ? nullptr : iteratedContainer(rhs)) {
                 bool const isKept = variableOf(rhs->IgnoreImplicit()) != nullptr; // from before the loop
                 if (changed->grows(container) ||
                     (isKept && !losesEnd(container) && MayGrow{container, symbols}.in(loop.repeated())))
@@ -678,8 +694,6 @@ export std::optional<Count> findCount(LoopParts const &loop, Symbols const &symb
                 return Count{.counter = counter, .bound = rhs, .container = container};
             }
             if (type->isPointerType()) {
-                if (mayHaveLeft(rhs, changes)) // whether the loop makes what it leads to larger does not show
-                    continue;
                 if (rhs->isValueDependent() ||
                     !rhs->isNullPointerConstant(const_cast<ASTContext &>(ctx), Expr::NPC_ValueDependentIsNotNull)) {
                     auto const starts = startsOf(counter, loop, all, ctx);
