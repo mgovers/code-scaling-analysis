@@ -104,6 +104,10 @@ run(0
 get_fields(0 big_o incomplete)
 expect_equal("${big_o} ${incomplete}" "O(m^2*n) OFF")
 
+# a number that is read through an iterator can be negative
+run(0 --hide-diagnostics kept_place.cpp -- -std=c++23)
+expect("${out}" "class = linear O(*f)\n")
+
 # functions that a view keeps are named, with what keeps them
 run(0 --hide-diagnostics views.cpp -- -std=c++23)
 expect(
