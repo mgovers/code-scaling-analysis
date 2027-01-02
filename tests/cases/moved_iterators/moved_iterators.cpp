@@ -26,6 +26,7 @@
 //
 // The value is from another iterator, another member, an address, or another container with the same spelling, as `a`
 // itself is assigned to. What an algorithm returns can be where it stopped writing: this copies `a` to `b`.
+// For address_in_other, the analysis also has to find that `&b[k]` is in `b`, which it does not do for the first value.
 //
 // XFAIL: ex::copied_after O(count(b)*log(count(b)))
 // XFAIL: ex::known_before O(count(b)*log(count(b)))
@@ -34,7 +35,8 @@
 // XFAIL: ex::other_pointee O(count(b)*log(count(b)))
 // XFAIL: ex::end_of_copy O(count(a) + count(b)*log(count(b)))
 //
-// Nothing is assigned here: `token` has to be a part of `text`, and what follows it is counted to the end of `text`.
+// No other place is assigned here: `token` has to be a part of `text`, and what follows it is counted to the end of
+// `text`.
 //
 // XFAIL: ex::after_token O(count(text))
 //
@@ -68,7 +70,8 @@
 //
 // CHECK: ex::call_row_at O(count(*row_at::f))
 //
-// These stay in `v`, whatever is done with them.
+// These stay in `v`, or in `m`, `items`, `rows` or `buf`, whatever is done with them. count(buf) is 64, so O(n) is
+// right for `ring` as well.
 //
 // CHECK: ex::start_again O(count(v)*log(count(v))) complete
 // CHECK: ex::steps O(count(v)*log(count(v))) complete
@@ -560,7 +563,7 @@ void read_by_lambda(Row &v) {
     auto copies = [f, l] { return l - f; };
     auto refers = [&] { return *f; };
     auto names = [&f] { return *f; };
-    std::sort(f, l + copies() - copies() + refers() - names());
+    std::sort(f, l + (copies() - copies()) + (refers() - names()));
 }
 
 auto read_in_generic_lambda(Row &v) {
